@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import time
+from contextlib import closing
 from unittest import mock
 
 from magic_glass_box.db import (
@@ -19,6 +21,7 @@ from tests.planning_execution_helpers import (
     RecordingCoordinator,
     UnusedEscalationTransport,
     build_schema_57_planning_database,
+    fail_after_statement,
 )
 
 SELECTOR_MUST_INSPECT = {
@@ -500,3 +503,556 @@ class LegacySelectionTests(PlanningExecutionFixture):
             ],
             [],
         )
+
+
+class PlanningSupervisorSeamTests(PlanningExecutionFixture):
+    """The supervisor drives the director at every version of a selection."""
+
+    POLL = 0.05
+
+    def start_attempt(self, run_id: str) -> dict[str, object]:
+        preparing = self.database.begin_run_attempt(
+            run_id,
+            runtime_adapter="command",
+            owner_id="planning-director",
+            expected_run_version=self.database.get_run(run_id)["version"],
+        )
+        return self.database.start_run_attempt(
+            preparing["id"],
+            owner_id="planning-director",
+            expected_attempt_version=preparing["version"],
+            expected_run_version=preparing["run_version"],
+            source_revision=self.SOURCE_REVISION,
+            container_id="planner-container",
+            container_name="planner",
+            image_id="planner@sha256:abc",
+        )
+
+    def tick(self, supervisor: Supervisor, *, times: int) -> None:
+        """Tick, pausing just long enough for a deferred action to come due."""
+
+        for _tick in range(times):
+            supervisor.tick(wait=True)
+            time.sleep(self.POLL + 0.01)
+
+    def assert_failed_by_run(
+        self, selection: dict[str, object], *, from_state: str, reason: str, run_id: str
+    ) -> None:
+        failed = self.current(selection)
+        self.assertEqual(
+            (failed["state"], failed["version"]),
+            ("failed", selection["version"] + 1),
+        )
+        event = failed["events"][-1]
+        self.assertEqual(
+            (event["kind"], event["from_state"], event["to_state"]),
+            ("work_planning.failed", from_state, "failed"),
+        )
+        self.assertEqual(event["metadata"], {"reason": reason, "run_id": run_id})
+        self.assertEqual(event["actor_run_id"], run_id)
+        self.assertEqual(failed["responsibility"], SELECTOR_MUST_INSPECT)
+
+    def test_supervisor_launches_the_planner_and_waits_without_spending_retries(
+        self,
+    ) -> None:
+        selected = self.select()
+        coordinator = RecordingCoordinator()
+        supervisor = self.supervisor(coordinator=coordinator, poll_interval=self.POLL)
+
+        supervisor.tick(wait=True)
+
+        bound = self.current(selected)
+        self.assertEqual((bound["state"], bound["version"]), ("selected", 2))
+        [run] = bound["runs"]
+        self.assertEqual(run["state"], "queued")
+
+        self.tick(supervisor, times=8)
+
+        # The bound run was handed to the runtime exactly once.
+        self.assertEqual(coordinator.executed, [run["run_id"]])
+        first, waiting = self.planning_actions(selected["id"])
+        self.assertEqual(action_summary(first), (1, "succeeded", 1, None))
+        self.assertEqual(action_summary(waiting), (2, "pending", 0, None))
+        # Every wait is one claim and one deferral. The action has been taken up
+        # more often than its retry budget allows without spending any of it.
+        self.assertGreater(waiting["version"], 1 + 2 * waiting["max_attempts"])
+        self.assertEqual(self.current(selected), bound)
+
+    def test_supervisor_notices_a_planner_run_that_ends_without_its_artifact(
+        self,
+    ) -> None:
+        selected = self.select()
+        supervisor = self.supervisor(
+            coordinator=RecordingCoordinator(), poll_interval=self.POLL
+        )
+        self.tick(supervisor, times=4)
+        bound = self.current(selected)
+        run_id = bound["runs"][0]["run_id"]
+        self.assertEqual(
+            action_summary(self.planning_actions(selected["id"])[-1]),
+            (2, "pending", 0, None),
+        )
+
+        self.finish_attempt(
+            self.start_attempt(run_id), workspace_name="workspace-no-artifact"
+        )
+        self.tick(supervisor, times=3)
+
+        self.assert_failed_by_run(
+            bound,
+            from_state="selected",
+            reason=(
+                f"planner run {run_id} succeeded without a work-readiness assessment"
+            ),
+            run_id=run_id,
+        )
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(selected["id"])],
+            [(1, "succeeded", 1, None), (2, "succeeded", 1, None)],
+        )
+
+    def test_supervisor_fails_a_ready_selection_whose_planner_wrote_no_plan(
+        self,
+    ) -> None:
+        selected = self.select()
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        self.submit_readiness(self.gateway(run_id), key="ready-without-plan")
+        self.finish_attempt(attempt, workspace_name="workspace-ready-no-plan")
+        ready = self.current(selected)
+        self.assertEqual((ready["state"], ready["version"]), ("ready", 3))
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+
+        supervisor.tick(wait=True)
+
+        self.assert_failed_by_run(
+            ready,
+            from_state="ready",
+            reason=f"planner run {run_id} succeeded without a work plan",
+            run_id=run_id,
+        )
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(selected["id"])],
+            [(3, "succeeded", 1, None)],
+        )
+
+    def test_supervisor_fails_a_refinement_whose_planner_run_then_failed(
+        self,
+    ) -> None:
+        selected = self.select()
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        self.submit_needs_refinement(self.gateway(run_id), key="refine-then-fail")
+        self.finish_attempt(
+            attempt, workspace_name="workspace-refine-failed", exit_code=1
+        )
+        refinement = self.current(selected)
+        self.assertEqual(
+            (refinement["state"], refinement["version"]), ("needs_refinement", 3)
+        )
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+
+        supervisor.tick(wait=True)
+
+        self.assert_failed_by_run(
+            refinement,
+            from_state="needs_refinement",
+            reason=(
+                f"planner run {run_id} ended in state failed after submitting "
+                "its work-readiness assessment"
+            ),
+            run_id=run_id,
+        )
+
+    def test_supervisor_returns_a_completed_refinement_to_its_selector(self) -> None:
+        selected = self.select()
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        self.submit_needs_refinement(self.gateway(run_id), key="refine-and-finish")
+        self.finish_attempt(attempt, workspace_name="workspace-refine-finished")
+        refinement = self.current(selected)
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+
+        supervisor.tick(wait=True)
+        supervisor.tick(wait=True)
+
+        self.assertEqual(self.current(selected), refinement)
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(selected["id"])],
+            [(3, "succeeded", 1, None)],
+        )
+        self.assertEqual(
+            refinement["responsibility"],
+            {
+                "kind": "selector",
+                "subject": "operator",
+                "next_action": "refine_work_item",
+            },
+        )
+
+    def test_supervisor_starts_the_correction_run_after_requested_changes(
+        self,
+    ) -> None:
+        _director, planned = self.drive_to_planned()
+        changes = self.request_plan_changes(planned, round_number=1)
+        coordinator = RecordingCoordinator()
+        supervisor = self.supervisor(coordinator=coordinator, poll_interval=self.POLL)
+
+        self.tick(supervisor, times=4)
+
+        correcting = self.current(changes)
+        self.assertEqual(
+            (correcting["state"], correcting["version"]),
+            ("changes_requested", changes["version"] + 1),
+        )
+        self.assertEqual([run["plan_sequence"] for run in correcting["runs"]], [1, 2])
+        correction = correcting["runs"][1]
+        self.assertEqual(
+            (correction["feedback_plan_id"], correction["feedback_disposition_id"]),
+            (changes["current_plan"]["id"], changes["current_disposition"]["id"]),
+        )
+        self.assertEqual(coordinator.executed, [correction["run_id"]])
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(changes["id"])],
+            [
+                (changes["version"], "succeeded", 1, None),
+                (changes["version"] + 1, "pending", 0, None),
+            ],
+        )
+
+    def test_planning_discovery_takes_one_bounded_batch_oldest_first(self) -> None:
+        selections = [
+            self.select(),
+            self.select_other_work_item("PLAN-EXEC-2"),
+            self.select_other_work_item("PLAN-EXEC-3"),
+        ]
+
+        discovered = [
+            [
+                action["planning_selection_id"]
+                for action in self.database.enqueue_supervisor_actions(
+                    max_candidates=ACTION_DISCOVERY_STREAMS
+                )
+                if action["kind"] == "planning.advance"
+            ]
+            for _call in range(4)
+        ]
+
+        self.assertEqual(
+            discovered,
+            [[selection["id"]] for selection in selections] + [[]],
+        )
+
+    def test_planning_shares_the_discovery_budget_as_an_eighth_stream(self) -> None:
+        first = self.select()
+        self.select_other_work_item("PLAN-EXEC-2")
+
+        # Each of the eight streams must be able to take one candidate.
+        with self.assertRaisesRegex(
+            ValidationError, "max_candidates must be between 8 and 1024"
+        ):
+            self.database.enqueue_supervisor_actions(max_candidates=7)
+        # Fifteen candidates over eight streams leave planning exactly one.
+        discovered = [
+            action["planning_selection_id"]
+            for action in self.database.enqueue_supervisor_actions(max_candidates=15)
+            if action["kind"] == "planning.advance"
+        ]
+
+        self.assertEqual(discovered, [first["id"]])
+
+    def test_action_overtaken_by_another_director_is_completed_not_failed(
+        self,
+    ) -> None:
+        selected = self.select()
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+        admit = self.database.create_run
+
+        def lose_the_race(**arguments: object) -> dict[str, object]:
+            # Another director admits the planner run first; this director's
+            # own admission then meets storage's real refusal.
+            admit(**arguments)
+            return admit(**arguments)
+
+        with mock.patch.object(self.database, "create_run", side_effect=lose_the_race):
+            supervisor.tick(wait=True)
+
+        current = self.current(selected)
+        self.assertEqual((current["state"], current["version"]), ("selected", 2))
+        self.assertEqual(len(current["runs"]), 1)
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(selected["id"])],
+            [(1, "succeeded", 1, None)],
+        )
+
+    def test_storage_fault_while_advancing_is_retried_not_completed(self) -> None:
+        selected = self.select()
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+
+        with mock.patch.object(
+            self.database, "create_run", side_effect=StorageError("disk I/O error")
+        ):
+            supervisor.tick(wait=True)
+
+        [action] = self.planning_actions(selected["id"])
+        self.assertEqual(action_summary(action), (1, "pending", 1, "StorageError"))
+        self.assertGreater(action["available_at"], self.database.now())
+        self.assertEqual(self.current(selected), selected)
+
+        with mock.patch.object(self.database, "now", return_value=self.clock(900)):
+            supervisor.tick(wait=True)
+
+        retried = self.current(selected)
+        self.assertEqual((retried["state"], retried["version"]), ("selected", 2))
+        self.assertEqual(len(retried["runs"]), 1)
+        [action] = self.planning_actions(selected["id"])[:1]
+        self.assertEqual(action_summary(action)[:3], (1, "succeeded", 2))
+
+    def test_failed_sweep_write_leaves_the_selection_for_the_next_discovery(
+        self,
+    ) -> None:
+        selected = self.select()
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        claimed = self.database.claim_supervisor_action(
+            owner_id="failing-supervisor", lease_seconds=60
+        )
+        self.database.fail_supervisor_action(
+            claimed["id"],
+            owner_id="failing-supervisor",
+            expected_version=claimed["version"],
+            error_code="SupervisorError",
+            retryable=False,
+        )
+
+        for fragment in (
+            "UPDATE work_planning_selections SET state = 'failed'",
+            "INSERT INTO work_planning_events",
+        ):
+            with (
+                self.subTest(fragment=fragment),
+                mock.patch.object(
+                    self.database,
+                    "_connection",
+                    new=lambda connection=None, fragment=fragment: fail_after_statement(
+                        self.database, fragment
+                    ),
+                ),
+                self.assertRaisesRegex(RuntimeError, "injected failure"),
+            ):
+                self.database.enqueue_supervisor_actions(max_candidates=160)
+            self.assertEqual(self.current(selected), selected)
+
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+
+        self.assertEqual(self.current(selected)["state"], "failed")
+
+
+class PlanningDirectorWaitTests(PlanningExecutionFixture):
+    """The director acts only on a run that has really ended."""
+
+    def test_director_waits_while_its_run_is_in_any_live_state(self) -> None:
+        for state in ("queued", "preparing", "running", "waiting_for_input", "paused"):
+            with self.subTest(state=state):
+                self.setUp()
+                selected = self.select()
+                director = PlanningDirector(ControlPlane(self.database))
+                director.advance(selected["id"], expected_version=selected["version"])
+                bound = self.current(selected)
+                run_id = bound["runs"][0]["run_id"]
+                # The director reads only the run's stored state. A planner
+                # cannot ask for input or hold a provider grant, so the last
+                # two states are written directly.
+                with closing(self.database.connect()) as connection:
+                    connection.execute(
+                        "UPDATE runs SET state = ? WHERE id = ?", (state, run_id)
+                    )
+                    connection.commit()
+                waiting = self.current(selected)
+                self.assertEqual(waiting["runs"][0]["state"], state)
+
+                finished = director.advance(
+                    selected["id"], expected_version=waiting["version"]
+                )
+
+                self.assertFalse(finished)
+                self.assertEqual(self.current(selected), waiting)
+
+    def test_director_leaves_every_terminal_selection_untouched(self) -> None:
+        def approved() -> dict[str, object]:
+            return self.approve(self.drive_to_planned()[1])
+
+        def ruling_required() -> dict[str, object]:
+            return self.drive_to_first_ruling()[2]
+
+        def replan_required() -> dict[str, object]:
+            self.resolve_ruling(self.drive_to_first_ruling()[2], decision="replan")
+            return self.current(
+                self.database.list_work_planning_selections("planning-execution")[0]
+            )
+
+        def cancelled() -> dict[str, object]:
+            self.resolve_ruling(self.drive_to_first_ruling()[2], decision="cancel")
+            return self.current(
+                self.database.list_work_planning_selections("planning-execution")[0]
+            )
+
+        def failed() -> dict[str, object]:
+            selected = self.select()
+            self.database.fail_work_planning_selection(
+                selected["id"],
+                expected_selection_version=selected["version"],
+                reason="planning could not start",
+            )
+            return self.current(selected)
+
+        for state, build in (
+            ("approved", approved),
+            ("ruling_required", ruling_required),
+            ("replan_required", replan_required),
+            ("cancelled", cancelled),
+            ("failed", failed),
+        ):
+            with self.subTest(state=state):
+                self.setUp()
+                terminal = build()
+                self.assertEqual(terminal["state"], state)
+                director = PlanningDirector(ControlPlane(self.database))
+
+                finished = director.advance(
+                    terminal["id"], expected_version=terminal["version"]
+                )
+
+                self.assertTrue(finished)
+                self.assertEqual(self.current(terminal), terminal)
+
+
+class PlanningOperatorOutcomeTests(PlanningExecutionFixture):
+    """What an operator's own actions do to a selection that is in flight."""
+
+    def bound_selection(self, supervisor: Supervisor) -> dict[str, object]:
+        selected = self.select()
+        supervisor.tick(wait=True)
+        bound = self.current(selected)
+        self.assertEqual((bound["state"], bound["version"]), ("selected", 2))
+        return bound
+
+    def test_cancelling_the_waiting_planner_run_fails_the_selection(self) -> None:
+        supervisor = self.supervisor(
+            coordinator=RecordingCoordinator(), poll_interval=0.05
+        )
+        bound = self.bound_selection(supervisor)
+        run_id = bound["runs"][0]["run_id"]
+
+        self.database.request_run_cancellation(
+            run_id,
+            requested_by=self.operator["id"],
+            expected_run_version=1,
+            reason="The planner could not be launched.",
+        )
+        for _tick in range(4):
+            supervisor.tick(wait=True)
+            time.sleep(0.06)
+
+        failed = self.current(bound)
+        self.assertEqual((failed["state"], failed["version"]), ("failed", 3))
+        self.assertEqual(
+            failed["events"][-1]["metadata"],
+            {
+                "reason": f"planner run {run_id} ended in state cancelled",
+                "run_id": run_id,
+            },
+        )
+        self.assertEqual(failed["responsibility"], SELECTOR_MUST_INSPECT)
+
+    def test_selection_authority_revoked_after_admission_does_not_stop_planning(
+        self,
+    ) -> None:
+        # Selection is an admission fact. Revoking the selector's authority
+        # afterwards stops new selections and dispositions, not the read-only
+        # planning already admitted.
+        selected = self.select()
+        self.database.set_work_planning_authority(
+            project_key="planning-execution",
+            user_handle="operator",
+            can_select=False,
+            can_disposition=False,
+            expected_version=1,
+            changed_by=self.operator["id"],
+        )
+        coordinator = RecordingCoordinator()
+        supervisor = self.supervisor(coordinator=coordinator, poll_interval=0.05)
+
+        # One action is taken up per tick: admit the run, then launch it and
+        # wait on it, in whichever order the last two come due.
+        for _tick in range(4):
+            supervisor.tick(wait=True)
+            time.sleep(0.06)
+
+        bound = self.current(selected)
+        self.assertEqual((bound["state"], bound["version"]), ("selected", 2))
+        self.assertEqual(coordinator.executed, [bound["runs"][0]["run_id"]])
+        with self.assertRaisesRegex(ConflictError, "selection authority"):
+            self.select_other_work_item("PLAN-EXEC-2")
+
+    def test_deactivated_selector_fails_the_selection_instead_of_launching(
+        self,
+    ) -> None:
+        selected = self.select()
+        # There is no operation that deactivates a user; the account row is
+        # switched off directly.
+        with closing(self.database.connect()) as connection:
+            connection.execute(
+                "UPDATE users SET active = 0 WHERE id = ?", (self.operator["id"],)
+            )
+            connection.commit()
+        coordinator = RecordingCoordinator()
+        supervisor = self.supervisor(coordinator=coordinator)
+
+        supervisor.tick(wait=True)
+        supervisor.tick(wait=True)
+
+        failed = self.current(selected)
+        self.assertEqual((failed["state"], failed["version"]), ("failed", 2))
+        self.assertEqual(
+            failed["events"][-1]["metadata"],
+            {
+                "reason": (
+                    "planner run could not be admitted: run requester is inactive"
+                ),
+                "run_id": None,
+            },
+        )
+        self.assertEqual(failed["runs"], [])
+        self.assertEqual(coordinator.executed, [])
+
+    def test_failed_selection_is_recovered_only_by_a_materially_new_selection(
+        self,
+    ) -> None:
+        selected = self.select()
+        self.database.fail_work_planning_selection(
+            selected["id"],
+            expected_selection_version=selected["version"],
+            reason="planning could not start",
+        )
+        failed = self.current(selected)
+
+        with self.assertRaisesRegex(
+            ConflictError, "work-planning selection already exists"
+        ):
+            self.select(idempotency_key="select-the-same-pins-again")
+        self.assertEqual(self.current(selected), failed)
+
+        replacement = self.select(
+            source_revision="b" * 40, idempotency_key="select-a-new-source-revision"
+        )
+
+        self.assertNotEqual(replacement["id"], selected["id"])
+        self.assertEqual(
+            (replacement["state"], replacement["version"]), ("selected", 1)
+        )
+        superseded = self.current(selected)
+        self.assertEqual(superseded["state"], "failed")
+        self.assertEqual(superseded["stale_reasons"], ["superseded_selection"])
+        supervisor = self.supervisor(coordinator=RecordingCoordinator())
+        supervisor.tick(wait=True)
+        self.assertEqual(
+            [run["plan_sequence"] for run in self.current(replacement)["runs"]], [1]
+        )
+        self.assertEqual(self.current(selected)["runs"], [])
