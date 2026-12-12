@@ -174,7 +174,8 @@ class PlanningDirector:
             reason=(
                 "work-planning selection has no bound planner run for "
                 f"plan sequence {plan_sequence}; it was admitted before "
-                "pinned planner execution and must be selected again"
+                "pinned planner execution and is recovered only by a "
+                "materially new selection"
             ),
         )
         return True
