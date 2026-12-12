@@ -2,11 +2,9 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
-from contextlib import closing
 from unittest import mock
 
 from magic_glass_box.db import (
-    SCHEMA_V57,
     SCHEMA_VERSION,
     ConcurrentUpdateError,
     ConflictError,
@@ -14,30 +12,23 @@ from magic_glass_box.db import (
     StorageError,
 )
 from magic_glass_box.domain import (
-    AgentProfileSpec,
     GatewayCapability,
     ProjectContext,
     ValidationError,
-    WorkItemEnvelope,
-    canonical_json,
-    content_sha256,
 )
 from magic_glass_box.gateway import RunGateway
-from magic_glass_box.krab import KrabIdentity
 from magic_glass_box.planning_director import PLANNING_RUN_SUPERVISION, PlanningDirector
 from magic_glass_box.service import ControlPlane
-from magic_glass_box.storage import core as storage_core
 from magic_glass_box.supervision import Supervisor
 from magic_glass_box.work_planning import (
     WorkPlan,
-    WorkPlanDisposition,
     WorkReadinessAssessment,
 )
-from magic_glass_box.workflows import WorkflowConfigurationSpec
 from tests.planning_execution_helpers import (
     PlanningExecutionFixture,
     UnusedCoordinator,
     UnusedEscalationTransport,
+    build_schema_57_planning_database,
     plan_value,
     readiness_value,
 )
@@ -1077,262 +1068,10 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
 
     def test_schema_fifty_eight_migrates_nonempty_m20a_selection(self) -> None:
         legacy_path = self.root / "schema-v57.db"
-        with (
-            mock.patch.object(storage_core, "SCHEMA_VERSION", 57),
-            mock.patch.object(storage_core, "SCHEMA", SCHEMA_V57),
-        ):
-            legacy = Database(legacy_path)
-            self.assertEqual(legacy.initialize()["schema_version"], 57)
-            operator = legacy.create_user("legacy-operator", "Legacy Operator")
-            instance = legacy.create_krab_instance(
-                "Legacy Krab", "http://127.0.0.1:9765"
-            )
-
-            def identity(handle: str, fill: str) -> dict[str, object]:
-                return legacy.store_krab_identity(
-                    instance["id"],
-                    KrabIdentity("usr_" + fill * 32, handle, 1),
-                    f"file:/private/{handle}",
-                )
-
-            planner_identity = identity("legacy-planner", "6")
-            producer_identity = identity("legacy-producer", "7")
-            reviewer_identity = identity("legacy-reviewer", "8")
-            project = legacy.create_project(
-                instance_id=instance["id"],
-                krab_project_id="prj_" + "9" * 32,
-                krab_project_key="legacy-planning",
-                display_name="Legacy Planning",
-                context=ProjectContext.from_mapping(
-                    {
-                        "purpose": "Preserve admitted M20A authority.",
-                        "instructions": ["Migrate without reinterpretation."],
-                    }
-                ),
-                created_by=operator["id"],
-            )
-            item = legacy.import_work_item(
-                project_key="legacy-planning",
-                envelope=WorkItemEnvelope.from_mapping(
-                    {
-                        "schema_version": 1,
-                        "source": "manual",
-                        "external_id": "LEGACY-PLAN-1",
-                        "source_updated_at": "2026-12-02T12:00:00Z",
-                        "title": "Preserve this planning selection",
-                        "brief": "Migrate one nonempty M20A record.",
-                        "acceptance_criteria": ["The exact selection survives."],
-                    }
-                ),
-                imported_by=operator["id"],
-            )
-
-            def profile(
-                name: str, identity_id: str, workspace_mode: str
-            ) -> dict[str, object]:
-                planner = name == "Legacy Planner"
-                return legacy.create_agent_profile(
-                    name=name,
-                    spec=AgentProfileSpec.create(
-                        image=f"{name.lower()}@sha256:legacy",
-                        command=[name.lower(), "run"],
-                        workspace_mode=workspace_mode,
-                        network_mode="gateway_only" if planner else "none",
-                        gateway_capabilities=(
-                            [
-                                "run.describe",
-                                "planning.readiness.submit",
-                                "planning.plan.submit",
-                            ]
-                            if planner
-                            else []
-                        ),
-                    ),
-                    krab_identity_id=identity_id,
-                    created_by=operator["id"],
-                )
-
-            profile("Legacy Planner", planner_identity["id"], "read_only")
-            profile("Legacy Producer", producer_identity["id"], "copy_on_write")
-            profile("Legacy Reviewer", reviewer_identity["id"], "read_only")
-            legacy.create_workflow_configuration(
-                project_key="legacy-planning",
-                name="default",
-                spec=WorkflowConfigurationSpec.from_mapping(
-                    {
-                        "schema_version": 1,
-                        "review_separation": "different_profile_and_identity",
-                        "maintainer_approval": True,
-                        "validations": [],
-                        "max_correction_rounds": 1,
-                        "landing_mode": "manual",
-                    }
-                ),
-                producer_profile_name="Legacy Producer",
-                reviewer_profile_name="Legacy Reviewer",
-                created_by=operator["id"],
-            )
-            legacy.set_work_planning_authority(
-                project_key="legacy-planning",
-                user_handle="legacy-operator",
-                can_select=True,
-                can_disposition=True,
-                expected_version=0,
-                changed_by=operator["id"],
-            )
-            with mock.patch.object(
-                legacy,
-                "get_work_planning_selection",
-                return_value={"stored": True},
-            ):
-                legacy.select_work_item_for_planning(
-                    project_key="legacy-planning",
-                    work_item_id=item["id"],
-                    planner_profile_name="Legacy Planner",
-                    configuration_name="default",
-                    source_revision="b" * 40,
-                    expected_context_version_id=project["context_version_id"],
-                    expected_work_item_version_id=item["work_item_version_id"],
-                    expected_thread_generation=1,
-                    expected_thread_version=1,
-                    expected_configuration_version=1,
-                    selected_by=operator["id"],
-                    idempotency_key="legacy-selection",
-                )
-            with closing(legacy.connect()) as connection:
-                selection_id = connection.execute(
-                    "SELECT id FROM work_planning_selections"
-                ).fetchone()[0]
-            run = legacy.create_run(
-                project_key="legacy-planning",
-                profile_name="Legacy Planner",
-                work_item_id=item["id"],
-                requested_by=operator["id"],
-                source_revision="b" * 40,
-            )
-            preparing = legacy.begin_run_attempt(
-                run["id"],
-                runtime_adapter="command",
-                owner_id="legacy-planning-test",
-                expected_run_version=run["version"],
-            )
-            attempt = legacy.start_run_attempt(
-                preparing["id"],
-                owner_id="legacy-planning-test",
-                expected_attempt_version=preparing["version"],
-                expected_run_version=preparing["run_version"],
-                source_revision="b" * 40,
-                container_id="legacy-planner-container",
-                container_name="legacy-planner",
-                image_id="legacy-planner@sha256:abc",
-            )
-            readiness = WorkReadinessAssessment.from_mapping(readiness_value())
-            plan = WorkPlan.from_mapping(plan_value())
-            disposition = WorkPlanDisposition.from_mapping(
-                {
-                    "schema_version": 1,
-                    "decision": "approved",
-                    "summary": "The admitted M20A plan is approved.",
-                    "details": [],
-                }
-            )
-            readiness_id = "wra_" + "a" * 32
-            plan_id = "wpl_" + "b" * 32
-            disposition_id = "wpd_" + "c" * 32
-            action_id = "act_" + "d" * 32
-            readiness_json = canonical_json({"assessment": readiness.to_dict()})
-            plan_json = canonical_json({"plan": plan.to_dict(), "responds_to": None})
-            disposition_json = canonical_json({"disposition": disposition.to_dict()})
-            now = legacy.now()
-            with closing(legacy.connect()) as connection:
-                connection.execute("BEGIN IMMEDIATE")
-                connection.execute(
-                    "INSERT INTO work_readiness_assessments "
-                    "(id, selection_id, selection_version, schema_version, "
-                    "assessment_json, content_sha256, verdict, author_run_id, "
-                    "author_attempt_id, created_at) VALUES (?, ?, 1, 1, ?, ?, "
-                    "'work_ready', ?, ?, ?)",
-                    (
-                        readiness_id,
-                        selection_id,
-                        readiness_json,
-                        content_sha256(readiness_json),
-                        run["id"],
-                        attempt["id"],
-                        now,
-                    ),
-                )
-                connection.execute(
-                    "INSERT INTO work_plans "
-                    "(id, selection_id, sequence, selection_version, "
-                    "readiness_assessment_id, schema_version, plan_json, "
-                    "content_sha256, author_run_id, author_attempt_id, created_at) "
-                    "VALUES (?, ?, 1, 2, ?, 1, ?, ?, ?, ?, ?)",
-                    (
-                        plan_id,
-                        selection_id,
-                        readiness_id,
-                        plan_json,
-                        content_sha256(plan_json),
-                        run["id"],
-                        attempt["id"],
-                        now,
-                    ),
-                )
-                connection.execute(
-                    "INSERT INTO work_plan_dispositions "
-                    "(id, selection_id, plan_id, selection_version, "
-                    "schema_version, disposition_json, content_sha256, decision, "
-                    "recorded_by, created_at) VALUES (?, ?, ?, 3, 1, ?, ?, "
-                    "'approved', ?, ?)",
-                    (
-                        disposition_id,
-                        selection_id,
-                        plan_id,
-                        disposition_json,
-                        content_sha256(disposition_json),
-                        operator["id"],
-                        now,
-                    ),
-                )
-                connection.execute(
-                    "UPDATE work_planning_selections SET state = 'approved', "
-                    "version = 4, updated_at = ? WHERE id = ?",
-                    (now, selection_id),
-                )
-                for sequence, kind, from_state, to_state in (
-                    (2, "work_planning.readiness_recorded", "selected", "ready"),
-                    (3, "work_planning.plan_recorded", "ready", "planned"),
-                    (4, "work_planning.approved", "planned", "approved"),
-                ):
-                    connection.execute(
-                        "INSERT INTO work_planning_events "
-                        "(selection_id, sequence, kind, from_state, to_state, "
-                        "metadata_json, actor_user_id, created_at) "
-                        "VALUES (?, ?, ?, ?, ?, '{}', ?, ?)",
-                        (
-                            selection_id,
-                            sequence,
-                            kind,
-                            from_state,
-                            to_state,
-                            operator["id"],
-                            now,
-                        ),
-                    )
-                connection.execute(
-                    "INSERT INTO supervisor_actions "
-                    "(id, kind, subject_id, subject_version, run_id, "
-                    "workflow_execution_id, discovery_execution_id, "
-                    "advisory_execution_id, state, version, attempt_count, "
-                    "max_attempts, retry_backoff_json, available_at, owner_id, "
-                    "lease_expires_at, last_error_code, created_at, updated_at, "
-                    "finished_at) VALUES (?, 'run.execute', ?, 1, ?, NULL, NULL, "
-                    "NULL, 'pending', 1, 0, 1, '[]', ?, NULL, NULL, NULL, ?, ?, "
-                    "NULL)",
-                    (action_id, run["id"], run["id"], now, now, now),
-                )
-                connection.commit()
+        legacy = build_schema_57_planning_database(legacy_path)
+        selection_id = legacy["selection_id"]
+        plan_id = legacy["plan_id"]
+        action_id = legacy["action_id"]
 
         migrated = Database(legacy_path)
         status = migrated.initialize()
@@ -1351,7 +1090,7 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
         self.assertEqual(reconstructed["events"][-1]["kind"], "work_planning.approved")
         migrated_action = migrated.get_supervisor_action(action_id)
         self.assertEqual(migrated_action["kind"], "run.execute")
-        self.assertEqual(migrated_action["run_id"], run["id"])
+        self.assertEqual(migrated_action["run_id"], legacy["run_id"])
         self.assertIsNone(migrated_action["planning_selection_id"])
 
 

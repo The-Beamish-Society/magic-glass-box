@@ -55,16 +55,9 @@ class PlanningDirector:
                 missing="work-readiness assessment",
             )
         if state == "needs_refinement":
-            readiness = selection["readiness"]
-            if readiness is None:
-                raise RuntimeError(
-                    "stored needs-refinement selection lost its assessment"
-                )
             run = self._run_for_sequence(selection, 1)
-            if run is None or run["run_id"] != readiness["author_run_id"]:
-                raise RuntimeError(
-                    "stored work-readiness assessment lost its authoring run"
-                )
+            if run is None:
+                return self._fail_unbound(selection, 1)
             if run["state"] in _ACTIVE_RUN_STATES:
                 return False
             if run["state"] == "succeeded":
@@ -86,12 +79,10 @@ class PlanningDirector:
                 missing="work plan",
             )
         if state == "planned":
-            current_plan = selection["current_plan"]
-            if current_plan is None:
-                raise RuntimeError("stored planned selection lost its work plan")
-            run = self._run_for_sequence(selection, current_plan["sequence"])
-            if run is None or run["run_id"] != current_plan["author_run_id"]:
-                raise RuntimeError("stored work plan lost its authoring run")
+            plan_sequence = selection["current_plan"]["sequence"]
+            run = self._run_for_sequence(selection, plan_sequence)
+            if run is None:
+                return self._fail_unbound(selection, plan_sequence)
             if run["state"] in _ACTIVE_RUN_STATES:
                 return False
             if run["state"] == "succeeded":
@@ -117,9 +108,7 @@ class PlanningDirector:
                 )
             previous = self._run_for_sequence(selection, plan_sequence - 1)
             if previous is None:
-                raise RuntimeError(
-                    "stored changes-requested plan lost its authoring run"
-                )
+                return self._fail_unbound(selection, plan_sequence - 1)
             if previous["state"] in _ACTIVE_RUN_STATES:
                 return False
             if previous["state"] != "succeeded":
@@ -167,7 +156,7 @@ class PlanningDirector:
     ) -> bool:
         run = self._run_for_sequence(selection, plan_sequence)
         if run is None:
-            raise RuntimeError("stored planning selection lost its planner run")
+            return self._fail_unbound(selection, plan_sequence)
         if run["state"] in _ACTIVE_RUN_STATES:
             return False
         reason = (
@@ -180,6 +169,25 @@ class PlanningDirector:
             expected_selection_version=selection["version"],
             reason=reason,
             run_id=run["run_id"],
+        )
+        return True
+
+    def _fail_unbound(self, selection: dict[str, Any], plan_sequence: int) -> bool:
+        """Fail a selection whose required artifact has no bound planner run.
+
+        Schema 57 recorded readiness and plans from ordinary planner-profile
+        runs. Such a selection cannot continue under the bound prescription, so
+        it ends with a reason its selector can act on.
+        """
+
+        self.database.fail_work_planning_selection(
+            selection["id"],
+            expected_selection_version=selection["version"],
+            reason=(
+                "work-planning selection has no bound planner run for "
+                f"plan sequence {plan_sequence}; it was admitted before "
+                "pinned planner execution and must be selected again"
+            ),
         )
         return True
 
