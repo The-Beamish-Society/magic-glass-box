@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import copy
 import json
+import re
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -58,9 +60,23 @@ TEXT_PATHS = (
     "missing_information/0",
     *(f"{field}/0" for field in PLAN_LISTS),
 )
-# Whitespace on which ECMA-262 regular expressions, Python regular expressions
-# and str.strip() agree.
-BLANK_TEXTS = (" ", "\t", "\n", " \r\n\t ", " ", "　")
+# Blank text is text str.strip() empties. The schemas name those code points
+# one by one, because the shorthand does not travel: in ECMA-262, the dialect
+# JSON Schema names for `pattern`, \s leaves out U+0085 and U+001C to U+001F
+# and takes in U+FEFF.
+NOT_BLANK_PATTERN = (
+    "[^\\u0009-\\u000D\\u001C-\\u0020\\u0085\\u00A0\\u1680"
+    "\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]"
+)
+PYTHON_WHITESPACE = tuple(
+    chr(code_point)
+    for code_point in range(sys.maxunicode + 1)
+    if chr(code_point).isspace()
+)
+BLANK_TEXTS = (*PYTHON_WHITESPACE, " \r\n\t ", "\u0085\u001c\u2028\u3000")
+# Invisible, and whitespace to some regular-expression dialects, but not text
+# the runtime treats as blank.
+INVISIBLE_TEXTS = ("\ufeff", "\u200b", "\u180e", "\u2060")
 BYTE_LIMIT = "x-max-utf8-bytes"
 
 
@@ -79,6 +95,20 @@ def annotated_byte_limits(node: object, pointer: str = "") -> dict[str, int]:
     elif isinstance(node, list):
         for index, child in enumerate(node):
             found.update(annotated_byte_limits(child, f"{pointer}/{index}"))
+    return found
+
+
+def keyword_values(node: object, keyword: str, pointer: str = "") -> dict[str, Any]:
+    """Every use of one schema keyword, keyed by JSON pointer."""
+    found: dict[str, Any] = {}
+    if isinstance(node, dict):
+        if keyword in node:
+            found[pointer] = node[keyword]
+        for key, value in node.items():
+            found.update(keyword_values(value, keyword, f"{pointer}/{key}"))
+    elif isinstance(node, list):
+        for index, value in enumerate(node):
+            found.update(keyword_values(value, keyword, f"{pointer}/{index}"))
     return found
 
 
@@ -352,13 +382,44 @@ class WorkPlanningSchemaConformanceTests(unittest.TestCase):
         for path in TEXT_PATHS:
             for blank in BLANK_TEXTS:
                 kind, document, label = self.with_text(path, blank)
-                with self.subTest(path=path, blank=blank):
+                with self.subTest(path=path, blank=ascii(blank)):
                     self.assert_rejected_by_both(
                         kind,
                         document,
                         schema={(path, "pattern")},
                         runtime=f"{label} must not be blank",
                     )
+
+    def test_invisible_text_that_is_not_whitespace_is_accepted(self) -> None:
+        for path in TEXT_PATHS:
+            for text in INVISIBLE_TEXTS:
+                kind, document, _label = self.with_text(path, text)
+                with self.subTest(path=path, text=ascii(text)):
+                    self.assert_accepted_by_both(kind, document)
+
+    def test_blank_text_pattern_names_its_whitespace_by_code_point(self) -> None:
+        for kind, schema in self.schemas.items():
+            with self.subTest(kind=kind):
+                # One pattern on every text position and nowhere else.
+                self.assertEqual(
+                    keyword_values(schema, "pattern"),
+                    dict.fromkeys(annotated_byte_limits(schema), NOT_BLANK_PATTERN),
+                )
+        # Nothing but \uXXXX escapes, which every dialect reads alike.
+        self.assertNotIn("\\", re.sub(r"\\u[0-9A-F]{4}", "", NOT_BLANK_PATTERN))
+
+    def test_blank_text_pattern_agrees_with_strip_on_every_code_point(self) -> None:
+        not_blank = re.compile(NOT_BLANK_PATTERN)
+
+        disagreements = [
+            f"U+{code_point:04X}"
+            for code_point in range(sys.maxunicode + 1)
+            if (not_blank.search(chr(code_point)) is None)
+            != (chr(code_point).strip() == "")
+        ]
+
+        self.assertEqual(disagreements, [])
+        self.assertEqual(len(PYTHON_WHITESPACE), 29)
 
     def test_text_may_have_surrounding_whitespace(self) -> None:
         for path in TEXT_PATHS:

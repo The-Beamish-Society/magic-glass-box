@@ -500,6 +500,13 @@ sequencing. `examples/work-readiness.json`,
 `examples/work-readiness-needs-refinement.json`, and `examples/work-plan.json`
 pass both the schemas and the runtime types.
 
+Whitespace-only text means text that Python's `str.strip` empties: 29 code
+points, among them U+0085 and U+001C to U+001F. Each schema's `pattern` lists
+them by code point instead of writing `\S`. JSON Schema reads `pattern` as an
+ECMA-262 regular expression, where `\s` leaves out those five code points and
+takes in U+FEFF, so the shorthand would let a validator in that dialect pass
+text the runtime refuses as blank and refuse a lone U+FEFF the runtime accepts.
+
 Three runtime guards on these two documents are not expressed by the portable
 schemas. Text is limited in UTF-8 bytes rather than characters; each schema
 carries the limit as an `x-max-utf8-bytes` annotation, which a standard
