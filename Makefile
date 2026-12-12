@@ -12,6 +12,7 @@ WORK_PLANNING_EXECUTION_MUTATION_TARGETS := \
 	'magic_glass_box.gateway.xǁRunGatewayǁ_submit_work_readiness__mutmut_*' \
 	'magic_glass_box.gateway.xǁRunGatewayǁ_submit_work_plan__mutmut_*' \
 	'magic_glass_box.storage.queries.xǁQueryStorageǁ_get_run_execution__mutmut_*' \
+	'magic_glass_box.storage.queries.xǁQueryStorageǁ_planning_assignment_environment__mutmut_*' \
 	'magic_glass_box.storage.runs.xǁRunStorageǁcreate_run__mutmut_*' \
 	'magic_glass_box.storage.runs.xǁRunStorageǁ_create_replacement_run__mutmut_*' \
 	'magic_glass_box.storage.supervision.xǁSupervisionStorageǁenqueue_supervisor_actions__mutmut_*' \
@@ -20,10 +21,13 @@ WORK_PLANNING_EXECUTION_MUTATION_TARGETS := \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_planning_gateway_submission_context__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁsubmit_work_readiness__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁsubmit_work_plan__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_require_planning_author_binding__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_readiness__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_plan__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_plan_disposition__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁfail_work_planning_selection__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_planning_record_failure__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_fail_planning_selections_with_exhausted_actions__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁopen_work_planning_ruling_if_required__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁresolve_work_planning_ruling__mutmut_*' \
 	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_planning_selection_record__mutmut_*' \
@@ -79,7 +83,7 @@ mutation-work-planning-execution: require-git
 
 mutation-work-planning-execution-resume: require-git
 	PYTHONDONTWRITEBYTECODE=1 MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
-		$(MUTMUT) run --max-children 2 \
+		$(MUTMUT) resume-scoped-run --max-children 2 \
 		$(WORK_PLANNING_EXECUTION_MUTATION_TARGETS)
 	MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
 		$(MUTMUT) export-scoped-cicd-stats \

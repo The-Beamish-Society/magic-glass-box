@@ -693,12 +693,15 @@ for the M20A planning contracts and storage kernel. It runs serially to keep its
 memory demand bounded. `mutation-work-planning-execution` covers the M20B
 planner, gateway, run-binding, and supervisor authority seams with two bounded
 workers. If its process is interrupted without a source change,
-`mutation-work-planning-execution-resume` preserves Mutmut's generated cache and
-completed results. Both focused gates enforce the same 80% kill floor. Full
-clean mutation campaigns are milestone/release evidence rather than per-PR
-GitHub jobs: their multi-hour runtime and memory profile are deliberately kept
-outside the fast `quality` check, but a milestone cannot close without the
-applicable mutation gate clearing the floor.
+`mutation-work-planning-execution-resume` keeps Mutmut's generated cache and
+every recorded result and runs only the selected mutants that have no result
+yet; when none is left it runs nothing. It then exports the selected outcomes
+and enforces the floor as the clean target does, and it fails before that step
+if any selected mutant still has no result. Both focused gates enforce the same
+80% kill floor. Full clean mutation campaigns are milestone/release evidence
+rather than per-PR GitHub jobs: their multi-hour runtime and memory profile are
+deliberately kept outside the fast `quality` check, but a milestone cannot
+close without the applicable mutation gate clearing the floor.
 
 With the sister repository checked out beside this one, the repeatable live
 transport proof is:

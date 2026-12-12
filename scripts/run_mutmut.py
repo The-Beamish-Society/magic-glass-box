@@ -13,6 +13,7 @@ from pathlib import Path
 
 MUTMUT_ONLY_ENV = "MGB_MUTMUT_ONLY"
 SCOPED_EXPORT_COMMAND = "export-scoped-cicd-stats"
+SCOPED_RESUME_COMMAND = "resume-scoped-run"
 
 _STATUS_BY_EXIT_CODE = {
     0: "survived",
@@ -118,12 +119,75 @@ def _export_scoped_cicd_stats(arguments: Sequence[str]) -> None:
     print(f"Saved {payload['total']} selected mutant outcomes to {options.output}")
 
 
+def _unchecked_selected_mutants(mutant_names: Sequence[str]) -> tuple[list[str], int]:
+    from mutmut.__main__ import collect_source_file_mutation_data
+
+    mutants, _source_data = collect_source_file_mutation_data(
+        mutant_names=list(mutant_names)
+    )
+    # Mutmut stores null for a generated mutant until a run records its exit code.
+    unchecked = [name for _data, name, exit_code in mutants if exit_code is None]
+    return unchecked, len(mutants)
+
+
+def _resume_scoped_run(arguments: Sequence[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog=f"run_mutmut.py {SCOPED_RESUME_COMMAND}",
+        description="run the selected mutants that have no recorded result",
+    )
+    parser.add_argument("--max-children", type=int, required=True)
+    parser.add_argument("mutant_names", nargs="+")
+    options = parser.parse_args(arguments)
+
+    try:
+        unchecked, selected = _unchecked_selected_mutants(options.mutant_names)
+    except AssertionError:
+        # Mutmut asserts that a selection matches at least one generated mutant.
+        unchecked, selected = [], 0
+    if selected and not unchecked:
+        print(f"All {selected} selected mutants already have a result; nothing to run.")
+        return
+    if selected:
+        # Mutmut reruns every mutant that is named, so name only the unchecked ones.
+        print(
+            "Resuming the selected campaign: "
+            f"{len(unchecked)} of {selected} mutants have no result yet."
+        )
+        run_names = unchecked
+    else:
+        print(
+            "No generated mutants match the selection; "
+            "starting an ordinary selected run."
+        )
+        run_names = options.mutant_names
+
+    from mutmut.__main__ import cli
+
+    # Mutmut also returns normally when it is interrupted, so keep control here
+    # and decide the exit status from the results it recorded.
+    cli.main(
+        args=["run", "--max-children", str(options.max_children), *run_names],
+        standalone_mode=False,
+    )
+    unchecked, selected = _unchecked_selected_mutants(options.mutant_names)
+    if unchecked:
+        print(
+            f"{len(unchecked)} of {selected} selected mutants still have no result; "
+            "the campaign is incomplete.",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     arguments = list(sys.argv[1:] if argv is None else argv)
     _pin_pyjwt_crypto()
     _apply_only_mutate_scope()
     if arguments and arguments[0] == SCOPED_EXPORT_COMMAND:
         _export_scoped_cicd_stats(arguments[1:])
+        return
+    if arguments and arguments[0] == SCOPED_RESUME_COMMAND:
+        _resume_scoped_run(arguments[1:])
         return
     from mutmut.__main__ import cli
 
