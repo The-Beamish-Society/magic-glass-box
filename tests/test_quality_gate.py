@@ -116,6 +116,44 @@ class MutationScoreGateTests(unittest.TestCase):
         self.assertIn("MGB_MUTMUT_ONLY=", makefile)
         self.assertIn("src/magic_glass_box/work_planning.py", makefile)
         self.assertIn("src/magic_glass_box/storage/work_planning.py", makefile)
+        self.assertIn(
+            "magic_glass_box.gateway.xǁRunGatewayǁ_submit_work_readiness__mutmut_*",
+            makefile,
+        )
+        self.assertIn(
+            "magic_glass_box.gateway.xǁRunGatewayǁ_describe__mutmut_*",
+            makefile,
+        )
+        self.assertIn("mutation-work-planning-execution-resume:", makefile)
+        self.assertIn("export-scoped-cicd-stats", makefile)
+        self.assertIn(
+            "magic_glass_box.storage.work_planning."
+            "xǁWorkPlanningStorageǁselect_work_item_for_planning__mutmut_*",
+            makefile,
+        )
+        self.assertIn(
+            "magic_glass_box.storage.work_planning."
+            "xǁWorkPlanningStorageǁrecord_work_readiness__mutmut_*",
+            makefile,
+        )
+        self.assertIn(
+            "magic_glass_box.storage.work_planning."
+            "xǁWorkPlanningStorageǁrecord_work_plan__mutmut_*",
+            makefile,
+        )
+        self.assertIn(
+            "magic_glass_box.storage.supervision."
+            "xǁSupervisionStorageǁ_insert_supervisor_action__mutmut_*",
+            makefile,
+        )
+        self.assertIn(
+            "magic_glass_box.supervision.xǁSupervisorǁtick__mutmut_*",
+            makefile,
+        )
+        self.assertNotIn(
+            "magic_glass_box.gateway.RunGateway._submit_work_readiness",
+            makefile,
+        )
 
     def test_github_quality_workflow_uses_the_locked_toolchain_and_make_gate(
         self,
@@ -194,6 +232,47 @@ class MutationScoreGateTests(unittest.TestCase):
                 "src/magic_glass_box/storage/work_planning.py",
             ],
         )
+
+    def test_mutmut_runner_summarizes_only_selected_mutant_outcomes(self) -> None:
+        spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+
+        result = runner._summarize_mutant_exit_codes(
+            [1, 3, 0, None, 5, 34, 35, 36, 37, 2, -11]
+        )
+
+        self.assertEqual(
+            result,
+            {
+                "check_was_interrupted_by_user": 1,
+                "caught_by_type_check": 1,
+                "killed": 2,
+                "no_tests": 1,
+                "not_checked": 1,
+                "segfault": 1,
+                "skipped": 1,
+                "suspicious": 1,
+                "survived": 1,
+                "timeout": 1,
+                "total": 11,
+            },
+        )
+
+    def test_mutation_score_accepts_complete_scoped_stats(self) -> None:
+        payload = {
+            **self.complete_stats(killed=8, survived=1),
+            "caught_by_type_check": 1,
+            "not_checked": 0,
+            "total": 10,
+        }
+
+        result = self.run_checker(payload)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("80.00%", result.stdout)
 
     def test_mutmut_runner_rejects_an_empty_or_escaping_generation_scope(
         self,

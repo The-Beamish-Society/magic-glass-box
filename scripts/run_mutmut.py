@@ -3,10 +3,48 @@
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
+import sys
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 MUTMUT_ONLY_ENV = "MGB_MUTMUT_ONLY"
+SCOPED_EXPORT_COMMAND = "export-scoped-cicd-stats"
+
+_STATUS_BY_EXIT_CODE = {
+    0: "survived",
+    1: "killed",
+    2: "check_was_interrupted_by_user",
+    3: "killed",
+    5: "no_tests",
+    24: "timeout",
+    33: "no_tests",
+    34: "skipped",
+    35: "suspicious",
+    36: "timeout",
+    37: "caught_by_type_check",
+    152: "timeout",
+    255: "timeout",
+    -24: "timeout",
+    -11: "segfault",
+    -9: "segfault",
+    None: "not_checked",
+}
+_OUTCOME_FIELDS = (
+    "check_was_interrupted_by_user",
+    "caught_by_type_check",
+    "killed",
+    "no_tests",
+    "not_checked",
+    "segfault",
+    "skipped",
+    "suspicious",
+    "survived",
+    "timeout",
+)
 
 
 def _pin_pyjwt_crypto() -> None:
@@ -44,9 +82,49 @@ def _apply_only_mutate_scope() -> None:
     config().only_mutate = paths
 
 
-def main() -> None:
+def _summarize_mutant_exit_codes(exit_codes: Sequence[int | None]) -> dict[str, int]:
+    counts = Counter(
+        _STATUS_BY_EXIT_CODE.get(exit_code, "suspicious") for exit_code in exit_codes
+    )
+    result = {field: counts[field] for field in _OUTCOME_FIELDS}
+    result["total"] = len(exit_codes)
+    return result
+
+
+def _export_scoped_cicd_stats(arguments: Sequence[str]) -> None:
+    parser = argparse.ArgumentParser(
+        prog=f"run_mutmut.py {SCOPED_EXPORT_COMMAND}",
+        description="export outcomes for an exact Mutmut target selection",
+    )
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("mutant_names", nargs="+")
+    options = parser.parse_args(arguments)
+
+    from mutmut.__main__ import collect_source_file_mutation_data
+
+    mutants, _source_data = collect_source_file_mutation_data(
+        mutant_names=options.mutant_names
+    )
+    payload = _summarize_mutant_exit_codes(
+        [exit_code for _data, _name, exit_code in mutants]
+    )
+    options.output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = options.output.with_name(options.output.name + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(options.output)
+    print(f"Saved {payload['total']} selected mutant outcomes to {options.output}")
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    arguments = list(sys.argv[1:] if argv is None else argv)
     _pin_pyjwt_crypto()
     _apply_only_mutate_scope()
+    if arguments and arguments[0] == SCOPED_EXPORT_COMMAND:
+        _export_scoped_cicd_stats(arguments[1:])
+        return
     from mutmut.__main__ import cli
 
     cli()

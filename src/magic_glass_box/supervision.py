@@ -49,6 +49,10 @@ class AdvisoryAdvancer(Protocol):
     def advance(self, execution_id: str, *, expected_version: int) -> bool: ...
 
 
+class PlanningAdvancer(Protocol):
+    def advance(self, selection_id: str, *, expected_version: int) -> bool: ...
+
+
 class EscalationTransport(Protocol):
     def remind_interaction(
         self,
@@ -79,6 +83,7 @@ class Supervisor:
         workflow_director: WorkflowAdvancer | None = None,
         discovery_director: DiscoveryAdvancer | None = None,
         advisory_director: AdvisoryAdvancer | None = None,
+        planning_director: PlanningAdvancer | None = None,
         supervisor_id: str | None = None,
         poll_interval: float = 2.0,
         max_workers: int = 4,
@@ -117,10 +122,10 @@ class Supervisor:
         if (
             isinstance(max_discoveries_per_tick, bool)
             or not isinstance(max_discoveries_per_tick, int)
-            or not 12 <= max_discoveries_per_tick <= 1024
+            or not 13 <= max_discoveries_per_tick <= 1024
         ):
             raise SupervisorError(
-                "max_discoveries_per_tick must be between 12 and 1024"
+                "max_discoveries_per_tick must be between 13 and 1024"
             )
         if escalation_timeout is None:
             escalation_timeout = min(30.0, action_lease_seconds / 2)
@@ -168,6 +173,7 @@ class Supervisor:
         self.workflow_director = workflow_director
         self.discovery_director = discovery_director
         self.advisory_director = advisory_director
+        self.planning_director = planning_director
         self.supervisor_id = supervisor_id
         self.poll_interval = float(poll_interval)
         self.max_workers = max_workers
@@ -193,7 +199,7 @@ class Supervisor:
         self._raise_if_action_overdue()
         self._renew_active_leases()
         self.database.expire_stale_provider_invocations()
-        action_candidates = max(7, self.max_discoveries_per_tick * 7 // 12)
+        action_candidates = max(8, self.max_discoveries_per_tick * 8 // 13)
         escalation_candidates = self.max_discoveries_per_tick - action_candidates
         actions_created = len(
             self.database.enqueue_supervisor_actions(max_candidates=action_candidates)
@@ -527,6 +533,16 @@ class Supervisor:
                 if not finished:
                     self._defer_prescription_action(action)
                     return
+            elif action["kind"] == "planning.advance":
+                if self.planning_director is None:
+                    raise SupervisorError("planning director is unavailable")
+                finished = self.planning_director.advance(
+                    action["planning_selection_id"],
+                    expected_version=action["subject_version"],
+                )
+                if not finished:
+                    self._defer_prescription_action(action)
+                    return
             else:
                 raise SupervisorError("stored supervisor action kind is invalid")
         except Exception as exc:
@@ -672,6 +688,21 @@ class Supervisor:
                 return (
                     execution["state"] != "active"
                     or execution["version"] != action["subject_version"]
+                )
+            if action["kind"] == "planning.advance":
+                selection = self.database.get_work_planning_selection(
+                    str(action["planning_selection_id"])
+                )
+                return (
+                    selection["state"]
+                    not in {
+                        "selected",
+                        "needs_refinement",
+                        "ready",
+                        "planned",
+                        "changes_requested",
+                    }
+                    or selection["version"] != action["subject_version"]
                 )
             run = self.database.get_run(str(action["run_id"]))
             return (

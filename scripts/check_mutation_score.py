@@ -20,6 +20,10 @@ MUTANT_STATUS_FIELDS = (
     "survived",
     "timeout",
 )
+OPTIONAL_MUTANT_STATUS_FIELDS = (
+    "caught_by_type_check",
+    "not_checked",
+)
 
 
 class StatsError(ValueError):
@@ -47,19 +51,18 @@ def load_score(path: Path) -> tuple[int, int]:
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:
             raise StatsError("mutant outcome counts must be non-negative integers")
         statuses[field] = value
-    not_checked = payload.get("not_checked", 0)
-    if (
-        isinstance(not_checked, bool)
-        or not isinstance(not_checked, int)
-        or not_checked < 0
-    ):
-        raise StatsError("not_checked must be a non-negative integer")
+    optional_statuses: dict[str, int] = {}
+    for field in OPTIONAL_MUTANT_STATUS_FIELDS:
+        value = payload.get(field, 0)
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise StatsError(f"{field} must be a non-negative integer")
+        optional_statuses[field] = value
     total = payload.get("total")
     if (
         isinstance(total, bool)
         or not isinstance(total, int)
         or total <= 0
-        or sum(statuses.values()) + not_checked != total
+        or sum(statuses.values()) + sum(optional_statuses.values()) != total
     ):
         raise StatsError("total must equal every reported mutant outcome")
     return statuses["killed"], total

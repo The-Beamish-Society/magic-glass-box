@@ -115,6 +115,12 @@ class RuntimeAdapterContractTests(unittest.TestCase):
         self.assertIn("advisory.challenge.submit", codex.command[-1])
         self.assertIn("advisory.report.submit", codex.command[-1])
         self.assertIn("advisory_only", codex.command[-1])
+        self.assertIn("planning_assignment", codex.command[-1])
+        self.assertIn("planning.readiness.submit", codex.command[-1])
+        self.assertIn("planning.plan.submit", codex.command[-1])
+        self.assertIn(
+            "Transcripts never establish planning authority", codex.command[-1]
+        )
         self.assertNotIn('{"kind":', codex.command[-1])
         self.assertNotIn('{"schema_version":', codex.command[-1])
         self.assertNotIn("openai-main", codex.environment)

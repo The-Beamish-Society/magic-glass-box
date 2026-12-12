@@ -57,6 +57,7 @@ from .provider import (
 )
 from .reviewer_measurement import ReviewerMeasurement
 from .service import AcceptedInteractionResponse, AcceptedProviderResponse
+from .work_planning import WorkPlan, WorkReadinessAssessment
 from .workflow_scope import WorkflowScopeReview
 
 GATEWAY_PROTOCOL_VERSION = 1
@@ -187,6 +188,22 @@ class GatewayControlPlane(Protocol):
 
     def submit_handoff(
         self, run_id: str, handoff: HandoffEnvelope
+    ) -> dict[str, Any]: ...
+
+    def submit_work_readiness(
+        self,
+        run_id: str,
+        *,
+        assessment: WorkReadinessAssessment,
+        idempotency_key: str,
+    ) -> dict[str, Any]: ...
+
+    def submit_work_plan(
+        self,
+        run_id: str,
+        *,
+        plan: WorkPlan,
+        idempotency_key: str,
     ) -> dict[str, Any]: ...
 
     def submit_discovery_trace(
@@ -615,6 +632,7 @@ class RunGateway:
             "workflow_assignment": execution.get("workflow_assignment"),
             "discovery_assignment": execution.get("discovery_assignment"),
             "advisory_assignment": execution.get("advisory_assignment"),
+            "planning_assignment": execution.get("planning_assignment"),
             "work_memory": execution["work_memory"],
             "authority": {
                 "workspace_mode": profile["workspace_mode"],
@@ -709,6 +727,53 @@ class RunGateway:
             "handoff_id": stored["id"],
             "attempt_id": stored["attempt_id"],
             "content_sha256": stored["content_sha256"],
+            "agent_action": "exit",
+        }
+
+    def _submit_work_readiness(self, payload: object) -> dict[str, Any]:
+        item = self._operation_payload(
+            GatewayCapability.PLANNING_READINESS_SUBMIT,
+            payload,
+        )
+        value = item["assessment"]
+        if not isinstance(value, Mapping):
+            raise _RequestFailure("invalid_request", "assessment must be an object")
+        assessment = WorkReadinessAssessment.from_mapping(value)
+        stored = self.control.submit_work_readiness(
+            self.run_id,
+            assessment=assessment,
+            idempotency_key=self._idempotency_key(item["idempotency_key"]),
+        )
+        return {
+            "assessment_id": stored["id"],
+            "content_sha256": stored["content_sha256"],
+            "selection_state": stored["selection_state"],
+            "selection_version": stored["selection_version"],
+            "agent_action": (
+                "submit_plan" if stored["selection_state"] == "ready" else "exit"
+            ),
+        }
+
+    def _submit_work_plan(self, payload: object) -> dict[str, Any]:
+        item = self._operation_payload(
+            GatewayCapability.PLANNING_PLAN_SUBMIT,
+            payload,
+        )
+        value = item["plan"]
+        if not isinstance(value, Mapping):
+            raise _RequestFailure("invalid_request", "plan must be an object")
+        plan = WorkPlan.from_mapping(value)
+        stored = self.control.submit_work_plan(
+            self.run_id,
+            plan=plan,
+            idempotency_key=self._idempotency_key(item["idempotency_key"]),
+        )
+        return {
+            "plan_id": stored["id"],
+            "plan_sequence": stored["sequence"],
+            "content_sha256": stored["content_sha256"],
+            "selection_state": stored["selection_state"],
+            "selection_version": stored["selection_version"],
             "agent_action": "exit",
         }
 

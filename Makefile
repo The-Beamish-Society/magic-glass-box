@@ -3,8 +3,35 @@ UV ?= uv
 MUTMUT ?= "$(PYTHON)" scripts/run_mutmut.py
 MUTMUT_RUN_ARGS ?= --max-children 4
 WORK_PLANNING_MUTATION_SCOPE := src/magic_glass_box/work_planning.py:src/magic_glass_box/storage/work_planning.py
+WORK_PLANNING_EXECUTION_MUTATION_SCOPE := src/magic_glass_box/planning_director.py:src/magic_glass_box/gateway.py:src/magic_glass_box/storage/queries.py:src/magic_glass_box/storage/runs.py:src/magic_glass_box/storage/supervision.py:src/magic_glass_box/storage/work_planning.py:src/magic_glass_box/supervision.py
+# Mutmut 3 accepts module globs or its generated mangled function names. Keep
+# the __mutmut_* suffix so both mutant selection and test association are exact.
+WORK_PLANNING_EXECUTION_MUTATION_TARGETS := \
+	'magic_glass_box.planning_director.*' \
+	'magic_glass_box.gateway.xǁRunGatewayǁ_describe__mutmut_*' \
+	'magic_glass_box.gateway.xǁRunGatewayǁ_submit_work_readiness__mutmut_*' \
+	'magic_glass_box.gateway.xǁRunGatewayǁ_submit_work_plan__mutmut_*' \
+	'magic_glass_box.storage.queries.xǁQueryStorageǁ_get_run_execution__mutmut_*' \
+	'magic_glass_box.storage.runs.xǁRunStorageǁcreate_run__mutmut_*' \
+	'magic_glass_box.storage.runs.xǁRunStorageǁ_create_replacement_run__mutmut_*' \
+	'magic_glass_box.storage.supervision.xǁSupervisionStorageǁenqueue_supervisor_actions__mutmut_*' \
+	'magic_glass_box.storage.supervision.xǁSupervisionStorageǁ_insert_supervisor_action__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁselect_work_item_for_planning__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_planning_gateway_submission_context__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁsubmit_work_readiness__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁsubmit_work_plan__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_readiness__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_plan__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁrecord_work_plan_disposition__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁfail_work_planning_selection__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁopen_work_planning_ruling_if_required__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁresolve_work_planning_ruling__mutmut_*' \
+	'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_planning_selection_record__mutmut_*' \
+	'magic_glass_box.supervision.xǁSupervisorǁtick__mutmut_*' \
+	'magic_glass_box.supervision.xǁSupervisorǁ_run_action__mutmut_*' \
+	'magic_glass_box.supervision.xǁSupervisorǁ_action_is_obsolete__mutmut_*'
 
-.PHONY: test lint coverage mutation mutation-clean mutation-work-planning quality dependency-lock dependency-audit candidate-test gate-test integration-test service-sidecar-test live-supervisor live-worker-storage live-remote-appliance live-remote-appliance-ssh live-remote-appliance-execution
+.PHONY: test lint coverage mutation mutation-clean mutation-work-planning mutation-work-planning-execution mutation-work-planning-execution-resume quality dependency-lock dependency-audit candidate-test gate-test integration-test service-sidecar-test live-supervisor live-worker-storage live-remote-appliance live-remote-appliance-ssh live-remote-appliance-execution
 .PHONY: require-git
 
 require-git:
@@ -42,6 +69,22 @@ mutation-work-planning: require-git
 		'magic_glass_box.storage.work_planning.*'
 	MGB_MUTMUT_ONLY="$(WORK_PLANNING_MUTATION_SCOPE)" \
 		$(MUTMUT) export-cicd-stats
+	"$(PYTHON)" scripts/check_mutation_score.py \
+		--stats mutants/mutmut-cicd-stats.json --minimum 80
+
+mutation-work-planning-execution: require-git
+	@if [ -d mutants ]; then find mutants -depth -delete; fi
+	@find src tests -depth \( -type d -name __pycache__ -o -path '*/__pycache__/*' \) -delete
+	$(MAKE) PYTHON="$(PYTHON)" mutation-work-planning-execution-resume
+
+mutation-work-planning-execution-resume: require-git
+	PYTHONDONTWRITEBYTECODE=1 MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
+		$(MUTMUT) run --max-children 2 \
+		$(WORK_PLANNING_EXECUTION_MUTATION_TARGETS)
+	MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
+		$(MUTMUT) export-scoped-cicd-stats \
+		--output mutants/mutmut-cicd-stats.json \
+		$(WORK_PLANNING_EXECUTION_MUTATION_TARGETS)
 	"$(PYTHON)" scripts/check_mutation_score.py \
 		--stats mutants/mutmut-cicd-stats.json --minimum 80
 

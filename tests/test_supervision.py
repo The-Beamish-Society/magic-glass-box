@@ -346,7 +346,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             )
             orphaned_ids.append(preparing["id"])
 
-        first = self.database.enqueue_supervisor_actions(max_candidates=7)
+        first = self.database.enqueue_supervisor_actions(max_candidates=8)
         self.assertEqual(
             {item["kind"] for item in first},
             {"run.execute", "run.reconcile"},
@@ -356,7 +356,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
         created = list(first)
         for _ in range(5):
             restarted = Database(path)
-            batch = restarted.enqueue_supervisor_actions(max_candidates=7)
+            batch = restarted.enqueue_supervisor_actions(max_candidates=8)
             self.assertLessEqual(len(batch), 2)
             created.extend(batch)
 
@@ -372,7 +372,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             self.database.enqueue_supervisor_actions(max_candidates=1024), []
         )
 
-        for invalid in (True, 6, 1025):
+        for invalid in (True, 7, 1025):
             with (
                 self.subTest(max_candidates=invalid),
                 self.assertRaisesRegex(ValidationError, "max_candidates"),
@@ -1125,7 +1125,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             ({"max_escalations_per_tick": 0}, "max_escalations_per_tick"),
             ({"max_escalations_per_tick": 257}, "max_escalations_per_tick"),
             ({"max_escalations_per_tick": True}, "max_escalations_per_tick"),
-            ({"max_discoveries_per_tick": 11}, "max_discoveries_per_tick"),
+            ({"max_discoveries_per_tick": 12}, "max_discoveries_per_tick"),
             ({"max_discoveries_per_tick": 1025}, "max_discoveries_per_tick"),
             ({"max_discoveries_per_tick": True}, "max_discoveries_per_tick"),
             ({"escalation_timeout": 0.049}, "escalation_timeout"),
@@ -1170,7 +1170,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             {"action_lease_seconds": 3600},
             {"max_escalations_per_tick": 1},
             {"max_escalations_per_tick": 256},
-            {"max_discoveries_per_tick": 12},
+            {"max_discoveries_per_tick": 13},
             {"max_discoveries_per_tick": 1024},
             {"action_lease_seconds": 10, "escalation_timeout": 0.05},
             {"action_lease_seconds": 3600, "escalation_timeout": 60.0},
@@ -1383,7 +1383,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             FakeEscalationTransport(),
             max_workers=1,
             action_lease_seconds=10,
-            max_discoveries_per_tick=12,
+            max_discoveries_per_tick=13,
         )
         self.addCleanup(supervisor.close)
         first_action = {"id": "act_" + "1" * 32}
@@ -1413,7 +1413,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
         ):
             result = supervisor.tick(wait=True)
 
-        discover_actions.assert_called_once_with(max_candidates=7)
+        discover_actions.assert_called_once_with(max_candidates=8)
         discover_escalations.assert_called_once_with(max_candidates=5)
         self.assertEqual(claim.call_count, 2)
         for call in claim.call_args_list:

@@ -124,6 +124,7 @@ from .service_sidecar import (
     ServiceSidecarUnavailableError,
     UnixServiceSidecarClient,
 )
+from .work_planning import WorkPlan, WorkReadinessAssessment
 from .workflow_closeout import WorkflowCloseoutDeclaration
 from .workflow_policy import WorkflowActivationSpec, WorkflowPolicySpec
 from .workflow_scope import WorkflowScopeReview
@@ -2994,6 +2995,32 @@ class ControlPlane:
         """Persist bounded replacement state for the run's active attempt."""
 
         return self.database.create_attempt_handoff(run_id, handoff)
+
+    def submit_work_readiness(
+        self,
+        run_id: str,
+        *,
+        assessment: WorkReadinessAssessment,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        return self.database.submit_work_readiness(
+            run_id,
+            assessment=assessment,
+            idempotency_key=idempotency_key,
+        )
+
+    def submit_work_plan(
+        self,
+        run_id: str,
+        *,
+        plan: WorkPlan,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        return self.database.submit_work_plan(
+            run_id,
+            plan=plan,
+            idempotency_key=idempotency_key,
+        )
 
     def submit_discovery_trace(
         self,

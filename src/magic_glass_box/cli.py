@@ -56,6 +56,7 @@ from .orchestration import (
     RunCoordinator,
     RunOrchestrationError,
 )
+from .planning_director import PlanningDirector
 from .provider import ProviderError
 from .results import ResultError, WorkspaceResultStore, default_result_root
 from .runtime import RuntimeAdapterError
@@ -186,7 +187,7 @@ def _worker_count(value: str) -> int:
 
 
 def _supervisor_discovery_count(value: str) -> int:
-    return _bounded_integer(value, minimum=12, maximum=1024)
+    return _bounded_integer(value, minimum=13, maximum=1024)
 
 
 def _action_lease_seconds(value: str) -> int:
@@ -1756,6 +1757,7 @@ def _serve_supervisor(
     workflow_director = _build_workflow_director(control, coordinator)
     discovery_director = DiscoveryDirector(control)
     advisory_director = AdvisoryDirector(control)
+    planning_director = PlanningDirector(control)
     supervisor = Supervisor(
         control.database,
         coordinator,
@@ -1763,6 +1765,7 @@ def _serve_supervisor(
         workflow_director=workflow_director,
         discovery_director=discovery_director,
         advisory_director=advisory_director,
+        planning_director=planning_director,
         poll_interval=args.poll_interval,
         max_workers=args.max_workers,
         max_discoveries_per_tick=getattr(args, "max_discoveries_per_tick", 240),

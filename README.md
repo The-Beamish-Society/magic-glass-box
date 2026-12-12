@@ -328,7 +328,7 @@ attempt. The supervisor additionally bounds the complete coordinator call;
 `--action-timeout SECONDS` must exceed the run timeout and otherwise defaults
 to the run timeout plus five minutes for setup, capture, and cleanup.
 `--max-discoveries-per-tick N` bounds candidate inspection across action and
-escalation discovery (default 240; range 12 through 1,024), with fixed shares
+escalation discovery (default 240; range 13 through 1,024), with fixed shares
 and durable cursors so a large category cannot starve the others across
 restarts.
 
@@ -677,6 +677,7 @@ are:
 make quality
 make mutation-clean
 make mutation-work-planning
+make mutation-work-planning-execution
 make candidate-test
 make gate-test
 make integration-test
@@ -688,12 +689,16 @@ check from the locked development toolchain. Repository administrators should
 configure that named check as required for `main`; the workflow supplies the
 check, while branch-protection authority remains outside this repository.
 `mutation-work-planning` is the reproducible, clean-cache focused mutation gate
-for the M20 planning contracts and storage kernel. It runs serially to keep its
-memory demand bounded and enforces the same 80% kill floor. Full clean mutation
-campaigns are milestone/release evidence rather than per-PR GitHub jobs: their
-multi-hour runtime and memory profile are deliberately kept outside the fast
-`quality` check, but a milestone cannot close without the applicable mutation
-gate clearing the floor.
+for the M20A planning contracts and storage kernel. It runs serially to keep its
+memory demand bounded. `mutation-work-planning-execution` covers the M20B
+planner, gateway, run-binding, and supervisor authority seams with two bounded
+workers. If its process is interrupted without a source change,
+`mutation-work-planning-execution-resume` preserves Mutmut's generated cache and
+completed results. Both focused gates enforce the same 80% kill floor. Full
+clean mutation campaigns are milestone/release evidence rather than per-PR
+GitHub jobs: their multi-hour runtime and memory profile are deliberately kept
+outside the fast `quality` check, but a milestone cannot close without the
+applicable mutation gate clearing the floor.
 
 With the sister repository checked out beside this one, the repeatable live
 transport proof is:

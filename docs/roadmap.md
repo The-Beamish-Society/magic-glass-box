@@ -3775,8 +3775,8 @@ unenforced-storage acknowledgement does not complete M19 either.
 
 ## Milestone 20: work readiness and human-approved plans
 
-**Status: M20A implementation complete; Five Gates remediation active; M20B
-follows acceptance**
+**Status: M20A accepted; M20B implementation and internal gates complete;
+Five Gates review pending; M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
 consume the authority established by earlier ones; they do not widen an earlier
@@ -3907,6 +3907,35 @@ value assertions found during that classification were added without inflating
 the published score. M20A therefore preserves the accepted boundary: validate
 untrusted inputs at admission, then trust MGB's private control-plane state
 rather than manufacturing corrupt-database tests.
+
+M20B's implementation candidate completed on 2026-12-12. Schema 58 binds one
+exact read-only, gateway-only planner run to each admitted selection and plan
+sequence. Typed readiness and plan submissions require the live bound attempt,
+are idempotent within that run, and carry exact run/attempt provenance into the
+M20A authority records. The restart-safe planning director returns incomplete
+work to its selector, waits for successful artifact-authoring runs before human
+disposition, carries the exact prior plan and disposition into same-role
+corrections, and fails closed when a required artifact or authoring run fails.
+The supervisor discovers each selection version through a durable
+`planning.advance` action. At the configured correction ceiling, a project
+disposition authority may authorize one explicit final correction; a later
+ceiling requires replan or cancellation. Resolved rulings and all run bindings
+and extension records are immutable, and the responsibility projection names
+the authority role instead of assuming that the original selector can resolve
+a disposition.
+
+The final local quality baseline executes 1,928 tests in the full sibling-repo
+layout at 86% aggregate statement-plus-branch coverage; the planning director
+is at 86%, planning storage at 87%, and the planning contracts at 98%. The
+two-worker M20B mutation campaign completed all 5,838 exact selected mutants,
+killing 4,982 for an 85.34% score with no timeout, suspicious, skipped,
+untested, or interrupted outcomes. Its original Mutmut exporter mixed the
+11,540 generated file-wide mutants with the selected outcomes; a RED-first
+scoped exporter now derives both the denominator and outcomes from the same
+target selection, and the repository checker accepts the resulting artifact.
+The subsequent internal-audit fixes to responsibility labelling and
+resolved-ruling immutability were each observed failing before their focused
+tests passed and did not change the mutation campaign's selected functions.
 
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,

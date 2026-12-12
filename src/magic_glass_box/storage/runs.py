@@ -53,6 +53,9 @@ class RunStorage:
         advisory_execution_id: str | None = None,
         advisory_stage: str | None = None,
         advisory_role: str | None = None,
+        planning_selection_id: str | None = None,
+        planning_selection_version: int | None = None,
+        planning_plan_sequence: int | None = None,
     ) -> dict[str, Any]:
         project_key = validate_project_key(project_key)
         profile_name = validate_name(profile_name, field="profile name")
@@ -177,6 +180,46 @@ class RunStorage:
             ) or (advisory_stage == "triangulate" and advisory_role == "coordinator")
             if not valid_advisory_binding:
                 raise ValidationError("advisory stage and role are incompatible")
+        planning_values = (
+            planning_selection_id,
+            planning_selection_version,
+            planning_plan_sequence,
+        )
+        if any(value is not None for value in planning_values):
+            if any(value is None for value in planning_values):
+                raise ValidationError("work-planning run binding is incomplete")
+            if any(
+                value is not None
+                for value in workflow_values + discovery_values + advisory_values
+            ):
+                raise ValidationError(
+                    "a run cannot bind work planning and another directed execution"
+                )
+            if gate_policy_id is not None or change_policy_id is not None:
+                raise ValidationError(
+                    "a work-planning run cannot bind an integration gate policy"
+                )
+            if krab_session_id is not None or krab_claim_id is not None:
+                raise ValidationError("a work-planning run cannot receive Krab routing")
+            planning_selection_id = require_string(
+                planning_selection_id,
+                field="planning_selection_id",
+                max_bytes=64,
+            )
+            if (
+                isinstance(planning_selection_version, bool)
+                or not isinstance(planning_selection_version, int)
+                or planning_selection_version < 1
+            ):
+                raise ValidationError(
+                    "planning_selection_version must be a positive integer"
+                )
+            if (
+                isinstance(planning_plan_sequence, bool)
+                or not isinstance(planning_plan_sequence, int)
+                or not 1 <= planning_plan_sequence <= 10
+            ):
+                raise ValidationError("planning_plan_sequence must be between 1 and 10")
         if supervision_policy is None:
             supervision_policy = SupervisionPolicy.disabled()
         elif not isinstance(supervision_policy, SupervisionPolicy):
@@ -346,6 +389,83 @@ class RunStorage:
                         raise ConflictError("advisory run source revision changed")
                     if profile_name != advisory["advisory_profile_name"]:
                         raise ConflictError("advisory run profile changed")
+                planning = None
+                planning_feedback = None
+                if planning_selection_id is not None:
+                    planning = self._planning_selection_row(
+                        connection, planning_selection_id
+                    )
+                    if planning["version"] != planning_selection_version:
+                        raise ConcurrentUpdateError(
+                            "work-planning selection version changed"
+                        )
+                    expected_state = (
+                        "selected"
+                        if planning_plan_sequence == 1
+                        else "changes_requested"
+                    )
+                    if planning["state"] != expected_state:
+                        raise ConflictError(
+                            "work-planning selection is not awaiting this planner run"
+                        )
+                    self._require_current_planning_pins(connection, planning)
+                    if planning["project_id"] != project["id"]:
+                        raise ConflictError(
+                            "work-planning selection belongs to another project"
+                        )
+                    if planning["work_item_id"] != work_item_id:
+                        raise ConflictError(
+                            "work-planning selection belongs to another work item"
+                        )
+                    if planning["selected_by"] != requested_by:
+                        raise ConflictError("work-planning requester changed")
+                    if source_revision != planning["source_revision"]:
+                        raise ConflictError("work-planning run source revision changed")
+                    if profile_name != planning["planner_profile_name"]:
+                        raise ConflictError("work-planning run profile changed")
+                    prior_count = connection.execute(
+                        "SELECT COUNT(*) FROM work_plans WHERE selection_id = ?",
+                        (planning_selection_id,),
+                    ).fetchone()[0]
+                    if planning_plan_sequence != prior_count + 1:
+                        raise ConflictError("work-planning plan sequence changed")
+                    if planning_plan_sequence > 1:
+                        planning_feedback = connection.execute(
+                            "SELECT plan.id AS plan_id, "
+                            "disposition.id AS disposition_id, disposition.decision "
+                            "FROM work_plans plan "
+                            "JOIN work_plan_dispositions disposition "
+                            "ON disposition.plan_id = plan.id "
+                            "WHERE plan.selection_id = ? "
+                            "ORDER BY plan.sequence DESC LIMIT 1",
+                            (planning_selection_id,),
+                        ).fetchone()
+                        if (
+                            planning_feedback is None
+                            or planning_feedback["decision"] != "changes_requested"
+                        ):
+                            raise ConflictError(
+                                "work-planning correction requires exact feedback"
+                            )
+                    configuration = self._planning_configuration_spec(
+                        connection, planning["configuration_version_id"]
+                    )
+                    ordinary_limit = configuration.max_correction_rounds + 1
+                    if planning_plan_sequence > ordinary_limit:
+                        extension = connection.execute(
+                            "SELECT authorized_plan_sequence FROM "
+                            "work_planning_correction_extensions "
+                            "WHERE selection_id = ?",
+                            (planning_selection_id,),
+                        ).fetchone()
+                        if (
+                            extension is None
+                            or extension["authorized_plan_sequence"]
+                            != planning_plan_sequence
+                        ):
+                            raise ConflictError(
+                                "work-planning correction requires an owner ruling"
+                            )
                 gate_policy = None
                 change_target = None
                 maintainer_change_target = None
@@ -531,12 +651,16 @@ class RunStorage:
                             else (
                                 {"id": advisory["context_version_id"]}
                                 if advisory is not None
-                                else connection.execute(
-                                    "SELECT id FROM project_context_versions "
-                                    "WHERE project_id = ? "
-                                    "ORDER BY version DESC LIMIT 1",
-                                    (project["id"],),
-                                ).fetchone()
+                                else (
+                                    {"id": planning["context_version_id"]}
+                                    if planning is not None
+                                    else connection.execute(
+                                        "SELECT id FROM project_context_versions "
+                                        "WHERE project_id = ? "
+                                        "ORDER BY version DESC LIMIT 1",
+                                        (project["id"],),
+                                    ).fetchone()
+                                )
                             )
                         )
                     )
@@ -547,7 +671,12 @@ class RunStorage:
                     raise ConflictError(
                         "workflow gate policy belongs to another project context"
                     )
-                if workflow is None and discovery is None and advisory is None:
+                if (
+                    workflow is None
+                    and discovery is None
+                    and advisory is None
+                    and planning is None
+                ):
                     work_item_version = connection.execute(
                         "SELECT wiv.id, wt.id AS work_thread_id FROM work_items wi "
                         "JOIN work_item_versions wiv ON wiv.work_item_id = wi.id "
@@ -564,6 +693,8 @@ class RunStorage:
                         else discovery
                         if discovery is not None
                         else advisory
+                        if advisory is not None
+                        else planning
                     )
                     assert pinned is not None
                     work_item_version = connection.execute(
@@ -613,6 +744,8 @@ class RunStorage:
                     expected_profile_version_id = advisory[
                         "advisory_profile_version_id"
                     ]
+                elif planning is not None:
+                    expected_profile_version_id = planning["planner_profile_version_id"]
                 if expected_profile_version_id is not None:
                     profile = connection.execute(
                         "SELECT ap.id, ap.active, ap.name "
@@ -691,6 +824,23 @@ class RunStorage:
                     raise ConflictError(
                         "independent reviewer profile must use a read-only workspace"
                     )
+                if planning is not None:
+                    required_capabilities = {
+                        "run.describe",
+                        "planning.readiness.submit",
+                        "planning.plan.submit",
+                    }
+                    if (
+                        profile_spec.workspace_mode is not WorkspaceMode.READ_ONLY
+                        or profile_spec.network_mode.value != "gateway_only"
+                        or not required_capabilities.issubset(
+                            capability.value
+                            for capability in profile_spec.gateway_capabilities
+                        )
+                    ):
+                        raise ConflictError(
+                            "work-planning profile lacks its read-only gateway contract"
+                        )
                 provider_grants = self._available_provider_grants(
                     connection, profile_spec
                 )
@@ -764,6 +914,70 @@ class RunStorage:
                             now,
                         ),
                     )
+                if planning_selection_id is not None:
+                    feedback_plan_id = (
+                        None
+                        if planning_feedback is None
+                        else planning_feedback["plan_id"]
+                    )
+                    feedback_disposition_id = (
+                        None
+                        if planning_feedback is None
+                        else planning_feedback["disposition_id"]
+                    )
+                    connection.execute(
+                        "INSERT INTO work_planning_run_bindings "
+                        "(run_id, selection_id, plan_sequence, selection_version, "
+                        "feedback_plan_id, feedback_disposition_id, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            run_id,
+                            planning_selection_id,
+                            planning_plan_sequence,
+                            planning_selection_version,
+                            feedback_plan_id,
+                            feedback_disposition_id,
+                            now,
+                        ),
+                    )
+                    changed = connection.execute(
+                        "UPDATE work_planning_selections SET version = version + 1, "
+                        "updated_at = ? WHERE id = ? AND version = ? AND state = ?",
+                        (
+                            now,
+                            planning_selection_id,
+                            planning_selection_version,
+                            planning["state"],
+                        ),
+                    ).rowcount
+                    if changed != 1:
+                        raise ConcurrentUpdateError(
+                            "work-planning selection changed concurrently"
+                        )
+                    connection.execute(
+                        "INSERT INTO work_planning_events "
+                        "(selection_id, sequence, kind, from_state, to_state, "
+                        "metadata_json, actor_run_id, created_at) VALUES "
+                        "(?, ?, 'work_planning.planner_run_created', ?, ?, ?, ?, ?)",
+                        (
+                            planning_selection_id,
+                            planning_selection_version + 1,
+                            planning["state"],
+                            planning["state"],
+                            canonical_json(
+                                {
+                                    "run_id": run_id,
+                                    "plan_sequence": planning_plan_sequence,
+                                    "feedback_plan_id": feedback_plan_id,
+                                    "feedback_disposition_id": (
+                                        feedback_disposition_id
+                                    ),
+                                }
+                            ),
+                            run_id,
+                            now,
+                        ),
+                    )
                 if gate_policy is not None:
                     if gate_policy_id is not None:
                         connection.execute(
@@ -820,6 +1034,9 @@ class RunStorage:
                     event_metadata["advisory_execution_id"] = advisory_execution_id
                     event_metadata["advisory_stage"] = advisory_stage
                     event_metadata["advisory_role"] = advisory_role
+                if planning is not None:
+                    event_metadata["planning_selection_id"] = planning_selection_id
+                    event_metadata["planning_plan_sequence"] = planning_plan_sequence
                 if change_target is not None:
                     event_metadata["changes_requested"] = True
                     event_metadata["feedback_source"] = "independent_review"
@@ -1328,6 +1545,15 @@ class RunStorage:
                     "FROM advisory_run_bindings WHERE run_id = ?",
                     (run_id,),
                 ).fetchone()
+                planning_binding = connection.execute(
+                    "SELECT selection_id FROM work_planning_run_bindings "
+                    "WHERE run_id = ?",
+                    (run_id,),
+                ).fetchone()
+                if planning_binding is not None:
+                    raise ConflictError(
+                        "work-planning runs cannot be replaced directly"
+                    )
                 if (
                     sum(
                         binding is not None

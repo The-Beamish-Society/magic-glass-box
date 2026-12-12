@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -7433,6 +7433,387 @@ BEGIN
 END;
 """
 
+WORK_PLANNING_EXECUTION_SCHEMA = """
+CREATE TABLE work_planning_selections_v58 (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    work_item_id TEXT NOT NULL,
+    work_item_version_id TEXT NOT NULL,
+    work_thread_id TEXT NOT NULL,
+    thread_generation INTEGER NOT NULL CHECK (thread_generation >= 1),
+    thread_version INTEGER NOT NULL CHECK (thread_version >= 1),
+    context_version_id TEXT NOT NULL,
+    planner_profile_version_id TEXT NOT NULL,
+    configuration_version_id TEXT NOT NULL,
+    source_revision TEXT NOT NULL CHECK (length(source_revision) IN (40, 64)),
+    environment_json TEXT NOT NULL,
+    environment_sha256 TEXT NOT NULL CHECK (length(environment_sha256) = 64),
+    request_json TEXT NOT NULL,
+    content_sha256 TEXT NOT NULL CHECK (length(content_sha256) = 64),
+    selected_by TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (
+        state IN (
+            'selected', 'needs_refinement', 'ready', 'planned',
+            'changes_requested', 'ruling_required', 'replan_required',
+            'approved', 'failed', 'cancelled'
+        )
+    ),
+    version INTEGER NOT NULL CHECK (version >= 1),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (selected_by, idempotency_key),
+    FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE RESTRICT,
+    FOREIGN KEY (work_item_id) REFERENCES work_items(id) ON DELETE RESTRICT,
+    FOREIGN KEY (work_item_version_id)
+        REFERENCES work_item_versions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (work_thread_id) REFERENCES work_threads(id) ON DELETE RESTRICT,
+    FOREIGN KEY (context_version_id)
+        REFERENCES project_context_versions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (planner_profile_version_id)
+        REFERENCES agent_profile_versions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (configuration_version_id)
+        REFERENCES workflow_configuration_versions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (selected_by) REFERENCES users(id) ON DELETE RESTRICT
+) STRICT;
+INSERT INTO work_planning_selections_v58
+SELECT * FROM work_planning_selections;
+DROP TABLE work_planning_selections;
+ALTER TABLE work_planning_selections_v58 RENAME TO work_planning_selections;
+CREATE INDEX work_planning_selection_work_item
+    ON work_planning_selections(work_item_id, created_at DESC, id DESC);
+CREATE INDEX work_planning_selection_state
+    ON work_planning_selections(state, updated_at, id);
+CREATE UNIQUE INDEX work_planning_selection_exact
+    ON work_planning_selections(
+        work_item_version_id, context_version_id, source_revision,
+        planner_profile_version_id, configuration_version_id, thread_generation
+    );
+CREATE TRIGGER work_planning_selection_identity_immutable
+BEFORE UPDATE ON work_planning_selections
+WHEN NEW.project_id IS NOT OLD.project_id
+  OR NEW.work_item_id IS NOT OLD.work_item_id
+  OR NEW.work_item_version_id IS NOT OLD.work_item_version_id
+  OR NEW.work_thread_id IS NOT OLD.work_thread_id
+  OR NEW.thread_generation IS NOT OLD.thread_generation
+  OR NEW.thread_version IS NOT OLD.thread_version
+  OR NEW.context_version_id IS NOT OLD.context_version_id
+  OR NEW.planner_profile_version_id IS NOT OLD.planner_profile_version_id
+  OR NEW.configuration_version_id IS NOT OLD.configuration_version_id
+  OR NEW.source_revision IS NOT OLD.source_revision
+  OR NEW.environment_json IS NOT OLD.environment_json
+  OR NEW.environment_sha256 IS NOT OLD.environment_sha256
+  OR NEW.request_json IS NOT OLD.request_json
+  OR NEW.content_sha256 IS NOT OLD.content_sha256
+  OR NEW.selected_by IS NOT OLD.selected_by
+  OR NEW.idempotency_key IS NOT OLD.idempotency_key
+  OR NEW.created_at IS NOT OLD.created_at
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning selection identity is immutable');
+END;
+CREATE TRIGGER work_planning_selection_no_delete
+BEFORE DELETE ON work_planning_selections
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning selections cannot be deleted');
+END;
+
+ALTER TABLE work_readiness_assessments ADD COLUMN idempotency_key TEXT;
+ALTER TABLE work_plans ADD COLUMN idempotency_key TEXT;
+CREATE UNIQUE INDEX work_readiness_run_idempotency
+    ON work_readiness_assessments(author_run_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE UNIQUE INDEX work_plan_run_idempotency
+    ON work_plans(author_run_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE TABLE work_planning_run_bindings (
+    run_id TEXT PRIMARY KEY,
+    selection_id TEXT NOT NULL,
+    plan_sequence INTEGER NOT NULL CHECK (plan_sequence >= 1),
+    selection_version INTEGER NOT NULL CHECK (selection_version >= 1),
+    feedback_plan_id TEXT,
+    feedback_disposition_id TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (selection_id, plan_sequence),
+    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE RESTRICT,
+    FOREIGN KEY (selection_id)
+        REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
+    FOREIGN KEY (feedback_plan_id) REFERENCES work_plans(id) ON DELETE RESTRICT,
+    FOREIGN KEY (feedback_disposition_id)
+        REFERENCES work_plan_dispositions(id) ON DELETE RESTRICT,
+    CHECK (
+        (plan_sequence = 1 AND feedback_plan_id IS NULL
+            AND feedback_disposition_id IS NULL)
+        OR
+        (plan_sequence > 1 AND feedback_plan_id IS NOT NULL
+            AND feedback_disposition_id IS NOT NULL)
+    )
+) STRICT;
+CREATE INDEX work_planning_run_selection
+    ON work_planning_run_bindings(selection_id, plan_sequence);
+CREATE TRIGGER work_planning_run_binding_immutable_update
+BEFORE UPDATE ON work_planning_run_bindings
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning run bindings are immutable');
+END;
+CREATE TRIGGER work_planning_run_binding_immutable_delete
+BEFORE DELETE ON work_planning_run_bindings
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning run bindings cannot be deleted');
+END;
+
+CREATE TABLE work_planning_rulings (
+    id TEXT PRIMARY KEY,
+    selection_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL CHECK (sequence >= 1),
+    state TEXT NOT NULL CHECK (state IN ('open', 'resolved')),
+    decision TEXT CHECK (decision IN ('continue', 'replan', 'cancel')),
+    reason TEXT,
+    resolved_by TEXT,
+    opened_at TEXT NOT NULL,
+    resolved_at TEXT,
+    UNIQUE (selection_id, sequence),
+    FOREIGN KEY (selection_id)
+        REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
+    FOREIGN KEY (resolved_by) REFERENCES users(id) ON DELETE RESTRICT,
+    CHECK (
+        (state = 'open' AND decision IS NULL AND reason IS NULL
+            AND resolved_by IS NULL AND resolved_at IS NULL)
+        OR
+        (state = 'resolved' AND decision IS NOT NULL AND reason IS NOT NULL
+            AND resolved_by IS NOT NULL AND resolved_at IS NOT NULL)
+    )
+) STRICT;
+CREATE UNIQUE INDEX work_planning_one_open_ruling
+    ON work_planning_rulings(selection_id) WHERE state = 'open';
+CREATE INDEX work_planning_ruling_selection
+    ON work_planning_rulings(selection_id, sequence DESC);
+CREATE TRIGGER work_planning_ruling_identity_immutable
+BEFORE UPDATE ON work_planning_rulings
+WHEN NEW.id IS NOT OLD.id
+  OR NEW.selection_id IS NOT OLD.selection_id
+  OR NEW.sequence IS NOT OLD.sequence
+  OR NEW.opened_at IS NOT OLD.opened_at
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning ruling identity is immutable');
+END;
+CREATE TRIGGER work_planning_ruling_resolved_immutable
+BEFORE UPDATE ON work_planning_rulings
+WHEN OLD.state = 'resolved'
+BEGIN
+    SELECT RAISE(ABORT, 'resolved work-planning rulings are immutable');
+END;
+CREATE TRIGGER work_planning_ruling_no_delete
+BEFORE DELETE ON work_planning_rulings
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning rulings cannot be deleted');
+END;
+
+CREATE TABLE work_planning_correction_extensions (
+    selection_id TEXT PRIMARY KEY,
+    ruling_id TEXT NOT NULL UNIQUE,
+    authorized_plan_sequence INTEGER NOT NULL CHECK (authorized_plan_sequence >= 2),
+    authorized_by TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (selection_id)
+        REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
+    FOREIGN KEY (ruling_id) REFERENCES work_planning_rulings(id) ON DELETE RESTRICT,
+    FOREIGN KEY (authorized_by) REFERENCES users(id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER work_planning_extension_immutable_update
+BEFORE UPDATE ON work_planning_correction_extensions
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning correction extensions are immutable');
+END;
+CREATE TRIGGER work_planning_extension_immutable_delete
+BEFORE DELETE ON work_planning_correction_extensions
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning correction extensions cannot be deleted');
+END;
+
+CREATE TABLE work_planning_events_v58 (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    selection_id TEXT NOT NULL,
+    sequence INTEGER NOT NULL CHECK (sequence >= 1),
+    kind TEXT NOT NULL CHECK (
+        kind IN (
+            'work_planning.selected',
+            'work_planning.planner_run_created',
+            'work_planning.readiness_recorded',
+            'work_planning.plan_recorded',
+            'work_planning.changes_requested',
+            'work_planning.approved',
+            'work_planning.ruling_opened',
+            'work_planning.ruling_resolved',
+            'work_planning.failed'
+        )
+    ),
+    from_state TEXT,
+    to_state TEXT NOT NULL,
+    metadata_json TEXT NOT NULL,
+    actor_user_id TEXT,
+    actor_run_id TEXT,
+    actor_attempt_id TEXT,
+    created_at TEXT NOT NULL,
+    UNIQUE (selection_id, sequence),
+    FOREIGN KEY (selection_id)
+        REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
+    FOREIGN KEY (actor_user_id) REFERENCES users(id) ON DELETE RESTRICT,
+    FOREIGN KEY (actor_run_id) REFERENCES runs(id) ON DELETE RESTRICT,
+    FOREIGN KEY (actor_attempt_id)
+        REFERENCES run_attempts(id) ON DELETE RESTRICT
+) STRICT;
+INSERT INTO work_planning_events_v58
+SELECT * FROM work_planning_events;
+DROP TABLE work_planning_events;
+ALTER TABLE work_planning_events_v58 RENAME TO work_planning_events;
+CREATE TRIGGER work_planning_event_immutable_update
+BEFORE UPDATE ON work_planning_events
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning events are immutable');
+END;
+CREATE TRIGGER work_planning_event_immutable_delete
+BEFORE DELETE ON work_planning_events
+BEGIN
+    SELECT RAISE(ABORT, 'work-planning events cannot be deleted');
+END;
+
+DROP TRIGGER supervisor_action_identity_immutable;
+DROP TRIGGER supervisor_action_immutable_delete;
+DROP INDEX supervisor_action_due;
+DROP INDEX supervisor_action_run;
+DROP INDEX supervisor_action_workflow;
+DROP INDEX supervisor_action_discovery;
+DROP INDEX supervisor_action_advisory;
+ALTER TABLE supervisor_actions RENAME TO supervisor_actions_v57;
+CREATE TABLE supervisor_actions (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (
+        kind IN (
+            'run.execute', 'attempt.reconcile', 'run.reconcile',
+            'workflow.advance', 'discovery.advance', 'advisory.advance',
+            'planning.advance'
+        )
+    ),
+    subject_id TEXT NOT NULL,
+    subject_version INTEGER NOT NULL CHECK (subject_version >= 1),
+    run_id TEXT,
+    workflow_execution_id TEXT,
+    discovery_execution_id TEXT,
+    advisory_execution_id TEXT,
+    planning_selection_id TEXT,
+    state TEXT NOT NULL CHECK (
+        state IN ('pending', 'claimed', 'succeeded', 'exhausted')
+    ),
+    version INTEGER NOT NULL CHECK (version >= 1),
+    attempt_count INTEGER NOT NULL CHECK (attempt_count >= 0),
+    max_attempts INTEGER NOT NULL CHECK (max_attempts BETWEEN 1 AND 9),
+    retry_backoff_json TEXT NOT NULL,
+    available_at TEXT NOT NULL,
+    owner_id TEXT,
+    lease_expires_at TEXT,
+    last_error_code TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    finished_at TEXT,
+    UNIQUE (kind, subject_id, subject_version),
+    FOREIGN KEY (run_id) REFERENCES runs(id) ON DELETE RESTRICT,
+    FOREIGN KEY (workflow_execution_id)
+        REFERENCES workflow_executions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (discovery_execution_id)
+        REFERENCES discovery_executions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (advisory_execution_id)
+        REFERENCES advisory_executions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (planning_selection_id)
+        REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
+    CHECK (
+        (kind = 'workflow.advance' AND run_id IS NULL
+            AND workflow_execution_id = subject_id
+            AND discovery_execution_id IS NULL
+            AND advisory_execution_id IS NULL
+            AND planning_selection_id IS NULL)
+        OR
+        (kind = 'discovery.advance' AND run_id IS NULL
+            AND workflow_execution_id IS NULL
+            AND discovery_execution_id = subject_id
+            AND advisory_execution_id IS NULL
+            AND planning_selection_id IS NULL)
+        OR
+        (kind = 'advisory.advance' AND run_id IS NULL
+            AND workflow_execution_id IS NULL
+            AND discovery_execution_id IS NULL
+            AND advisory_execution_id = subject_id
+            AND planning_selection_id IS NULL)
+        OR
+        (kind = 'planning.advance' AND run_id IS NULL
+            AND workflow_execution_id IS NULL
+            AND discovery_execution_id IS NULL
+            AND advisory_execution_id IS NULL
+            AND planning_selection_id = subject_id)
+        OR
+        (kind NOT IN (
+                'workflow.advance', 'discovery.advance', 'advisory.advance',
+                'planning.advance'
+            )
+            AND run_id IS NOT NULL AND workflow_execution_id IS NULL
+            AND discovery_execution_id IS NULL
+            AND advisory_execution_id IS NULL
+            AND planning_selection_id IS NULL)
+    ),
+    CHECK (
+        (
+            state = 'pending' AND owner_id IS NULL
+            AND lease_expires_at IS NULL AND finished_at IS NULL
+        ) OR (
+            state = 'claimed' AND owner_id IS NOT NULL
+            AND lease_expires_at IS NOT NULL AND finished_at IS NULL
+        ) OR (
+            state IN ('succeeded', 'exhausted') AND owner_id IS NULL
+            AND lease_expires_at IS NULL AND finished_at IS NOT NULL
+        )
+    )
+) STRICT;
+INSERT INTO supervisor_actions
+    (id, kind, subject_id, subject_version, run_id, workflow_execution_id,
+     discovery_execution_id, advisory_execution_id, planning_selection_id,
+     state, version, attempt_count, max_attempts, retry_backoff_json,
+     available_at, owner_id, lease_expires_at, last_error_code, created_at,
+     updated_at, finished_at)
+SELECT id, kind, subject_id, subject_version, run_id, workflow_execution_id,
+       discovery_execution_id, advisory_execution_id, NULL, state, version,
+       attempt_count, max_attempts, retry_backoff_json, available_at, owner_id,
+       lease_expires_at, last_error_code, created_at, updated_at, finished_at
+FROM supervisor_actions_v57;
+DROP TABLE supervisor_actions_v57;
+CREATE INDEX supervisor_action_due
+    ON supervisor_actions(state, available_at, lease_expires_at);
+CREATE INDEX supervisor_action_run
+    ON supervisor_actions(run_id, created_at DESC);
+CREATE INDEX supervisor_action_workflow
+    ON supervisor_actions(workflow_execution_id, created_at DESC);
+CREATE INDEX supervisor_action_discovery
+    ON supervisor_actions(discovery_execution_id, created_at DESC);
+CREATE INDEX supervisor_action_advisory
+    ON supervisor_actions(advisory_execution_id, created_at DESC);
+CREATE INDEX supervisor_action_planning
+    ON supervisor_actions(planning_selection_id, created_at DESC);
+CREATE TRIGGER supervisor_action_identity_immutable
+BEFORE UPDATE OF
+    id, kind, subject_id, subject_version, run_id, workflow_execution_id,
+    discovery_execution_id, advisory_execution_id, planning_selection_id,
+    max_attempts, retry_backoff_json, created_at
+ON supervisor_actions
+BEGIN
+    SELECT RAISE(ABORT, 'supervisor action identity is immutable');
+END;
+CREATE TRIGGER supervisor_action_immutable_delete
+BEFORE DELETE ON supervisor_actions
+BEGIN
+    SELECT RAISE(ABORT, 'supervisor actions cannot be deleted');
+END;
+"""
+
 WORKER_STORAGE_SCHEMA = """
 CREATE TABLE worker_storage_pools (
     id TEXT PRIMARY KEY,
@@ -7643,7 +8024,8 @@ SCHEMA_V53 = SCHEMA_V52 + ATTEMPT_FAILURE_CLASS_SCHEMA
 SCHEMA_V54 = SCHEMA_V53 + KRAB_SCHEMA_CONTRACT_SCHEMA
 SCHEMA_V55 = SCHEMA_V54 + WORKER_STORAGE_SCHEMA
 SCHEMA_V56 = SCHEMA_V55 + KRAB_SCHEMA_CONTRACT_V9_SCHEMA
-SCHEMA = SCHEMA_V56 + WORK_PLANNING_SCHEMA
+SCHEMA_V57 = SCHEMA_V56 + WORK_PLANNING_SCHEMA
+SCHEMA = SCHEMA_V57 + WORK_PLANNING_EXECUTION_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -7701,4 +8083,5 @@ MIGRATIONS = {
     54: WORKER_STORAGE_SCHEMA,
     55: KRAB_SCHEMA_CONTRACT_V9_SCHEMA,
     56: WORK_PLANNING_SCHEMA,
+    57: WORK_PLANNING_EXECUTION_SCHEMA,
 }

@@ -24,7 +24,7 @@ entire coordinator call and must exceed the agent limit. When omitted, it is
 the run timeout plus five minutes for setup, result capture, and cleanup.
 `--log-level` selects stderr diagnostic verbosity and defaults to `WARNING`.
 `--max-discoveries-per-tick` bounds the total source rows inspected in one
-pass from 12 through 1,024. The supervisor splits that budget across every
+pass from 13 through 1,024. The supervisor splits that budget across every
 action and escalation class, so one large queue cannot starve another.
 
 Transient discovery failures use exponential backoff capped at 60 seconds.
@@ -189,6 +189,19 @@ without evidence fails the advisory execution explicitly. Completion requires
 the coordinator's `advisory_only` report. A stale action is harmless, and a
 replacement supervisor reconstructs every decision from the execution ledger
 rather than process memory.
+
+Selected work-planning prescriptions use the same ledger through a
+version-bound `planning.advance` action. The director creates at most one
+read-only, gateway-only planner run for the exact selection and plan sequence,
+then defers without spending retry budget while that run is active. The initial
+run must submit typed readiness and, when ready, plan artifacts through the
+gateway. A correction run receives the exact prior plan and human disposition
+and may submit only its corrected plan. A terminal run without its required
+artifact fails the selection explicitly. Correction-ceiling continuation
+requires one durable project disposition-authority ruling; after that bounded
+extension is used, the owner must replan or cancel. Replacement supervisors
+reconstruct responsibility from selection, run, artifact, disposition, and
+ruling records rather than planner transcripts.
 
 ## Provider recovery
 
