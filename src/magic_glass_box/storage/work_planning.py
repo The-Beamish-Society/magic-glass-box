@@ -1893,7 +1893,11 @@ class WorkPlanningStorage:
         resolved_by: str,
     ) -> dict[str, Any]:
         selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
-        if decision not in {"continue", "replan", "cancel"}:
+        if not isinstance(decision, str) or decision not in {
+            "continue",
+            "replan",
+            "cancel",
+        }:
             raise ValidationError("work-planning ruling decision is invalid")
         reason = require_string(reason, field="reason", max_bytes=8192)
         if not reason.strip():
