@@ -40,6 +40,17 @@ from .errors import (
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 MAX_WORK_PLANNING_SELECTIONS = 100
 
+_STALENESS_RETURNS_TO_SELECTOR_STATES = frozenset(
+    {
+        "selected",
+        "needs_refinement",
+        "ready",
+        "planned",
+        "changes_requested",
+        "approved",
+    }
+)
+
 
 class WorkPlanningStorage:
     """Durable M20A admission, planning, and human-disposition authority."""
@@ -2130,6 +2141,19 @@ class WorkPlanningStorage:
             if author_run["state"] == "succeeded":
                 responsibility_kind = "plan_disposition_owner"
                 next_action = "disposition_current_plan"
+        if "superseded_selection" in stale_reasons and (
+            row["state"] in _STALENESS_RETURNS_TO_SELECTOR_STATES
+            or row["state"] == "replan_required"
+        ):
+            # The selector already created the newer selection; nothing remains
+            # to be done on this one.
+            responsibility_kind = "selector"
+            next_action = "none"
+        elif stale_reasons and row["state"] in _STALENESS_RETURNS_TO_SELECTOR_STATES:
+            # A changed pin invalidates every planner, reviewer, and admission
+            # action on this exact selection; only a new selection can proceed.
+            responsibility_kind = "selector"
+            next_action = "create_materially_revised_selection"
         event_records: list[dict[str, Any]] = []
         for event in events:
             try:
