@@ -831,6 +831,31 @@ class WorkPlanningStorage:
         return {"run_id": author_run_id, "attempt_id": author_attempt_id}
 
     @staticmethod
+    def _require_planning_author_binding(
+        connection: sqlite3.Connection,
+        selection: sqlite3.Row,
+        *,
+        author_run_id: str,
+        plan_sequence: int,
+    ) -> None:
+        """Refuse an author that is not the run bound to this plan sequence.
+
+        Matching the pinned profile, project, context, work item and source is
+        not authority to author. Only the one run admitted for this selection
+        and plan sequence may write its readiness or its plan.
+        """
+
+        bound = connection.execute(
+            "SELECT 1 FROM work_planning_run_bindings WHERE run_id = ? "
+            "AND selection_id = ? AND plan_sequence = ?",
+            (author_run_id, selection["id"], plan_sequence),
+        ).fetchone()
+        if bound is None:
+            raise ConflictError(
+                "planning author run is not bound to this selection and plan sequence"
+            )
+
+    @staticmethod
     def _readiness_content(
         selection: sqlite3.Row,
         *,
@@ -901,6 +926,12 @@ class WorkPlanningStorage:
                     selection,
                     author_run_id=author_run_id,
                     author_attempt_id=author_attempt_id,
+                )
+                self._require_planning_author_binding(
+                    connection,
+                    selection,
+                    author_run_id=author_run_id,
+                    plan_sequence=1,
                 )
                 document = self._readiness_content(
                     selection,
@@ -1309,6 +1340,12 @@ class WorkPlanningStorage:
                         or extension["authorized_plan_sequence"] != sequence
                     ):
                         raise ConflictError("work-plan correction limit reached")
+                self._require_planning_author_binding(
+                    connection,
+                    selection,
+                    author_run_id=author_run_id,
+                    plan_sequence=sequence,
+                )
                 responds_to = (
                     None
                     if previous is None

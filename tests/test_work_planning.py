@@ -495,15 +495,32 @@ class WorkPlanningStorageTests(unittest.TestCase):
         )
 
     def planner_attempt(
-        self, *, source_revision: str | None = None
+        self, selection: dict[str, object] | None = None
     ) -> tuple[dict[str, object], dict[str, object]]:
-        source_revision = source_revision or self.SOURCE_REVISION
+        """Start a running planner attempt.
+
+        Given a selection, the run is bound to that selection's next plan
+        sequence, which advances the selection by one version. Without one it
+        is an ordinary planner-profile run that holds no planning authority.
+        """
+
+        source_revision = self.SOURCE_REVISION
+        binding: dict[str, object] = {}
+        if selection is not None:
+            current = self.database.get_work_planning_selection(selection["id"])
+            source_revision = current["source_revision"]
+            binding = {
+                "planning_selection_id": current["id"],
+                "planning_selection_version": current["version"],
+                "planning_plan_sequence": len(current["plans"]) + 1,
+            }
         run = self.database.create_run(
             project_key="planning-project",
             profile_name="Planner",
             work_item_id=self.work_item["id"],
             requested_by=self.operator["id"],
             source_revision=source_revision,
+            **binding,
         )
         attempt = self.database.begin_run_attempt(
             run["id"],
@@ -526,15 +543,14 @@ class WorkPlanningStorageTests(unittest.TestCase):
     def record_ready(
         self, selection: dict[str, object]
     ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
-        run, attempt = self.planner_attempt(
-            source_revision=str(selection["source_revision"])
-        )
+        run, attempt = self.planner_attempt(selection)
         assessment = self.database.record_work_readiness(
             selection["id"],
             assessment=readiness(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=selection["version"],
+            # Binding the planner run advanced the selection once.
+            expected_selection_version=selection["version"] + 1,
         )
         return assessment, run, attempt
 
@@ -607,7 +623,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.database.set_work_planning_authority(
             project_key="planning-project",
@@ -626,7 +642,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=self.operator["id"],
             )
 
@@ -967,7 +983,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=first_run["id"],
             author_attempt_id=first_attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(first_attempt)
         self.database.record_work_plan_disposition(
@@ -975,7 +991,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=first_plan["id"],
             plan_sha256=first_plan["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
         self.assertTrue(
@@ -996,7 +1012,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(revision=2),
             author_run_id=second_run["id"],
             author_attempt_id=second_attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(second_attempt)
         self.database.record_work_plan_disposition(
@@ -1004,7 +1020,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=second_plan["id"],
             plan_sha256=second_plan["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
 
@@ -1222,26 +1238,26 @@ class WorkPlanningStorageTests(unittest.TestCase):
 
     def test_incomplete_work_is_terminal_for_the_exact_selection(self) -> None:
         selected = self.select()
-        run, attempt = self.planner_attempt()
+        run, attempt = self.planner_attempt(selected)
         recorded = self.database.record_work_readiness(
             selected["id"],
             assessment=readiness("needs_refinement"),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=1,
+            expected_selection_version=2,
         )
 
         self.assertEqual(recorded["verdict"], "needs_refinement")
         reconstructed = self.database.get_work_planning_selection(selected["id"])
         self.assertEqual(reconstructed["state"], "needs_refinement")
-        self.assertEqual(reconstructed["version"], 2)
+        self.assertEqual(reconstructed["version"], 3)
         with self.assertRaisesRegex(ConflictError, "work_ready"):
             self.database.record_work_plan(
                 selected["id"],
                 plan=plan(),
                 author_run_id=run["id"],
                 author_attempt_id=attempt["id"],
-                expected_selection_version=2,
+                expected_selection_version=3,
             )
 
     def test_changes_requested_round_then_exact_human_approval(self) -> None:
@@ -1252,7 +1268,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         changes = disposition("changes_requested")
@@ -1261,16 +1277,16 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=first["id"],
             plan_sha256=first["content_sha256"],
             disposition=changes,
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
-        correction_run, correction_attempt = self.planner_attempt()
+        correction_run, correction_attempt = self.planner_attempt(selected)
         revised = self.database.record_work_plan(
             selected["id"],
             plan=plan(revision=2),
             author_run_id=correction_run["id"],
             author_attempt_id=correction_attempt["id"],
-            expected_selection_version=4,
+            expected_selection_version=6,
         )
         self.succeed_planner_attempt(correction_attempt)
         with self.assertRaisesRegex(ConflictError, "exact current plan"):
@@ -1279,7 +1295,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=first["id"],
                 plan_sha256=revised["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=5,
+                expected_selection_version=7,
                 recorded_by=self.operator["id"],
             )
         approved = self.database.record_work_plan_disposition(
@@ -1287,11 +1303,11 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=revised["id"],
             plan_sha256=revised["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=5,
+            expected_selection_version=7,
             recorded_by=self.operator["id"],
         )
 
-        self.assertEqual(assessment["selection_version"], 1)
+        self.assertEqual(assessment["selection_version"], 2)
         self.assertEqual((first["sequence"], revised["sequence"]), (1, 2))
         self.assertIsNone(first["responds_to"])
         self.assertEqual(
@@ -1309,7 +1325,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             "schema_version": 1,
             "selection": {
                 "id": selected["id"],
-                "version": 3,
+                "version": 4,
                 "work_item_version_id": selected["work_item_version_id"],
                 "context_version_id": selected["context_version_id"],
                 "source_revision": selected["source_revision"],
@@ -1331,7 +1347,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
         reconstructed = Database(self.database.path)
         reconstructed.initialize()
         record = reconstructed.get_work_planning_selection(selected["id"])
-        self.assertEqual((record["state"], record["version"]), ("approved", 6))
+        self.assertEqual((record["state"], record["version"]), ("approved", 8))
         self.assertTrue(record["approval_effective"])
         self.assertEqual(record["current_plan"]["id"], revised["id"])
         self.assertEqual(len(record["plans"]), 2)
@@ -1339,20 +1355,22 @@ class WorkPlanningStorageTests(unittest.TestCase):
             [event["kind"] for event in record["events"]],
             [
                 "work_planning.selected",
+                "work_planning.planner_run_created",
                 "work_planning.readiness_recorded",
                 "work_planning.plan_recorded",
                 "work_planning.changes_requested",
+                "work_planning.planner_run_created",
                 "work_planning.plan_recorded",
                 "work_planning.approved",
             ],
         )
         self.assertEqual(
             {
-                key: record["events"][3][key]
+                key: record["events"][4][key]
                 for key in ("sequence", "kind", "from_state", "to_state", "metadata")
             },
             {
-                "sequence": 4,
+                "sequence": 5,
                 "kind": "work_planning.changes_requested",
                 "from_state": "planned",
                 "to_state": "changes_requested",
@@ -1367,11 +1385,11 @@ class WorkPlanningStorageTests(unittest.TestCase):
         )
         self.assertEqual(
             {
-                key: record["events"][5][key]
+                key: record["events"][7][key]
                 for key in ("sequence", "kind", "from_state", "to_state", "metadata")
             },
             {
-                "sequence": 6,
+                "sequence": 8,
                 "kind": "work_planning.approved",
                 "from_state": "planned",
                 "to_state": "approved",
@@ -1392,7 +1410,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             "schema_version": 1,
             "selection": {
                 "id": selected["id"],
-                "version": 1,
+                "version": 2,
                 "work_item_version_id": selected["work_item_version_id"],
                 "context_version_id": selected["context_version_id"],
                 "source_revision": selected["source_revision"],
@@ -1424,14 +1442,14 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         expected_plan_document = {
             "schema_version": 1,
             "selection": {
                 "id": selected["id"],
-                "version": 2,
+                "version": 3,
                 "work_item_version_id": selected["work_item_version_id"],
                 "context_version_id": selected["context_version_id"],
                 "source_revision": selected["source_revision"],
@@ -1472,7 +1490,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=planned["id"],
             plan_sha256=planned["content_sha256"],
             disposition=approved_disposition,
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
         disposition_keys = {
@@ -1565,7 +1583,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         with self.assertRaisesRegex(ConcurrentUpdateError, "version"):
@@ -1574,7 +1592,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=2,
+                expected_selection_version=3,
                 recorded_by=self.operator["id"],
             )
         with self.assertRaisesRegex(ConflictError, "exact current plan"):
@@ -1583,7 +1601,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256="f" * 64,
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=self.operator["id"],
             )
         with self.assertRaisesRegex(ConflictError, "disposition authority"):
@@ -1592,7 +1610,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=self.other["id"],
             )
         self.database.record_work_plan_disposition(
@@ -1600,7 +1618,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=planned["id"],
             plan_sha256=planned["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
         with self.assertRaisesRegex(ConflictError, "awaiting disposition"):
@@ -1609,7 +1627,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=4,
+                expected_selection_version=5,
                 recorded_by=self.operator["id"],
             )
 
@@ -1621,7 +1639,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         recorded = self.database.record_work_plan_disposition(
@@ -1629,7 +1647,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=planned["id"],
             plan_sha256=planned["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
 
@@ -1739,7 +1757,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
         )
 
         selected = self.select()
-        run, attempt = self.planner_attempt()
+        run, attempt = self.planner_attempt(selected)
         with (
             mock.patch.object(
                 self.database,
@@ -1755,7 +1773,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=run["id"],
                 author_attempt_id=attempt["id"],
-                expected_selection_version=1,
+                expected_selection_version=2,
             )
         after_readiness_failure = self.database.get_work_planning_selection(
             selected["id"]
@@ -1768,7 +1786,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             assessment=readiness(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=1,
+            expected_selection_version=2,
         )
         with (
             mock.patch.object(
@@ -1785,7 +1803,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan=plan(),
                 author_run_id=run["id"],
                 author_attempt_id=attempt["id"],
-                expected_selection_version=2,
+                expected_selection_version=3,
             )
         after_plan_failure = self.database.get_work_planning_selection(selected["id"])
         self.assertEqual(after_plan_failure["state"], "ready")
@@ -1796,7 +1814,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         with (
@@ -1814,7 +1832,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=self.operator["id"],
             )
         after_disposition_failure = self.database.get_work_planning_selection(
@@ -1851,7 +1869,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
         self.database.record_work_plan_disposition(
@@ -1859,16 +1877,16 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=first["id"],
             plan_sha256=first["content_sha256"],
             disposition=disposition("changes_requested"),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
-        correction_run, correction_attempt = self.planner_attempt()
+        correction_run, correction_attempt = self.planner_attempt(selected)
         second = self.database.record_work_plan(
             selected["id"],
             plan=plan(revision=2),
             author_run_id=correction_run["id"],
             author_attempt_id=correction_attempt["id"],
-            expected_selection_version=4,
+            expected_selection_version=6,
         )
         self.succeed_planner_attempt(correction_attempt)
         self.database.record_work_plan_disposition(
@@ -1876,7 +1894,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=second["id"],
             plan_sha256=second["content_sha256"],
             disposition=disposition("changes_requested"),
-            expected_selection_version=5,
+            expected_selection_version=7,
             recorded_by=self.operator["id"],
         )
 
@@ -1887,7 +1905,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan=plan(revision=3),
                 author_run_id=ceiling_run["id"],
                 author_attempt_id=ceiling_attempt["id"],
-                expected_selection_version=6,
+                expected_selection_version=8,
             )
 
     def test_planner_identity_cannot_approve_its_own_plan(self) -> None:
@@ -1913,7 +1931,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(attempt)
 
@@ -1923,7 +1941,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=planner_user["id"],
             )
 
@@ -1937,7 +1955,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=run["id"],
             author_attempt_id=attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         second_context = self.database.add_project_context(
             "planning-project",
@@ -1955,7 +1973,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan_id=planned["id"],
                 plan_sha256=planned["content_sha256"],
                 disposition=disposition(),
-                expected_selection_version=3,
+                expected_selection_version=4,
                 recorded_by=self.operator["id"],
             )
 
@@ -1969,7 +1987,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan=plan(),
             author_run_id=current_run["id"],
             author_attempt_id=current_attempt["id"],
-            expected_selection_version=2,
+            expected_selection_version=3,
         )
         self.succeed_planner_attempt(current_attempt)
         self.database.record_work_plan_disposition(
@@ -1977,7 +1995,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             plan_id=current_plan["id"],
             plan_sha256=current_plan["content_sha256"],
             disposition=disposition(),
-            expected_selection_version=3,
+            expected_selection_version=4,
             recorded_by=self.operator["id"],
         )
         self.database.add_project_context(
@@ -2041,7 +2059,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
 
     def test_material_pin_guards_apply_before_readiness_and_plan_writes(self) -> None:
         stale_before_readiness = self.select()
-        first_run, first_attempt = self.planner_attempt()
+        first_run, first_attempt = self.planner_attempt(stale_before_readiness)
         second_context = self.database.add_project_context(
             "planning-project",
             ProjectContext.from_mapping(
@@ -2058,7 +2076,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=first_run["id"],
                 author_attempt_id=first_attempt["id"],
-                expected_selection_version=1,
+                expected_selection_version=2,
             )
 
         stale_before_plan = self.select(
@@ -2086,7 +2104,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 plan=plan(),
                 author_run_id=plan_run["id"],
                 author_attempt_id=plan_attempt["id"],
-                expected_selection_version=2,
+                expected_selection_version=3,
             )
 
     def test_completed_work_thread_makes_the_selection_stale(self) -> None:
@@ -2139,7 +2157,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
 
     def test_author_run_and_attempt_must_be_the_same_live_worker(self) -> None:
         selected = self.select()
-        first_run, first_attempt = self.planner_attempt()
+        first_run, first_attempt = self.planner_attempt(selected)
         second_run, second_attempt = self.planner_attempt()
 
         with self.assertRaisesRegex(ConflictError, "run and attempt"):
@@ -2148,14 +2166,14 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=first_run["id"],
                 author_attempt_id=second_attempt["id"],
-                expected_selection_version=1,
+                expected_selection_version=2,
             )
         self.database.record_work_readiness(
             selected["id"],
             assessment=readiness(),
             author_run_id=first_run["id"],
             author_attempt_id=first_attempt["id"],
-            expected_selection_version=1,
+            expected_selection_version=2,
         )
         with self.assertRaisesRegex(ConflictError, "awaiting readiness"):
             self.database.record_work_readiness(
@@ -2163,12 +2181,12 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=second_run["id"],
                 author_attempt_id=second_attempt["id"],
-                expected_selection_version=2,
+                expected_selection_version=3,
             )
 
     def test_author_attempt_must_be_running_at_the_selected_source(self) -> None:
         selected = self.select()
-        run, attempt = self.planner_attempt()
+        run, attempt = self.planner_attempt(selected)
         with self.database.connect() as connection:
             connection.execute(
                 "UPDATE run_attempts SET source_revision = ? WHERE id = ?",
@@ -2180,7 +2198,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=run["id"],
                 author_attempt_id=attempt["id"],
-                expected_selection_version=1,
+                expected_selection_version=2,
             )
 
         with self.database.connect() as connection:
@@ -2195,7 +2213,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 assessment=readiness(),
                 author_run_id=run["id"],
                 author_attempt_id=attempt["id"],
-                expected_selection_version=1,
+                expected_selection_version=2,
             )
 
 
