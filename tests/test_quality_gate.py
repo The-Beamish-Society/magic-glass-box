@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -709,6 +710,8 @@ SCRATCH_FILES = {
     ),
     # Each test appends the mutant it is run for, so the log lists exactly the
     # mutants Mutmut executed. Both mutants of double survive double(0) == 0.
+    # SCRATCH_CHANGE_INPUT names a project file for a mutant's test to append
+    # to: an input that changes while the campaign runs, without timing.
     "tests/test_calc.py": (
         "import os\n"
         "\n"
@@ -719,6 +722,10 @@ SCRATCH_FILES = {
         '    if "__mutmut_" in name:\n'
         '        with open(os.environ["SCRATCH_EXECUTION_LOG"], "a") as log:\n'
         '            log.write(name + "\\n")\n'
+        '        changed = os.environ.get("SCRATCH_CHANGE_INPUT")\n'
+        "        if changed:\n"
+        '            with open(changed, "a") as target:\n'
+        '                target.write("# changed while the campaign ran\\n")\n'
         "\n\n"
         "def test_add():\n"
         "    _record_mutant_execution()\n"
@@ -752,7 +759,10 @@ def write_scratch_project(project: Path) -> None:
 
 
 def run_mutmut_runner(
-    project: Path, *arguments: str, execution_log: Path
+    project: Path,
+    *arguments: str,
+    execution_log: Path,
+    change_input: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
     environment = {
         name: value
@@ -762,6 +772,8 @@ def run_mutmut_runner(
     environment["PYTHONDONTWRITEBYTECODE"] = "1"
     environment["PYTHONUTF8"] = "1"
     environment["SCRATCH_EXECUTION_LOG"] = str(execution_log)
+    if change_input is not None:
+        environment["SCRATCH_CHANGE_INPUT"] = str(change_input)
     return subprocess.run(  # noqa: S603 - fixed interpreter and local script
         [sys.executable, str(MUTMUT_RUNNER), *arguments],
         cwd=project,
@@ -777,6 +789,15 @@ def recorded_exit_codes(project: Path) -> dict[str, int | None]:
     """The exit codes Mutmut has stored for the scratch module's mutants."""
     meta = project / "mutants" / "src" / "demo" / "calc.py.meta"
     return json.loads(meta.read_text(encoding="utf-8"))["exit_code_by_key"]
+
+
+def campaign_inputs_record(project: Path) -> Path:
+    return project / "mutants" / "mgb-campaign-inputs.json"
+
+
+RESULTS_DO_NOT_DESCRIBE_THE_FILES = (
+    "The recorded results do not describe the files on disk; start a clean campaign.\n"
+)
 
 
 class ScopedMutmutCampaignTests(unittest.TestCase):
@@ -796,13 +817,13 @@ class ScopedMutmutCampaignTests(unittest.TestCase):
         shared = tempfile.TemporaryDirectory()
         cls.addClassCleanup(shared.cleanup)
         # An interrupted campaign leaves the finished mutants with their exit
-        # codes and every other mutant with null. A first run that names only
-        # add produces that state without depending on signal timing.
+        # codes and every other mutant with null. A new campaign that selects
+        # only add produces that state without depending on signal timing.
         cls.interrupted = Path(shared.name) / "interrupted"
         write_scratch_project(cls.interrupted)
         first = run_mutmut_runner(
             cls.interrupted,
-            "run",
+            "resume-scoped-run",
             "--max-children",
             "1",
             SELECT_ADD,
@@ -820,16 +841,21 @@ class ScopedMutmutCampaignTests(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.execution_log = self.directory / "executions.log"
 
-    def interrupted_campaign(self) -> Path:
+    def interrupted_campaign(self, name: str = "project") -> Path:
         """A private copy of the interrupted campaign, file times preserved."""
-        project = self.directory / "project"
+        project = self.directory / name
         shutil.copytree(self.interrupted, project)
         return project
 
     def run_runner(
-        self, project: Path, *arguments: str
+        self, project: Path, *arguments: str, change_input: Path | None = None
     ) -> subprocess.CompletedProcess[str]:
-        return run_mutmut_runner(project, *arguments, execution_log=self.execution_log)
+        return run_mutmut_runner(
+            project,
+            *arguments,
+            execution_log=self.execution_log,
+            change_input=change_input,
+        )
 
     def executed_mutants(self) -> list[str]:
         if not self.execution_log.exists():
@@ -974,22 +1000,168 @@ class ScopedMutmutCampaignTests(unittest.TestCase):
             {SCRATCH_ADD: 1, SCRATCH_SUB: None, **dict.fromkeys(SCRATCH_DOUBLE, 0)},
         )
 
-    def test_resume_fails_when_a_selected_mutant_is_left_without_a_result(
+    def test_a_new_campaign_records_every_file_mutmut_copies_into_it(self) -> None:
+        record = json.loads(
+            campaign_inputs_record(self.interrupted).read_text(encoding="utf-8")
+        )
+
+        # source_paths, and the tests and pyproject.toml Mutmut always copies.
+        self.assertEqual(
+            record,
+            {
+                "files": {
+                    name: hashlib.sha256(content.encode("utf-8")).hexdigest()
+                    for name, content in SCRATCH_FILES.items()
+                }
+            },
+        )
+
+    def test_resume_refuses_results_recorded_before_an_input_changed(self) -> None:
+        def edit_selected_function(project: Path) -> None:
+            source = project / "src" / "demo" / "calc.py"
+            source.write_text(
+                SCRATCH_FILES["src/demo/calc.py"].replace(
+                    "left + right", "right + left"
+                ),
+                encoding="utf-8",
+            )
+
+        def weaken_a_test(project: Path) -> None:
+            test = project / "tests" / "test_calc.py"
+            test.write_text(
+                SCRATCH_FILES["tests/test_calc.py"].replace(
+                    "assert add(2, 3) == 5", "assert add(0, 0) == 0"
+                ),
+                encoding="utf-8",
+            )
+
+        def add_a_test_file(project: Path) -> None:
+            (project / "tests" / "test_more.py").write_text(
+                "def test_more():\n    assert True\n", encoding="utf-8"
+            )
+
+        def remove_a_source_file(project: Path) -> None:
+            (project / "src" / "demo" / "__init__.py").unlink()
+
+        cases = (
+            (edit_selected_function, "src/demo/calc.py"),
+            (weaken_a_test, "tests/test_calc.py"),
+            (add_a_test_file, "tests/test_more.py"),
+            (remove_a_source_file, "src/demo/__init__.py"),
+        )
+        for change, changed_path in cases:
+            with self.subTest(change=change.__name__):
+                project = self.interrupted_campaign(change.__name__)
+                change(project)
+                meta = project / "mutants" / "src" / "demo" / "calc.py.meta"
+                before = meta.read_bytes()
+
+                # Every selected mutant already has a result, recorded for the
+                # files as they were before the change.
+                result = self.run_runner(
+                    project, "resume-scoped-run", "--max-children", "1", SELECT_ADD
+                )
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(
+                    result.stderr,
+                    "Campaign inputs changed since the campaign began: "
+                    f"{changed_path}\n" + RESULTS_DO_NOT_DESCRIBE_THE_FILES,
+                )
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.executed_mutants(), [])
+                self.assertEqual(meta.read_bytes(), before)
+
+    def test_resume_names_at_most_five_changed_inputs(self) -> None:
+        project = self.interrupted_campaign()
+        for index in range(7):
+            (project / "tests" / f"extra_{index}.txt").write_text(
+                "new\n", encoding="utf-8"
+            )
+
+        result = self.run_runner(
+            project, "resume-scoped-run", "--max-children", "1", SELECT_ADD
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stderr,
+            "Campaign inputs changed since the campaign began: "
+            "tests/extra_0.txt, tests/extra_1.txt, tests/extra_2.txt, "
+            "tests/extra_3.txt, tests/extra_4.txt and 2 more\n"
+            + RESULTS_DO_NOT_DESCRIBE_THE_FILES,
+        )
+
+    def test_resume_ignores_bytecode_caches_and_finder_metadata(self) -> None:
+        project = self.interrupted_campaign()
+        cache = project / "tests" / "__pycache__"
+        cache.mkdir()
+        (cache / "test_calc.cpython-311.pyc").write_bytes(b"cache")
+        (project / "src" / "demo" / ".DS_Store").write_bytes(b"finder")
+
+        result = self.run_runner(
+            project, "resume-scoped-run", "--max-children", "1", SELECT_ADD
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "All 1 selected mutants already have a result; nothing to run.\n",
+        )
+
+    def test_resume_refuses_a_campaign_without_a_usable_record_of_its_inputs(
+        self,
+    ) -> None:
+        def remove(record: Path) -> None:
+            record.unlink()
+
+        def truncate(record: Path) -> None:
+            record.write_text("{", encoding="utf-8")
+
+        def drop_the_files(record: Path) -> None:
+            record.write_text("{}\n", encoding="utf-8")
+
+        def record_a_list(record: Path) -> None:
+            record.write_text('{"files": []}\n', encoding="utf-8")
+
+        for damage in (remove, truncate, drop_the_files, record_a_list):
+            with self.subTest(damage=damage.__name__):
+                project = self.interrupted_campaign(damage.__name__)
+                damage(campaign_inputs_record(project))
+
+                result = self.run_runner(
+                    project,
+                    "resume-scoped-run",
+                    "--max-children",
+                    "1",
+                    SELECT_ADD,
+                    SELECT_SUB,
+                )
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertEqual(
+                    result.stderr,
+                    "This campaign has no usable record of the files it began with.\n"
+                    + RESULTS_DO_NOT_DESCRIBE_THE_FILES,
+                )
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.executed_mutants(), [])
+                self.assertEqual(
+                    recorded_exit_codes(project),
+                    {
+                        SCRATCH_ADD: 1,
+                        SCRATCH_SUB: None,
+                        **dict.fromkeys(SCRATCH_DOUBLE),
+                    },
+                )
+
+    def test_resume_fails_when_an_input_changes_while_the_campaign_runs(
         self,
     ) -> None:
         project = self.interrupted_campaign()
-        # An incomplete run without signal timing: edit add after the interrupted
-        # run. Mutmut then regenerates add's mutant and clears its stale result,
-        # but only sub was pending when the resume began, so add stays unchecked.
-        source = project / "src" / "demo" / "calc.py"
-        source.write_text(
-            SCRATCH_FILES["src/demo/calc.py"].replace("left + right", "right + left"),
-            encoding="utf-8",
-        )
-        generated = project / "mutants" / "src" / "demo" / "calc.py"
-        later = generated.stat().st_mtime + 60
-        os.utime(source, (later, later))
+        notes = project / "tests" / "test_calc.py"
 
+        # sub's mutant appends to the project's own test file while it runs.
         result = self.run_runner(
             project,
             "resume-scoped-run",
@@ -997,26 +1169,72 @@ class ScopedMutmutCampaignTests(unittest.TestCase):
             "1",
             SELECT_ADD,
             SELECT_SUB,
+            change_input=notes,
         )
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(
             result.stderr,
-            "1 of 2 selected mutants still have no result; "
-            "the campaign is incomplete.\n",
+            "Campaign inputs changed while the campaign ran: tests/test_calc.py\n"
+            + RESULTS_DO_NOT_DESCRIBE_THE_FILES,
         )
         self.assertEqual(self.executed_mutants(), [SCRATCH_SUB])
-        self.assertEqual(
-            recorded_exit_codes(project),
-            {SCRATCH_ADD: None, SCRATCH_SUB: 1, **dict.fromkeys(SCRATCH_DOUBLE)},
-        )
 
 
 class MutmutResumeCommandLineTests(unittest.TestCase):
+    """The two resume facts a scratch campaign cannot show without timing.
+
+    These tests substitute Mutmut's entry module, and the campaign-input check
+    with it; the scratch campaigns above exercise both for real.
+    """
+
+    def test_resume_fails_when_a_selected_mutant_is_left_without_a_result(
+        self,
+    ) -> None:
+        # Mutmut returns normally when it is interrupted, leaving the mutants it
+        # did not finish without a result.
+        runner = load_mutmut_runner()
+        exit_codes: dict[str, int | None] = {
+            "scratch.x_first__mutmut_1": None,
+            "scratch.x_second__mutmut_1": None,
+            "scratch.x_third__mutmut_1": 1,
+        }
+
+        def collect(
+            *, mutant_names: list[str]
+        ) -> tuple[list[tuple[None, str, int | None]], dict[str, object]]:
+            return [(None, name, code) for name, code in exit_codes.items()], {}
+
+        def interrupted_run(*, args: list[str], standalone_mode: bool) -> None:
+            exit_codes["scratch.x_first__mutmut_1"] = 0
+
+        fake_main = types.ModuleType("mutmut.__main__")
+        fake_main.collect_source_file_mutation_data = collect
+        fake_main.cli = types.SimpleNamespace(main=interrupted_run)
+        standard_error = io.StringIO()
+
+        with (
+            mock.patch.object(runner, "_pin_pyjwt_crypto"),
+            mock.patch.object(runner, "_apply_only_mutate_scope"),
+            mock.patch.object(runner, "_require_unchanged_campaign_inputs"),
+            mock.patch.dict(sys.modules, {"mutmut.__main__": fake_main}),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(standard_error),
+            self.assertRaises(SystemExit) as raised,
+        ):
+            runner.main(["resume-scoped-run", "--max-children", "1", "scratch.*"])
+
+        self.assertEqual(raised.exception.code, 1)
+        self.assertEqual(
+            standard_error.getvalue(),
+            "1 of 3 selected mutants still have no result; "
+            "the campaign is incomplete.\n",
+        )
+
     def test_resume_hands_mutmut_the_requested_worker_bound(self) -> None:
         # How many workers Mutmut forks cannot be read off a scratch campaign
-        # without timing, so this test alone substitutes Mutmut's entry module
-        # and reads the command line the runner hands to it.
+        # without timing, so this test substitutes Mutmut's entry module and
+        # reads the command line the runner hands to it.
         runner = load_mutmut_runner()
         exit_codes: dict[str, int | None] = {
             "scratch.x_first__mutmut_1": 1,
@@ -1040,6 +1258,7 @@ class MutmutResumeCommandLineTests(unittest.TestCase):
         with (
             mock.patch.object(runner, "_pin_pyjwt_crypto"),
             mock.patch.object(runner, "_apply_only_mutate_scope"),
+            mock.patch.object(runner, "_require_unchanged_campaign_inputs"),
             mock.patch.dict(sys.modules, {"mutmut.__main__": fake_main}),
             contextlib.redirect_stdout(io.StringIO()),
         ):

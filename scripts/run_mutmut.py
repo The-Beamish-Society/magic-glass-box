@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -14,6 +15,10 @@ from pathlib import Path
 MUTMUT_ONLY_ENV = "MGB_MUTMUT_ONLY"
 SCOPED_EXPORT_COMMAND = "export-scoped-cicd-stats"
 SCOPED_RESUME_COMMAND = "resume-scoped-run"
+CAMPAIGN_INPUTS_RECORD = Path("mutants") / "mgb-campaign-inputs.json"
+# Bytecode caches and Finder metadata appear on their own and no test reads them.
+_NOT_CAMPAIGN_INPUTS = ("__pycache__", ".DS_Store")
+_CHANGED_INPUTS_NAMED = 5
 
 _STATUS_BY_EXIT_CODE = {
     0: "survived",
@@ -130,6 +135,83 @@ def _unchecked_selected_mutants(mutant_names: Sequence[str]) -> tuple[list[str],
     return unchecked, len(mutants)
 
 
+def _campaign_input_digests() -> dict[str, str]:
+    """SHA-256 of every file Mutmut copies into the campaign.
+
+    Mutmut mutates the files under its source paths and runs the tests against
+    its also-copy paths, so together they are everything a recorded result
+    depends on inside the project.
+    """
+    from mutmut.configuration import config
+
+    digests: dict[str, str] = {}
+    for root in (*config().source_paths, *config().also_copy):
+        root = Path(root)
+        if root.is_dir():
+            files = sorted(item for item in root.rglob("*") if item.is_file())
+        elif root.is_file():
+            files = [root]
+        else:
+            continue
+        for file in files:
+            if any(part in _NOT_CAMPAIGN_INPUTS for part in file.parts):
+                continue
+            digests[file.as_posix()] = hashlib.sha256(file.read_bytes()).hexdigest()
+    return digests
+
+
+def _record_campaign_inputs() -> None:
+    CAMPAIGN_INPUTS_RECORD.parent.mkdir(parents=True, exist_ok=True)
+    temporary = CAMPAIGN_INPUTS_RECORD.with_name(CAMPAIGN_INPUTS_RECORD.name + ".tmp")
+    temporary.write_text(
+        json.dumps({"files": _campaign_input_digests()}, indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+    )
+    temporary.replace(CAMPAIGN_INPUTS_RECORD)
+
+
+def _recorded_campaign_inputs() -> dict[str, str] | None:
+    try:
+        record = json.loads(CAMPAIGN_INPUTS_RECORD.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    files = record.get("files") if isinstance(record, dict) else None
+    return files if isinstance(files, dict) else None
+
+
+def _require_unchanged_campaign_inputs(when: str) -> None:
+    """Refuse results that were recorded for other files than those on disk.
+
+    Mutmut keeps a recorded result until the mutated function itself changes,
+    so a changed test, helper or caller would otherwise leave results standing
+    that the files on disk no longer earn.
+    """
+    recorded = _recorded_campaign_inputs()
+    if recorded is None:
+        problem = "This campaign has no usable record of the files it began with."
+    else:
+        current = _campaign_input_digests()
+        changed = sorted(
+            name
+            for name in recorded.keys() | current.keys()
+            if recorded.get(name) != current.get(name)
+        )
+        if not changed:
+            return
+        named = ", ".join(changed[:_CHANGED_INPUTS_NAMED])
+        if len(changed) > _CHANGED_INPUTS_NAMED:
+            named += f" and {len(changed) - _CHANGED_INPUTS_NAMED} more"
+        problem = f"Campaign inputs changed {when}: {named}"
+    print(
+        f"{problem}\n"
+        "The recorded results do not describe the files on disk; "
+        "start a clean campaign.",
+        file=sys.stderr,
+    )
+    raise SystemExit(1)
+
+
 def _resume_scoped_run(arguments: Sequence[str]) -> None:
     parser = argparse.ArgumentParser(
         prog=f"run_mutmut.py {SCOPED_RESUME_COMMAND}",
@@ -144,6 +226,8 @@ def _resume_scoped_run(arguments: Sequence[str]) -> None:
     except AssertionError:
         # Mutmut asserts that a selection matches at least one generated mutant.
         unchecked, selected = [], 0
+    if selected:
+        _require_unchanged_campaign_inputs("since the campaign began")
     if selected and not unchecked:
         print(f"All {selected} selected mutants already have a result; nothing to run.")
         return
@@ -159,6 +243,7 @@ def _resume_scoped_run(arguments: Sequence[str]) -> None:
             "No generated mutants match the selection; "
             "starting an ordinary selected run."
         )
+        _record_campaign_inputs()
         run_names = options.mutant_names
 
     from mutmut.__main__ import cli
@@ -169,6 +254,7 @@ def _resume_scoped_run(arguments: Sequence[str]) -> None:
         args=["run", "--max-children", str(options.max_children), *run_names],
         standalone_mode=False,
     )
+    _require_unchanged_campaign_inputs("while the campaign ran")
     unchecked, selected = _unchecked_selected_mutants(options.mutant_names)
     if unchecked:
         print(
