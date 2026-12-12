@@ -16,7 +16,9 @@ from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
 from magic_glass_box.storage.supervision import ACTION_DISCOVERY_STREAMS
 from magic_glass_box.supervision import Supervisor
+from magic_glass_box.work_planning import WorkPlanDisposition
 from tests.planning_execution_helpers import (
+    LEGACY_SOURCE_REVISION,
     PlanningExecutionFixture,
     RecordingCoordinator,
     UnusedEscalationTransport,
@@ -413,6 +415,15 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             self.finish_attempt(attempt, workspace_name="workspace-no-correction")
             return self.current(changes)
 
+        def correction_planner_failed_after_plan() -> dict[str, object]:
+            changes = changes_without_a_correction_run()
+            _director, run_id, attempt = self.start_planner_attempt(changes)
+            self.submit_plan(self.gateway(run_id), key="corrected-sweep", revision=2)
+            self.finish_attempt(
+                attempt, workspace_name="workspace-correction-failed", exit_code=1
+            )
+            return self.current(changes)
+
         for state, build in (
             ("selected", no_planner_run),
             ("selected", planner_ended_without_readiness),
@@ -420,6 +431,7 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             ("needs_refinement", planner_failed_after_refinement),
             ("ready", planner_ended_without_plan),
             ("planned", planner_failed_after_plan),
+            ("planned", correction_planner_failed_after_plan),
             ("changes_requested", changes_without_a_correction_run),
             ("changes_requested", correction_run_ended_without_plan),
         ):
@@ -632,7 +644,186 @@ class LegacySelectionTests(PlanningExecutionFixture):
         self.addCleanup(supervisor.close)
         return supervisor
 
+    def finish_legacy_planner_run(
+        self, database: Database, legacy: dict[str, str]
+    ) -> None:
+        """End the M20A planner run as succeeded, through the current writers."""
+
+        workspace = self.root / f"legacy-workspace-{legacy['selection_id']}"
+        workspace.mkdir()
+        (workspace / "README.md").write_text("unchanged\n", encoding="utf-8")
+        self.results.stage(legacy["attempt_id"], workspace, LEGACY_SOURCE_REVISION)
+        captured = self.results.capture(legacy["attempt_id"], workspace)
+        database.record_attempt_result(legacy["attempt_id"], captured.manifest)
+        database.complete_run_attempt(
+            legacy["attempt_id"],
+            owner_id="legacy-planning-test",
+            expected_attempt_version=database.get_run_attempt(legacy["attempt_id"])[
+                "version"
+            ],
+            exit_code=0,
+            image_id="legacy-planner@sha256:abc",
+        )
+        self.assertEqual(database.get_run(legacy["run_id"])["state"], "succeeded")
+
+    def exhaust_planning_action(
+        self, database: Database, selection: dict[str, object]
+    ) -> None:
+        database.enqueue_supervisor_actions(max_candidates=160)
+        claimed: dict[str, object] = {"kind": None}
+        while claimed is not None and claimed["kind"] != "planning.advance":
+            claimed = database.claim_supervisor_action(
+                owner_id="failing-supervisor", lease_seconds=60
+            )
+        self.assertIsNotNone(claimed)
+        self.assertEqual(claimed["subject_version"], selection["version"])
+        database.fail_supervisor_action(
+            claimed["id"],
+            owner_id="failing-supervisor",
+            expected_version=claimed["version"],
+            error_code="StorageError",
+            retryable=False,
+        )
+
+    def disposition_legacy_plan(
+        self, database: Database, legacy: dict[str, str], *, decision: str
+    ) -> dict[str, object]:
+        planned = database.get_work_planning_selection(legacy["selection_id"])
+        database.record_work_plan_disposition(
+            planned["id"],
+            plan_id=planned["current_plan"]["id"],
+            plan_sha256=planned["current_plan"]["content_sha256"],
+            disposition=WorkPlanDisposition.from_mapping(
+                {
+                    "schema_version": 1,
+                    "decision": decision,
+                    "summary": "The migrated plan received its disposition.",
+                    "details": (
+                        ["Tighten the excluded scope."]
+                        if decision == "changes_requested"
+                        else []
+                    ),
+                }
+            ),
+            expected_selection_version=planned["version"],
+            recorded_by=legacy["operator_id"],
+        )
+        return database.get_work_planning_selection(legacy["selection_id"])
+
+    def test_finished_legacy_plan_is_approved_whichever_side_acts_first(self) -> None:
+        def supervisor_first(database: Database) -> None:
+            supervisor = self.legacy_supervisor(database)
+            for _tick in range(3):
+                supervisor.tick(wait=True)
+
+        def supervisor_exhausted_first(database: Database) -> None:
+            self.exhaust_planning_action(
+                database, database.get_work_planning_selection(legacy["selection_id"])
+            )
+            database.enqueue_supervisor_actions(max_candidates=160)
+            database.enqueue_supervisor_actions(max_candidates=160)
+
+        def human_first(database: Database) -> None:
+            return None
+
+        for order in (supervisor_first, supervisor_exhausted_first, human_first):
+            with self.subTest(order=order.__name__):
+                self.setUp()
+                database, legacy = self.migrate("planned")
+                self.finish_legacy_planner_run(database, legacy)
+                before = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(before["runs"], [])
+                self.assertEqual(
+                    before["responsibility"],
+                    {
+                        "kind": "plan_disposition_owner",
+                        "subject": "project_plan_disposition_authority",
+                        "next_action": "disposition_current_plan",
+                    },
+                )
+
+                order(database)
+
+                self.assertEqual(
+                    database.get_work_planning_selection(legacy["selection_id"]),
+                    before,
+                )
+                approved = self.disposition_legacy_plan(
+                    database, legacy, decision="approved"
+                )
+                self.assertEqual(approved["state"], "approved")
+                self.assertTrue(approved["approval_effective"])
+
+    def test_requesting_changes_on_a_finished_legacy_plan_ends_the_selection(
+        self,
+    ) -> None:
+        database, legacy = self.migrate("planned")
+        self.finish_legacy_planner_run(database, legacy)
+        changes = self.disposition_legacy_plan(
+            database, legacy, decision="changes_requested"
+        )
+        self.assertEqual(changes["state"], "changes_requested")
+        supervisor = self.legacy_supervisor(database)
+
+        for _tick in range(3):
+            supervisor.tick(wait=True)
+
+        # A correction is bound to the run that wrote the plan it corrects.
+        failed = database.get_work_planning_selection(legacy["selection_id"])
+        self.assertEqual(
+            (failed["state"], failed["version"]), ("failed", changes["version"] + 1)
+        )
+        self.assertEqual(
+            failed["events"][-1]["metadata"],
+            {
+                "reason": (
+                    "work-planning selection has no bound planner run for "
+                    "plan sequence 1; it was admitted before pinned planner "
+                    "execution and is recovered only by a materially new selection"
+                ),
+                "run_id": None,
+            },
+        )
+        self.assertEqual(failed["runs"], [])
+
+    def test_finished_legacy_refinement_stays_with_its_selector(self) -> None:
+        def supervisor_ticks(database: Database) -> None:
+            supervisor = self.legacy_supervisor(database)
+            for _tick in range(3):
+                supervisor.tick(wait=True)
+
+        def action_is_exhausted(database: Database) -> None:
+            self.exhaust_planning_action(
+                database, database.get_work_planning_selection(legacy["selection_id"])
+            )
+            database.enqueue_supervisor_actions(max_candidates=160)
+            database.enqueue_supervisor_actions(max_candidates=160)
+
+        for situation in (supervisor_ticks, action_is_exhausted):
+            with self.subTest(situation=situation.__name__):
+                self.setUp()
+                database, legacy = self.migrate("needs_refinement")
+                self.finish_legacy_planner_run(database, legacy)
+                before = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(
+                    before["responsibility"],
+                    {
+                        "kind": "selector",
+                        "subject": "legacy-operator",
+                        "next_action": "refine_work_item",
+                    },
+                )
+
+                situation(database)
+
+                self.assertEqual(
+                    database.get_work_planning_selection(legacy["selection_id"]),
+                    before,
+                )
+
     def test_unbound_in_flight_selection_fails_with_a_named_reason(self) -> None:
+        # The M20A planner run is still live in each of these: the director
+        # does not wait on a run that was never bound to the selection.
         for final_state, plan_sequence in (
             ("needs_refinement", 1),
             ("ready", 1),

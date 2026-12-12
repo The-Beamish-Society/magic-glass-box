@@ -57,7 +57,9 @@ class PlanningDirector:
         if state == "needs_refinement":
             run = self._run_for_sequence(selection, 1)
             if run is None:
-                return self._fail_unbound(selection, 1)
+                return self._advance_unbound_artifact(
+                    selection, 1, author_run_id=selection["readiness"]["author_run_id"]
+                )
             if run["state"] in _ACTIVE_RUN_STATES:
                 return False
             if run["state"] == "succeeded":
@@ -82,7 +84,11 @@ class PlanningDirector:
             plan_sequence = selection["current_plan"]["sequence"]
             run = self._run_for_sequence(selection, plan_sequence)
             if run is None:
-                return self._fail_unbound(selection, plan_sequence)
+                return self._advance_unbound_artifact(
+                    selection,
+                    plan_sequence,
+                    author_run_id=selection["current_plan"]["author_run_id"],
+                )
             if run["state"] in _ACTIVE_RUN_STATES:
                 return False
             if run["state"] == "succeeded":
@@ -159,6 +165,23 @@ class PlanningDirector:
             run_id=run["run_id"],
         )
         return True
+
+    def _advance_unbound_artifact(
+        self, selection: dict[str, Any], plan_sequence: int, *, author_run_id: str
+    ) -> bool:
+        """Leave a finished schema-57 refinement or plan with the person it awaits.
+
+        Schema 57 recorded these from ordinary planner-profile runs. Once that
+        run has succeeded the refinement is its selector's and the plan its
+        disposition owner's, as the kernel and the responsibility projection
+        already hold, and the director owes nothing. While the run is live the
+        selection fails: the director does not wait on a run that was never
+        bound to it.
+        """
+
+        if self.database.get_run(author_run_id)["state"] == "succeeded":
+            return True
+        return self._fail_unbound(selection, plan_sequence)
 
     def _fail_unbound(self, selection: dict[str, Any], plan_sequence: int) -> bool:
         """Fail a selection whose required artifact has no bound planner run.

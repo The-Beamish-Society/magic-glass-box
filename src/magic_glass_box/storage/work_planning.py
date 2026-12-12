@@ -1754,10 +1754,10 @@ class WorkPlanningStorage:
         An exhausted action is never retried and is never replaced for the same
         selection version. A selection is left alone while something else can
         still move it: its latest bound planner run is live, so the planner can
-        submit or the run can end, or that run succeeded and the refinement or
-        plan it wrote waits on a person. Every other in-flight selection needs
-        a step only the director takes, and would stay in flight with a next
-        action nobody can take.
+        submit or the run can end, or the run that wrote its refinement or
+        current plan succeeded and that record waits on a person. Every other
+        in-flight selection needs a step only the director takes, and would
+        stay in flight with a next action nobody can take.
         """
 
         stranded = connection.execute(
@@ -1779,11 +1779,20 @@ class WorkPlanningStorage:
             "WHERE selection.state IN "
             "('selected', 'needs_refinement', 'ready', 'planned', "
             "'changes_requested') "
-            "AND (run.id IS NULL OR NOT ("
-            "run.state IN "
-            "('queued', 'preparing', 'running', 'waiting_for_input', 'paused') "
-            "OR (run.state = 'succeeded' "
-            "AND selection.state IN ('needs_refinement', 'planned')))) "
+            "AND NOT (run.id IS NOT NULL AND run.state IN "
+            "('queued', 'preparing', 'running', 'waiting_for_input', 'paused')) "
+            "AND NOT (selection.state = 'needs_refinement' AND EXISTS ("
+            "SELECT 1 FROM work_readiness_assessments readiness "
+            "JOIN runs author ON author.id = readiness.author_run_id "
+            "WHERE readiness.selection_id = selection.id "
+            "AND author.state = 'succeeded')) "
+            "AND NOT (selection.state = 'planned' AND EXISTS ("
+            "SELECT 1 FROM work_plans plan "
+            "JOIN runs author ON author.id = plan.author_run_id "
+            "WHERE plan.selection_id = selection.id "
+            "AND plan.sequence = (SELECT MAX(newest.sequence) "
+            "FROM work_plans newest WHERE newest.selection_id = selection.id) "
+            "AND author.state = 'succeeded')) "
             "ORDER BY selection.updated_at, selection.id LIMIT ?",
             (limit,),
         ).fetchall()
