@@ -1749,11 +1749,15 @@ class WorkPlanningStorage:
     def _fail_planning_selections_with_exhausted_actions(
         self, connection: sqlite3.Connection, *, limit: int, now: str
     ) -> None:
-        """End in-flight selections whose current advance action is exhausted.
+        """End selections that only their exhausted advance action could move.
 
         An exhausted action is never retried and is never replaced for the same
-        selection version, so without this the selection would stay in flight
-        with a next action nobody can take.
+        selection version. A selection is left alone while something else can
+        still move it: its latest bound planner run is live, so the planner can
+        submit or the run can end, or that run succeeded and the refinement or
+        plan it wrote waits on a person. Every other in-flight selection needs
+        a step only the director takes, and would stay in flight with a next
+        action nobody can take.
         """
 
         stranded = connection.execute(
@@ -1765,9 +1769,21 @@ class WorkPlanningStorage:
             "AND action.subject_id = selection.id "
             "AND action.subject_version = selection.version "
             "AND action.state = 'exhausted' "
+            "LEFT JOIN work_planning_run_bindings binding "
+            "ON binding.selection_id = selection.id "
+            "AND binding.plan_sequence = ("
+            "SELECT MAX(latest.plan_sequence) "
+            "FROM work_planning_run_bindings latest "
+            "WHERE latest.selection_id = selection.id) "
+            "LEFT JOIN runs run ON run.id = binding.run_id "
             "WHERE selection.state IN "
             "('selected', 'needs_refinement', 'ready', 'planned', "
             "'changes_requested') "
+            "AND (run.id IS NULL OR NOT ("
+            "run.state IN "
+            "('queued', 'preparing', 'running', 'waiting_for_input', 'paused') "
+            "OR (run.state = 'succeeded' "
+            "AND selection.state IN ('needs_refinement', 'planned')))) "
             "ORDER BY selection.updated_at, selection.id LIMIT ?",
             (limit,),
         ).fetchall()

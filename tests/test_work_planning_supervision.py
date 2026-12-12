@@ -328,10 +328,14 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         self, selection: dict[str, object]
     ) -> dict[str, object]:
         self.database.enqueue_supervisor_actions(max_candidates=160)
-        claimed = self.database.claim_supervisor_action(
-            owner_id="failing-supervisor", lease_seconds=60
-        )
-        self.assertEqual(claimed["kind"], "planning.advance")
+        # Discovery also queues the bound run's own actions, in no fixed order
+        # relative to the planning action; claim past them.
+        claimed: dict[str, object] = {"kind": None}
+        while claimed is not None and claimed["kind"] != "planning.advance":
+            claimed = self.database.claim_supervisor_action(
+                owner_id="failing-supervisor", lease_seconds=60
+            )
+        self.assertIsNotNone(claimed)
         self.assertEqual(claimed["planning_selection_id"], selection["id"])
         self.assertEqual(claimed["subject_version"], selection["version"])
         return self.database.fail_supervisor_action(
@@ -342,52 +346,263 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             retryable=False,
         )
 
-    def test_exhausted_action_fails_a_selection_from_every_in_flight_state(
+    EXHAUSTED = "planning.advance supervisor action was exhausted"
+
+    def sweep(self) -> None:
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+
+    def test_exhausted_action_fails_a_selection_only_the_director_could_advance(
         self,
     ) -> None:
-        def selected() -> dict[str, object]:
+        def no_planner_run() -> dict[str, object]:
             return self.select()
 
-        def needs_refinement() -> dict[str, object]:
+        def planner_ended_without_readiness() -> dict[str, object]:
             selection = self.select()
-            _director, run_id, _attempt = self.start_planner_attempt(selection)
+            _director, _run_id, attempt = self.start_planner_attempt(selection)
+            self.finish_attempt(attempt, workspace_name="workspace-no-readiness")
+            return self.current(selection)
+
+        def planner_cancelled_before_readiness() -> dict[str, object]:
+            selection = self.select()
+            PlanningDirector(ControlPlane(self.database)).advance(
+                selection["id"], expected_version=selection["version"]
+            )
+            [run] = self.current(selection)["runs"]
+            self.database.request_run_cancellation(
+                run["run_id"],
+                requested_by=self.operator["id"],
+                expected_run_version=1,
+                reason="The planner could not be launched.",
+            )
+            return self.current(selection)
+
+        def planner_failed_after_refinement() -> dict[str, object]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
             self.submit_needs_refinement(self.gateway(run_id), key="refine-sweep")
+            self.finish_attempt(
+                attempt, workspace_name="workspace-refine-failed", exit_code=1
+            )
             return self.current(selection)
 
-        def ready() -> dict[str, object]:
+        def planner_ended_without_plan() -> dict[str, object]:
             selection = self.select()
-            _director, run_id, _attempt = self.start_planner_attempt(selection)
+            _director, run_id, attempt = self.start_planner_attempt(selection)
             self.submit_readiness(self.gateway(run_id), key="ready-sweep")
+            self.finish_attempt(attempt, workspace_name="workspace-no-plan")
             return self.current(selection)
 
-        def planned() -> dict[str, object]:
-            return self.drive_to_planned()[1]
+        def planner_failed_after_plan() -> dict[str, object]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
+            gateway = self.gateway(run_id)
+            self.submit_readiness(gateway, key="readiness-sweep")
+            self.submit_plan(gateway, key="plan-sweep", revision=1)
+            self.finish_attempt(
+                attempt, workspace_name="workspace-plan-failed", exit_code=1
+            )
+            return self.current(selection)
 
-        def changes_requested() -> dict[str, object]:
+        def changes_without_a_correction_run() -> dict[str, object]:
             return self.request_plan_changes(self.drive_to_planned()[1], round_number=1)
 
+        def correction_run_ended_without_plan() -> dict[str, object]:
+            changes = changes_without_a_correction_run()
+            _director, _run_id, attempt = self.start_planner_attempt(changes)
+            self.finish_attempt(attempt, workspace_name="workspace-no-correction")
+            return self.current(changes)
+
         for state, build in (
-            ("selected", selected),
-            ("needs_refinement", needs_refinement),
-            ("ready", ready),
-            ("planned", planned),
-            ("changes_requested", changes_requested),
+            ("selected", no_planner_run),
+            ("selected", planner_ended_without_readiness),
+            ("selected", planner_cancelled_before_readiness),
+            ("needs_refinement", planner_failed_after_refinement),
+            ("ready", planner_ended_without_plan),
+            ("planned", planner_failed_after_plan),
+            ("changes_requested", changes_without_a_correction_run),
+            ("changes_requested", correction_run_ended_without_plan),
         ):
-            with self.subTest(state=state):
+            with self.subTest(state=state, situation=build.__name__):
                 self.setUp()
                 selection = build()
                 self.assertEqual(selection["state"], state)
                 exhausted = self.exhaust_current_planning_action(selection)
                 self.assertEqual(exhausted["state"], "exhausted")
 
-                self.database.enqueue_supervisor_actions(max_candidates=160)
+                self.sweep()
 
                 self.assert_failed_without_run(
                     selection,
                     from_state=state,
                     version=selection["version"] + 1,
                     metadata={
-                        "reason": "planning.advance supervisor action was exhausted",
+                        "reason": self.EXHAUSTED,
+                        "run_id": None,
+                        "action_id": exhausted["id"],
+                        "error_code": "StorageError",
+                    },
+                )
+
+    def test_exhausted_actions_never_end_a_selection_its_planner_can_still_finish(
+        self,
+    ) -> None:
+        selected = self.select()
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        gateway = self.gateway(run_id)
+
+        def exhaust_and_sweep(expected_state: str) -> dict[str, object]:
+            waiting = self.current(selected)
+            self.assertEqual(waiting["state"], expected_state)
+            exhausted = self.exhaust_current_planning_action(waiting)
+            self.assertEqual(exhausted["state"], "exhausted")
+            self.sweep()
+            self.sweep()
+            self.assertEqual(self.current(selected), waiting)
+            return waiting
+
+        # The planner run is live at every step until it finishes.
+        exhaust_and_sweep("selected")
+        self.assertTrue(self.submit_readiness(gateway, key="late-readiness")["ok"])
+        exhaust_and_sweep("ready")
+        self.assertTrue(self.submit_plan(gateway, key="late-plan", revision=1)["ok"])
+        exhaust_and_sweep("planned")
+        self.finish_attempt(attempt, workspace_name="workspace-late-plan")
+        # The plan now waits on its disposition owner, not on the director.
+        self.sweep()
+        awaiting = self.current(selected)
+        self.assertEqual(awaiting["state"], "planned")
+        self.assertEqual(
+            awaiting["responsibility"]["next_action"], "disposition_current_plan"
+        )
+        self.assertEqual(self.approve(awaiting)["state"], "approved")
+        self.assertEqual(
+            [
+                action_summary(item)[:2]
+                for item in self.planning_actions(selected["id"])
+            ],
+            [(2, "exhausted"), (3, "exhausted"), (4, "exhausted")],
+        )
+
+    def test_exhausted_action_leaves_a_refinement_with_its_planner_or_selector(
+        self,
+    ) -> None:
+        selected = self.select()
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        self.submit_needs_refinement(self.gateway(run_id), key="refine-live")
+        refinement = self.current(selected)
+        self.assertEqual(refinement["state"], "needs_refinement")
+        self.exhaust_current_planning_action(refinement)
+
+        self.sweep()
+
+        # The run that wrote the assessment is still live.
+        self.assertEqual(self.current(selected), refinement)
+
+        self.finish_attempt(attempt, workspace_name="workspace-refine-live")
+        self.sweep()
+
+        # It finished, so the refinement is its selector's to act on.
+        returned = self.current(selected)
+        self.assertEqual(
+            (returned["state"], returned["version"]),
+            ("needs_refinement", refinement["version"]),
+        )
+        self.assertEqual(
+            returned["responsibility"],
+            {
+                "kind": "selector",
+                "subject": "operator",
+                "next_action": "refine_work_item",
+            },
+        )
+
+    def test_exhausted_action_spares_a_run_in_every_live_state(self) -> None:
+        for state in ("queued", "preparing", "running", "waiting_for_input", "paused"):
+            with self.subTest(state=state):
+                self.setUp()
+                selected = self.select()
+                PlanningDirector(ControlPlane(self.database)).advance(
+                    selected["id"], expected_version=selected["version"]
+                )
+                bound = self.current(selected)
+                self.exhaust_current_planning_action(bound)
+                # The sweep reads only the run's stored state. A planner cannot
+                # ask for input or hold a provider grant, so the state is
+                # written directly, as the director's own wait test does.
+                with closing(self.database.connect()) as connection:
+                    connection.execute(
+                        "UPDATE runs SET state = ? WHERE id = ?",
+                        (state, bound["runs"][0]["run_id"]),
+                    )
+                    connection.commit()
+                waiting = self.current(selected)
+                self.assertEqual(waiting["runs"][0]["state"], state)
+
+                self.sweep()
+
+                self.assertEqual(self.current(selected), waiting)
+
+    def test_exhausted_action_spares_a_live_correction_run(self) -> None:
+        changes = self.request_plan_changes(self.drive_to_planned()[1], round_number=1)
+        _director, run_id, _attempt = self.start_planner_attempt(changes)
+        correcting = self.current(changes)
+        self.assertEqual([run["plan_sequence"] for run in correcting["runs"]], [1, 2])
+        self.exhaust_current_planning_action(correcting)
+
+        self.sweep()
+
+        self.assertEqual(self.current(changes), correcting)
+        self.assertTrue(
+            self.submit_plan(self.gateway(run_id), key="corrected", revision=2)["ok"]
+        )
+        self.assertEqual(self.current(changes)["state"], "planned")
+
+    def test_spared_selection_fails_once_its_planner_run_ends_without_the_artifact(
+        self,
+    ) -> None:
+        def ends_without_readiness() -> tuple[
+            dict[str, object], dict[str, object], int
+        ]:
+            selection = self.select()
+            _director, _run_id, attempt = self.start_planner_attempt(selection)
+            return self.current(selection), attempt, 0
+
+        def fails_after_refinement() -> tuple[
+            dict[str, object], dict[str, object], int
+        ]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
+            self.submit_needs_refinement(self.gateway(run_id), key="refine-then-fail")
+            return self.current(selection), attempt, 1
+
+        def fails_after_plan() -> tuple[dict[str, object], dict[str, object], int]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
+            gateway = self.gateway(run_id)
+            self.submit_readiness(gateway, key="readiness-then-fail")
+            self.submit_plan(gateway, key="plan-then-fail", revision=1)
+            return self.current(selection), attempt, 1
+
+        for build in (ends_without_readiness, fails_after_refinement, fails_after_plan):
+            with self.subTest(situation=build.__name__):
+                self.setUp()
+                waiting, attempt, exit_code = build()
+                exhausted = self.exhaust_current_planning_action(waiting)
+                self.sweep()
+                self.assertEqual(self.current(waiting), waiting)
+
+                self.finish_attempt(
+                    attempt, workspace_name="workspace-ended", exit_code=exit_code
+                )
+                self.sweep()
+
+                self.assert_failed_without_run(
+                    waiting,
+                    from_state=waiting["state"],
+                    version=waiting["version"] + 1,
+                    metadata={
+                        "reason": self.EXHAUSTED,
                         "run_id": None,
                         "action_id": exhausted["id"],
                         "error_code": "StorageError",

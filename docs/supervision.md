@@ -207,7 +207,7 @@ ruling records rather than planner transcripts.
 
 A selection whose planning cannot proceed ends in `failed` with one
 `work_planning.failed` event that names the cause; it never stays in flight
-waiting on a planner that will not come. The causes are:
+waiting on a step nobody can take. The causes are:
 
 - the bound planner run ended without its required artifact, or ended in any
   state other than `succeeded` (the event names the run);
@@ -217,12 +217,24 @@ waiting on a planner that will not come. The causes are:
   and no run);
 - the selection's current `planning.advance` action was exhausted, by one
   failure that is not retryable or by four attempts lost to storage faults or
-  abandoned leases (the event names the action and its last error code);
+  abandoned leases, while the next step was one only the director takes (the
+  event names the action and its last error code);
 - the selection was in flight when schema 58 arrived and has no bound planner
   run for the artifact it is waiting on.
 
 A lost race and a transient storage fault are not causes: the first completes
 the stale action, and the second is retried with backoff.
+
+An exhausted action alone does not end a selection that something else can
+still move. A wait that defers cleanly does not forgive earlier failed
+attempts, so four faults spread over a long wait exhaust the action while the
+planner is healthy. The selection stays in flight while its latest bound
+planner run is `queued`, `preparing`, `running`, `waiting_for_input`, or
+`paused`: the planner's submission moves it to a new version with a new action.
+It also stays where it is once that run has succeeded and the refinement or
+plan it wrote waits on the selector or the disposition owner. Discovery fails
+it only when neither holds: no planner run is bound for the artifact it awaits,
+or the bound run ended without what it owed.
 
 The director's wait has no deadline of its own. A planner run that cannot be
 launched stays `queued` with its exhausted `run.execute` action retained for
