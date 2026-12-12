@@ -4,7 +4,6 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -37,6 +36,7 @@ from magic_glass_box.workflows import (
     IMPLEMENTATION_TEMPLATE_REVISION,
     WorkflowConfigurationSpec,
 )
+from tests.planning_execution_helpers import fail_after_statement
 
 
 def readiness(
@@ -80,32 +80,6 @@ def plan(*, revision: int = 1) -> WorkPlan:
             "external_effects": [],
         }
     )
-
-
-class _FailAfterStatement:
-    def __init__(self, connection: sqlite3.Connection, fragment: str):
-        self._connection = connection
-        self._fragment = fragment
-        self._failed = False
-
-    def execute(self, statement: str, parameters: object = ()) -> sqlite3.Cursor:
-        cursor = self._connection.execute(statement, parameters)
-        if not self._failed and self._fragment in statement:
-            self._failed = True
-            raise RuntimeError(f"injected failure after {self._fragment}")
-        return cursor
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._connection, name)
-
-
-@contextmanager
-def fail_after_statement(database: Database, fragment: str) -> object:
-    connection = database.connect()
-    try:
-        yield _FailAfterStatement(connection, fragment)
-    finally:
-        connection.close()
 
 
 def disposition(decision: str = "approved") -> WorkPlanDisposition:
