@@ -7729,28 +7729,28 @@ CREATE TABLE supervisor_actions (
         REFERENCES work_planning_selections(id) ON DELETE RESTRICT,
     CHECK (
         (kind = 'workflow.advance' AND run_id IS NULL
-            AND workflow_execution_id = subject_id
+            AND workflow_execution_id IS subject_id
             AND discovery_execution_id IS NULL
             AND advisory_execution_id IS NULL
             AND planning_selection_id IS NULL)
         OR
         (kind = 'discovery.advance' AND run_id IS NULL
             AND workflow_execution_id IS NULL
-            AND discovery_execution_id = subject_id
+            AND discovery_execution_id IS subject_id
             AND advisory_execution_id IS NULL
             AND planning_selection_id IS NULL)
         OR
         (kind = 'advisory.advance' AND run_id IS NULL
             AND workflow_execution_id IS NULL
             AND discovery_execution_id IS NULL
-            AND advisory_execution_id = subject_id
+            AND advisory_execution_id IS subject_id
             AND planning_selection_id IS NULL)
         OR
         (kind = 'planning.advance' AND run_id IS NULL
             AND workflow_execution_id IS NULL
             AND discovery_execution_id IS NULL
             AND advisory_execution_id IS NULL
-            AND planning_selection_id = subject_id)
+            AND planning_selection_id IS subject_id)
         OR
         (kind NOT IN (
                 'workflow.advance', 'discovery.advance', 'advisory.advance',
