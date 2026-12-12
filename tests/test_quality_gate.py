@@ -1072,6 +1072,28 @@ class ScopedMutmutCampaignTests(unittest.TestCase):
                 self.assertEqual(self.executed_mutants(), [])
                 self.assertEqual(meta.read_bytes(), before)
 
+    def test_resume_continues_once_a_changed_input_is_put_back(self) -> None:
+        project = self.interrupted_campaign()
+        test = project / "tests" / "test_calc.py"
+        test.write_text("def test_nothing():\n    assert True\n", encoding="utf-8")
+        refused = self.run_runner(
+            project, "resume-scoped-run", "--max-children", "1", SELECT_ADD, SELECT_SUB
+        )
+        self.assertEqual(refused.returncode, 1, refused.stdout + refused.stderr)
+
+        # The record holds content digests, not file times.
+        test.write_text(SCRATCH_FILES["tests/test_calc.py"], encoding="utf-8")
+        result = self.run_runner(
+            project, "resume-scoped-run", "--max-children", "1", SELECT_ADD, SELECT_SUB
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.executed_mutants(), [SCRATCH_SUB])
+        self.assertEqual(
+            recorded_exit_codes(project),
+            {SCRATCH_ADD: 1, SCRATCH_SUB: 1, **dict.fromkeys(SCRATCH_DOUBLE)},
+        )
+
     def test_resume_names_at_most_five_changed_inputs(self) -> None:
         project = self.interrupted_campaign()
         for index in range(7):

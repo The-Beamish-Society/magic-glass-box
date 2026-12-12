@@ -701,13 +701,15 @@ to resume, naming the files, when any recorded file has changed, appeared, or
 disappeared since the campaign began or while it ran, and when the campaign has
 no such record. Mutmut keeps a result until the mutated function itself
 changes, so after any other edit only the clean target can answer for the
-files on disk. The resume then exports the selected outcomes and enforces the
-floor as the clean target does, and it fails before that step if any selected
-mutant still has no result. Both focused gates enforce the same
-80% kill floor. Full clean mutation campaigns are milestone/release evidence
-rather than per-PR GitHub jobs: their multi-hour runtime and memory profile are
-deliberately kept outside the fast `quality` check, but a milestone cannot
-close without the applicable mutation gate clearing the floor.
+files on disk. The record holds content digests, so putting a named file back
+as it was lets the resume continue. The resume then exports the selected
+outcomes and enforces the floor as the clean target does, and it fails before
+that step if any selected mutant still has no result. Both focused gates
+enforce the same 80% kill floor. Full clean mutation campaigns are
+milestone/release evidence rather than per-PR GitHub jobs: their multi-hour
+runtime and memory profile are deliberately kept outside the fast `quality`
+check, but a milestone cannot close without the applicable mutation gate
+clearing the floor.
 
 With the sister repository checked out beside this one, the repeatable live
 transport proof is:
