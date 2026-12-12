@@ -3776,7 +3776,7 @@ unenforced-storage acknowledgement does not complete M19 either.
 ## Milestone 20: work readiness and human-approved plans
 
 **Status: M20A accepted; M20B implemented and in Five Gates review after its
-first fix round; the M20B mutation gate must be rerun at the accepted commit;
+second fix round; the M20B mutation gate must be rerun at the accepted commit;
 M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
@@ -3937,9 +3937,10 @@ behaviour that no test would notice breaking. The fix round closed them:
   environment and the digest of the whole pin. It no longer returns the
   producer profile's image, command, or credential names.
 - A selection whose planning cannot proceed ends in `failed` with a named
-  cause: a refused planner-run admission, an exhausted `planning.advance`
-  action, or an in-flight M20A selection that has no bound run. None of these
-  stays in flight as the planner's turn.
+  cause: a refused planner-run admission, a `planning.advance` action
+  exhausted while the next step was one only the director takes, or an
+  in-flight M20A selection that would need a planner run never bound to it.
+  None of these stays in flight as the planner's turn.
 - The responsibility projection returns a stale in-flight or approved
   selection to its selector, so a stale approval is no longer projected for
   producer admission.
@@ -3964,17 +3965,42 @@ that already worked could not be watched failing first, so they were proven by
 fault injection instead: the guards they protect were removed one at a time and
 the tests failed.
 
+The second round found five places where those fixes were wrong or incomplete,
+and closed them:
+
+- The exhausted-action rule ended selections that could still proceed: one
+  whose planner run was live, and one whose refinement or plan was waiting on
+  a person. It now ends only a selection whose next step the director alone
+  takes.
+- A plan that schema 57 recorded from an M20A planner run was approved if its
+  disposition owner acted first and failed if the supervisor did. Once the run
+  that wrote a migrated refinement or plan has succeeded, the director leaves
+  the record with its selector or disposition owner.
+- The resume command trusted results recorded before a source or test file
+  changed. A campaign now records a digest of every file Mutmut copies into
+  it, and the resume refuses, naming the files, when any has changed, appeared
+  or disappeared since the campaign began or while it ran.
+- The schemas' `\S` and the runtime types disagreed about six code points. The
+  schemas now list, by code point, the whitespace the runtime strips.
+- The failure reason for a migrated selection told the operator to select it
+  again, which its pins forbid. It now names a materially new selection.
+
+The same round added the tests the first still lacked: a refused write for each
+rule on a ruling's resolution, on a correction extension's ruling and plan
+sequence, and on the one subject an advance action may name, and a
+storage-fault retry for every in-flight selection state.
+
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
 selection is final for its exact pins and is recovered only by a materially
 new selection. `docs/supervision.md` records both decisions with the
 responsibility table.
 
-The local quality baseline after the fix round executes 2,177 tests in the
-full sibling-repo layout at 87% aggregate statement-plus-branch coverage; the
-planning director is at 98%, planning storage at 92%, and the planning
+The local quality baseline after the second fix round executes 2,214 tests in
+the full sibling-repo layout at 87% aggregate statement-plus-branch coverage;
+the planning director is at 99%, planning storage at 92%, and the planning
 contracts at 99%. Of the lines M20B changes under `src/`, tests execute 96% of
-the statements and 94% of the branches (206 of 220). The branches left are
+the statements and 94% of the branches (208 of 222). The branches left are
 refusals that need a corrupted store or a lost race inside one write
 transaction, plus one older run-action path that the new planning branch sits
 in front of.
@@ -3986,14 +4012,18 @@ eight-worker wrapper that named only the pending targets and is not in this
 repository. Together they killed 4,982 of that snapshot's 5,838 selected
 mutants (85.34%) with no timeout, suspicious, skipped, or untested outcome.
 One selected function, `_planning_selection_record`, had already changed when
-the candidate was cut, and the fix round changed more selected functions and
-added four to the selection. `make mutation-work-planning-execution` must
+the candidate was cut. The two fix rounds changed more selected functions,
+added four to the selection, and added one method to the planning director,
+which is selected whole. `make mutation-work-planning-execution` must
 therefore be rerun at the accepted commit, with its per-mutant results
-retained, before M20B is accepted. Mutmut's own exporter counts every generated
-mutant of the scoped files in its total; the scoped exporter takes the
-denominator and the outcomes from the same selection, and tests now run that
-path, the exit-code table, and the resume command against a real Mutmut
-campaign. The internal-audit fixes to responsibility labelling and
+retained, before M20B is accepted. The project sets
+`mutate_only_covered_lines`, so Mutmut generates no mutant on a line the tests
+never execute and the rerun's total will leave those lines out; the
+changed-line coverage above is the measure of them. Mutmut's own exporter
+counts every generated mutant of the scoped files in its total; the scoped
+exporter takes the denominator and the outcomes from the same selection, and
+tests now run that path, the exit-code table, and the resume command against a
+real Mutmut campaign. The internal-audit fixes to responsibility labelling and
 resolved-ruling immutability were each observed failing before their focused
 tests passed.
 
