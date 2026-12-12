@@ -42,6 +42,7 @@
     "entry": {
       "type": "string",
       "minLength": 1,
+      "pattern": "\\S",
       "x-max-utf8-bytes": 4096
     },
     "entries": {

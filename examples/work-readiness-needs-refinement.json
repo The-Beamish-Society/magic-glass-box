@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "verdict": "needs_refinement",
+  "rationale": "The work item asks for retries but does not say when a failed import should stop.",
+  "missing_information": [
+    "State how many attempts are allowed before the import is reported as failed.",
+    "Say whether a partially imported work item may be kept."
+  ]
+}

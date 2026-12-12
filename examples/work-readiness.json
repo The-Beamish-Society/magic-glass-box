@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "verdict": "work_ready",
+  "rationale": "The work item names one bounded behavior, its acceptance checks, and the component that owns it.",
+  "missing_information": []
+}
