@@ -191,17 +191,84 @@ replacement supervisor reconstructs every decision from the execution ledger
 rather than process memory.
 
 Selected work-planning prescriptions use the same ledger through a
-version-bound `planning.advance` action. The director creates at most one
-read-only, gateway-only planner run for the exact selection and plan sequence,
-then defers without spending retry budget while that run is active. The initial
+version-bound `planning.advance` action. Discovery enqueues one action for each
+version of a selection in `selected`, `needs_refinement`, `ready`, `planned`,
+or `changes_requested`, in bounded batches, oldest first. The director creates
+at most one read-only, gateway-only planner run for the exact selection and
+plan sequence, then defers without spending retry budget while that run is
+`queued`, `preparing`, `running`, `waiting_for_input`, or `paused`. The initial
 run must submit typed readiness and, when ready, plan artifacts through the
 gateway. A correction run receives the exact prior plan and human disposition
-and may submit only its corrected plan. A terminal run without its required
-artifact fails the selection explicitly. Correction-ceiling continuation
+and may submit only its corrected plan. Correction-ceiling continuation
 requires one durable project disposition-authority ruling; after that bounded
 extension is used, the owner must replan or cancel. Replacement supervisors
 reconstruct responsibility from selection, run, artifact, disposition, and
 ruling records rather than planner transcripts.
+
+A selection whose planning cannot proceed ends in `failed` with one
+`work_planning.failed` event that names the cause; it never stays in flight
+waiting on a planner that will not come. The causes are:
+
+- the bound planner run ended without its required artifact, or ended in any
+  state other than `succeeded` (the event names the run);
+- the planner run could not be admitted, for example because a pin changed
+  after selection, the selector's account was deactivated, or the pinned
+  profile no longer meets the planner contract (the event carries the refusal
+  and no run);
+- the selection's current `planning.advance` action was exhausted, by one
+  failure that is not retryable or by four attempts lost to storage faults or
+  abandoned leases (the event names the action and its last error code);
+- the selection was in flight when schema 58 arrived and has no bound planner
+  run for the artifact it is waiting on.
+
+A lost race and a transient storage fault are not causes: the first completes
+the stale action, and the second is retried with backoff.
+
+The director's wait has no deadline of its own. A planner run that cannot be
+launched stays `queued` with its exhausted `run.execute` action retained for
+the control room, and cancelling that run fails the selection. A running
+attempt is bounded by the run timeout.
+
+`failed` is final for that exact selection. Its pins cannot be selected again:
+the same work-item version, context version, source revision, planner profile
+version, configuration version, and thread generation name the same selection.
+Recovery is a materially new selection, for example at a new source revision
+or after the work item or project context changes; the failed selection then
+reports `superseded_selection`.
+
+Selection is an admission fact. Revoking a selector's selection authority
+after a selection was admitted stops further selections by that user; it does
+not stop the read-only planning already admitted, whose plan still needs a
+current disposition authority to become effective.
+
+Each selection record projects one `responsibility`: the kind of actor that
+must act next, its `subject`, and the single `next_action`. The subject is the
+pinned planner profile's name for `planner`, the selector's handle for
+`selector`, `project_plan_disposition_authority` for `plan_disposition_owner`,
+and `control_plane` otherwise.
+
+| State | `kind` | `next_action` |
+| --- | --- | --- |
+| `selected` | `planner` | `submit_work_readiness` |
+| `needs_refinement`, authoring run still live | `control_plane` | `await_readiness_authoring_run` |
+| `needs_refinement`, authoring run succeeded | `selector` | `refine_work_item` |
+| `ready` | `planner` | `submit_work_plan` |
+| `planned`, authoring run still live | `control_plane` | `await_plan_authoring_run` |
+| `planned`, authoring run succeeded | `plan_disposition_owner` | `disposition_current_plan` |
+| `changes_requested` | `planner` | `submit_corrected_work_plan` |
+| `ruling_required` | `plan_disposition_owner` | `resolve_ruling` |
+| `replan_required` | `selector` | `create_materially_revised_selection` |
+| `approved` | `implementation_director` | `admit_producer` |
+| `failed` | `selector` | `inspect_failure` |
+| `cancelled` | `selector` | `none` |
+
+Staleness overrides the table for a selection that is `selected`,
+`needs_refinement`, `ready`, `planned`, `changes_requested`, or `approved`.
+Once any of its pins is stale, the responsibility is the selector's with
+`create_materially_revised_selection`; once a newer selection supersedes it
+(or supersedes a `replan_required` selection), nothing remains to do and the
+next action is `none`. A stale approval is not effective and admits no
+producer. `ruling_required`, `failed`, and `cancelled` keep their own entry.
 
 ## Provider recovery
 

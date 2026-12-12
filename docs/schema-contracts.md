@@ -466,6 +466,51 @@ approval; later selection, pin drift, or thread completion makes older approval
 history stale without rewriting it. Plan revisions are bounded by the pinned
 workflow configuration, and selection listings impose a finite read limit.
 
+Control-plane schema v58 supplies M20B's pinned planner execution.
+`work_planning_run_bindings` binds one run to one selection and plan sequence.
+It records the selection version at binding and, for a correction, the exact
+prior plan and `changes_requested` disposition the run must answer. A selection
+has at most one binding per plan sequence, and a binding can be neither updated
+nor deleted. Readiness assessments and plans gain an idempotency key that is
+unique within their authoring run. `work_planning_rulings` records the owner
+ruling a selection needs at its correction ceiling: at most one open ruling per
+selection, an immutable identity, no deletion, and no change once resolved.
+`work_planning_correction_extensions` records the single final correction that
+a `continue` ruling authorizes: one per selection, never updated or deleted.
+That extension raises the configuration's plan-revision bound by exactly one
+for that selection. Selections gain the states `ruling_required`,
+`replan_required`, `failed`, and `cancelled`; the transition stream gains
+`work_planning.planner_run_created`, `work_planning.ruling_opened`,
+`work_planning.ruling_resolved`, and `work_planning.failed`; and
+`supervisor_actions` gains the `planning.advance` kind, bound to one selection
+version. Migration from v57 rebuilds the selection, event, and action tables
+and preserves their rows. A v57 selection that was still in flight has no run
+binding, so the supervisor fails it with a named cause instead of waiting on a
+planner that was never bound; approved v57 selections are unchanged.
+
+M20B publishes `work-readiness-v1.schema.json` and `work-plan-v1.schema.json`,
+the planner's wire contract for `planning.readiness.submit` and
+`planning.plan.submit`. Both reject unknown fields, a `schema_version` other
+than 1, duplicate list entries, and empty or whitespace-only text. A readiness
+assessment is either `work_ready` with no `missing_information` or
+`needs_refinement` with one to 32 entries. A work plan holds at most 64 entries
+in each list and at least one in scope, intended changes, affected components,
+RED tests, happy-path checks, sad-path checks, required evidence, and
+sequencing. `examples/work-readiness.json`,
+`examples/work-readiness-needs-refinement.json`, and `examples/work-plan.json`
+pass both the schemas and the runtime types.
+
+Three runtime guards on these two documents are not expressed by the portable
+schemas. Text is limited in UTF-8 bytes rather than characters; each schema
+carries the limit as an `x-max-utf8-bytes` annotation, which a standard
+validator does not enforce. Text containing NUL is refused. The whole document
+is bounded as well: its canonical JSON encoding (sorted keys, no insignificant
+whitespace) may not exceed 24,576 UTF-8 bytes for a readiness assessment or
+65,536 UTF-8 bytes for a work plan, so a document that respects every per-field
+limit can still be refused.
+`tests/test_work_planning_schemas.py` puts each shared rule to both validators
+and holds each of these runtime-only guards in a test of its own.
+
 M18 external-review remediation R4 publishes
 `state-backup-manifest-v1.schema.json`. The manifest inventories one coherent
 SQLite online snapshot and the retained-result set referenced by that exact
