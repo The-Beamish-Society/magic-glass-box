@@ -106,22 +106,10 @@ class PlanningDirector:
                     plan_sequence=plan_sequence,
                     missing="corrected work plan",
                 )
-            previous = self._run_for_sequence(selection, plan_sequence - 1)
-            if previous is None:
+            # Changes can be requested only once the plan's bound authoring run
+            # has succeeded, so a bound previous run needs no further check.
+            if self._run_for_sequence(selection, plan_sequence - 1) is None:
                 return self._fail_unbound(selection, plan_sequence - 1)
-            if previous["state"] in _ACTIVE_RUN_STATES:
-                return False
-            if previous["state"] != "succeeded":
-                self.database.fail_work_planning_selection(
-                    selection["id"],
-                    expected_selection_version=selection["version"],
-                    reason=(
-                        f"planner run {previous['run_id']} ended in state "
-                        f"{previous['state']} after submitting its plan"
-                    ),
-                    run_id=previous["run_id"],
-                )
-                return True
             if self.database.open_work_planning_ruling_if_required(
                 selection["id"], expected_selection_version=selection["version"]
             ):

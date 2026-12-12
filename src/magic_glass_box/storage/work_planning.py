@@ -1048,13 +1048,8 @@ class WorkPlanningStorage:
         if binding["run_state"] != "running" or attempt is None:
             raise ConflictError("planning author attempt is not running")
         selection = self._planning_selection_row(connection, binding["selection_id"])
-        if operation == "readiness":
-            if binding["plan_sequence"] != 1:
-                raise ConflictError(
-                    "a correction planner cannot replace work readiness"
-                )
-        elif operation != "plan":
-            raise StorageError("stored planning gateway operation is invalid")
+        if operation == "readiness" and binding["plan_sequence"] != 1:
+            raise ConflictError("a correction planner cannot replace work readiness")
         return binding, attempt, selection
 
     def submit_work_readiness(
