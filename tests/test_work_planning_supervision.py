@@ -1212,6 +1212,59 @@ class PlanningSupervisorSeamTests(PlanningExecutionFixture):
         [action] = self.planning_actions(selected["id"])[:1]
         self.assertEqual(action_summary(action)[:3], (1, "succeeded", 2))
 
+    def reach_in_flight(self, state: str) -> dict[str, object]:
+        selected = self.select()
+        if state == "selected":
+            return selected
+        _director, run_id, attempt = self.start_planner_attempt(selected)
+        gateway = self.gateway(run_id)
+        if state == "needs_refinement":
+            self.assertTrue(
+                self.submit_needs_refinement(gateway, key="readiness-fault")["ok"]
+            )
+            return self.current(selected)
+        self.assertTrue(self.submit_readiness(gateway, key="readiness-fault")["ok"])
+        if state == "ready":
+            return self.current(selected)
+        self.assertTrue(self.submit_plan(gateway, key="plan-fault", revision=1)["ok"])
+        if state == "planned":
+            return self.current(selected)
+        self.finish_attempt(attempt, workspace_name="workspace-initial")
+        return self.request_plan_changes(self.current(selected), round_number=1)
+
+    def test_storage_fault_while_advancing_is_retried_in_every_in_flight_state(
+        self,
+    ) -> None:
+        for state in (
+            "selected",
+            "needs_refinement",
+            "ready",
+            "planned",
+            "changes_requested",
+        ):
+            with self.subTest(state=state):
+                self.setUp()
+                selection = self.reach_in_flight(state)
+                self.assertEqual(selection["state"], state)
+                supervisor = self.supervisor(coordinator=RecordingCoordinator())
+
+                with mock.patch.object(
+                    PlanningDirector,
+                    "advance",
+                    side_effect=StorageError("disk I/O error"),
+                ):
+                    supervisor.tick(wait=True)
+
+                # A completed action is never rediscovered at the same version,
+                # so calling this one obsolete would stall the selection.
+                action = self.planning_actions(selection["id"])[-1]
+                self.assertEqual(
+                    action_summary(action),
+                    (selection["version"], "pending", 1, "StorageError"),
+                )
+                self.assertGreater(action["available_at"], self.database.now())
+                self.assertEqual(self.current(selection), selection)
+
     def test_failed_sweep_write_leaves_the_selection_for_the_next_discovery(
         self,
     ) -> None:

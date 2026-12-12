@@ -77,6 +77,31 @@ COPY_ACTION_AS_UNNAMED_ADVANCE = (
     "available_at, owner_id, lease_expires_at, last_error_code, created_at, "
     "updated_at, finished_at FROM supervisor_actions WHERE id = ?"
 )
+COPY_ACTION_NAMING = (
+    "INSERT INTO supervisor_actions "
+    "(id, kind, subject_id, subject_version, run_id, workflow_execution_id, "
+    "discovery_execution_id, advisory_execution_id, planning_selection_id, "
+    "state, version, attempt_count, max_attempts, retry_backoff_json, "
+    "available_at, owner_id, lease_expires_at, last_error_code, created_at, "
+    "updated_at, finished_at) "
+    "SELECT ?, ?, ?, subject_version + 100, ?, ?, ?, ?, ?, "
+    "state, version, attempt_count, max_attempts, retry_backoff_json, "
+    "available_at, owner_id, lease_expires_at, last_error_code, created_at, "
+    "updated_at, finished_at FROM supervisor_actions WHERE id = ?"
+)
+INSERT_RULING = (
+    "INSERT INTO work_planning_rulings "
+    "(id, selection_id, sequence, state, decision, reason, resolved_by, "
+    "opened_at, resolved_at) "
+    "VALUES ('wpr_guard', ?, ?, ?, ?, ?, ?, '2026-12-12T00:00:00+00:00', ?)"
+)
+INSERT_EXTENSION = (
+    "INSERT INTO work_planning_correction_extensions "
+    "(selection_id, ruling_id, authorized_plan_sequence, authorized_by, reason, "
+    "created_at) "
+    "VALUES (?, ?, ?, ?, 'One more correction.', '2026-12-12T00:00:00+00:00')"
+)
+RESOLVED_AT = "2026-12-12T00:00:01+00:00"
 COPY_PLAN = (
     "INSERT INTO work_plans "
     "(id, selection_id, sequence, selection_version, readiness_assessment_id, "
@@ -185,15 +210,29 @@ class SchemaGuardCases:
             self.attempt(statement, parameters, foreign_keys=foreign_keys)
         self.assertEqual(str(refusal.exception), message)
 
-    def refused_by_check(self, statement: str, parameters: tuple[object, ...]) -> None:
+    def refused_by_check(
+        self,
+        statement: str,
+        parameters: tuple[object, ...],
+        *,
+        foreign_keys: bool = True,
+    ) -> None:
         with self.assertRaises(sqlite3.IntegrityError) as refusal:
-            self.attempt(statement, parameters)
+            self.attempt(statement, parameters, foreign_keys=foreign_keys)
         self.assertRegex(str(refusal.exception), r"\ACHECK constraint failed")
 
-    def accepted(self, statement: str, parameters: tuple[object, ...]) -> None:
+    def accepted(
+        self,
+        statement: str,
+        parameters: tuple[object, ...],
+        *,
+        foreign_keys: bool = True,
+    ) -> None:
         """Show that nothing else refuses the statement: it would write one row."""
 
-        self.assertEqual(self.attempt(statement, parameters), 1)
+        self.assertEqual(
+            self.attempt(statement, parameters, foreign_keys=foreign_keys), 1
+        )
 
     def stored_value(self, query: str, parameters: tuple[object, ...]) -> object:
         with closing(self.database.connect()) as connection:
@@ -489,6 +528,112 @@ class SchemaGuardCases:
             (ruling_required["id"], self.operator["id"]),
         )
 
+    def test_open_ruling_carries_no_part_of_a_resolution(self) -> None:
+        selection = self.select()["id"]
+        operator = self.operator["id"]
+        for field, resolution in (
+            ("decision", ("continue", None, None, None)),
+            ("reason", (None, "A reason.", None, None)),
+            ("resolved_by", (None, None, operator, None)),
+            ("resolved_at", (None, None, None, RESOLVED_AT)),
+        ):
+            with self.subTest(carries=field):
+                decision, reason, resolved_by, resolved_at = resolution
+                self.refused_by_check(
+                    INSERT_RULING,
+                    (selection, 1, "open", decision, reason, resolved_by, resolved_at),
+                )
+        self.accepted(INSERT_RULING, (selection, 1, "open", None, None, None, None))
+
+    def test_resolved_ruling_carries_its_whole_resolution(self) -> None:
+        selection = self.select()["id"]
+        whole = ("continue", "A reason.", self.operator["id"], RESOLVED_AT)
+        for position, field in enumerate(
+            ("decision", "reason", "resolved_by", "resolved_at")
+        ):
+            with self.subTest(omits=field):
+                partial = (*whole[:position], None, *whole[position + 1 :])
+                self.refused_by_check(
+                    INSERT_RULING, (selection, 1, "resolved", *partial)
+                )
+        self.accepted(INSERT_RULING, (selection, 1, "resolved", *whole))
+
+    def test_ruling_decision_is_one_of_the_three_outcomes(self) -> None:
+        selection = self.select()["id"]
+        resolution = ("A reason.", self.operator["id"], RESOLVED_AT)
+
+        for decision in ("approve", "Continue", ""):
+            with self.subTest(refused=decision):
+                self.refused_by_check(
+                    INSERT_RULING, (selection, 1, "resolved", decision, *resolution)
+                )
+        for decision in ("continue", "replan", "cancel"):
+            with self.subTest(accepted=decision):
+                self.accepted(
+                    INSERT_RULING, (selection, 1, "resolved", decision, *resolution)
+                )
+
+    def test_ruling_state_and_sequence_are_bounded(self) -> None:
+        selection = self.select()["id"]
+        resolution = ("continue", "A reason.", self.operator["id"], RESOLVED_AT)
+
+        self.refused_by_check(INSERT_RULING, (selection, 0, "resolved", *resolution))
+        self.refused_by_check(INSERT_RULING, (selection, 1, "closed", *resolution))
+        self.accepted(INSERT_RULING, (selection, 1, "resolved", *resolution))
+
+    def test_selection_numbers_each_ruling_once(self) -> None:
+        ruling_required = self.ruling_required()
+        [ruling] = ruling_required["rulings"]
+        resolution = ("replan", "A reason.", self.operator["id"], RESOLVED_AT)
+
+        self.refused(
+            INSERT_RULING,
+            (ruling_required["id"], ruling["sequence"], "resolved", *resolution),
+            message=(
+                "UNIQUE constraint failed: work_planning_rulings.selection_id, "
+                "work_planning_rulings.sequence"
+            ),
+        )
+        self.accepted(
+            INSERT_RULING,
+            (ruling_required["id"], ruling["sequence"] + 1, "resolved", *resolution),
+        )
+
+    def test_correction_extension_authorizes_a_later_plan_sequence(self) -> None:
+        ruling_required = self.ruling_required()
+        [ruling] = ruling_required["rulings"]
+        operator = self.operator["id"]
+
+        # The first plan needs no extension, so one can only name a later plan.
+        for plan_sequence in (0, 1):
+            with self.subTest(refused=plan_sequence):
+                self.refused_by_check(
+                    INSERT_EXTENSION,
+                    (ruling_required["id"], ruling["id"], plan_sequence, operator),
+                )
+        self.accepted(
+            INSERT_EXTENSION, (ruling_required["id"], ruling["id"], 2, operator)
+        )
+
+    def test_ruling_authorizes_at_most_one_correction_extension(self) -> None:
+        continued = self.resolve_ruling(self.ruling_required(), decision="continue")
+        ruling = continued["rulings"][0]["id"]
+        other = self.other_selection(continued)["id"]
+        operator = self.operator["id"]
+
+        self.refused(
+            INSERT_EXTENSION,
+            (other, ruling, 3, operator),
+            message=(
+                "UNIQUE constraint failed: "
+                "work_planning_correction_extensions.ruling_id"
+            ),
+        )
+        # Only the ruling is at fault: the same row naming another is written.
+        self.accepted(
+            INSERT_EXTENSION, (other, "wpr_another", 3, operator), foreign_keys=False
+        )
+
     def test_correction_extensions_cannot_be_updated(self) -> None:
         continued = self.resolve_ruling(self.ruling_required(), decision="continue")
         other = self.other_selection(continued)["id"]
@@ -570,6 +715,77 @@ class SchemaGuardCases:
             with self.subTest(kind=kind):
                 self.refused_by_check(
                     COPY_ACTION_AS_UNNAMED_ADVANCE, (f"act_{kind}", kind, planning)
+                )
+
+    def test_planning_action_names_nothing_but_its_selection(self) -> None:
+        bound, actions = self.discovered_actions()
+        planning = actions["planning.advance"]["id"]
+        selection = bound["id"]
+        run = bound["runs"][0]["run_id"]
+
+        for column, named in (
+            ("run_id", (run, None, None, None)),
+            ("workflow_execution_id", (None, "wfx_guard", None, None)),
+            ("discovery_execution_id", (None, None, "dsx_guard", None)),
+            ("advisory_execution_id", (None, None, None, "avx_guard")),
+        ):
+            with self.subTest(also_names=column):
+                self.refused_by_check(
+                    COPY_ACTION_NAMING,
+                    (
+                        "act_two_subjects",
+                        "planning.advance",
+                        selection,
+                        *named,
+                        selection,
+                        planning,
+                    ),
+                    foreign_keys=False,
+                )
+        self.accepted(
+            COPY_ACTION_NAMING,
+            (
+                "act_one_subject",
+                "planning.advance",
+                selection,
+                None,
+                None,
+                None,
+                None,
+                selection,
+                planning,
+            ),
+        )
+
+    def test_older_advance_actions_cannot_name_a_planning_selection(self) -> None:
+        bound, actions = self.discovered_actions()
+        planning = actions["planning.advance"]["id"]
+
+        # Foreign keys are off so that only the table's own rule decides: the
+        # executions these rows name do not exist.
+        for kind, subject, named in (
+            ("workflow.advance", "wfx_guard", ("wfx_guard", None, None)),
+            ("discovery.advance", "dsx_guard", (None, "dsx_guard", None)),
+            ("advisory.advance", "avx_guard", (None, None, "avx_guard")),
+        ):
+            with self.subTest(kind=kind):
+                self.refused_by_check(
+                    COPY_ACTION_NAMING,
+                    (
+                        "act_misnamed",
+                        kind,
+                        subject,
+                        None,
+                        *named,
+                        bound["id"],
+                        planning,
+                    ),
+                    foreign_keys=False,
+                )
+                self.accepted(
+                    COPY_ACTION_NAMING,
+                    ("act_named", kind, subject, None, *named, None, planning),
+                    foreign_keys=False,
                 )
 
     def test_run_action_cannot_name_a_planning_selection(self) -> None:
