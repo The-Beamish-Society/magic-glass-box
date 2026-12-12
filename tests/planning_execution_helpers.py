@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from magic_glass_box.db import Database
@@ -97,6 +98,7 @@ class PlanningExecutionFixture(unittest.TestCase):
         self.database_path = self.root / "control-plane.db"
         self.database = Database(self.database_path)
         self.database.initialize()
+        self.started_at = datetime.fromisoformat(self.database.now())
         self.results = WorkspaceResultStore(self.root / "results")
         self.operator = self.database.create_user("operator", "Operator")
         self.other = self.database.create_user("other", "Other")
@@ -422,6 +424,7 @@ class PlanningExecutionFixture(unittest.TestCase):
         with_planning_director: bool = True,
         supervisor_id: str = "planning-supervisor",
         action_lease_seconds: int = 60,
+        poll_interval: float = 2.0,
     ) -> Supervisor:
         supervisor = Supervisor(
             self.database,
@@ -435,6 +438,7 @@ class PlanningExecutionFixture(unittest.TestCase):
             supervisor_id=supervisor_id,
             max_workers=1,
             action_lease_seconds=action_lease_seconds,
+            poll_interval=poll_interval,
         )
         self.addCleanup(supervisor.close)
         return supervisor
@@ -505,4 +509,36 @@ class PlanningExecutionFixture(unittest.TestCase):
             reason=f"The owner chose to {decision} at the correction ceiling.",
             expected_selection_version=selection["version"],
             resolved_by=self.operator["id"],
+        )
+
+    def import_other_work_item(self, external_id: str) -> dict[str, object]:
+        return self.database.import_work_item(
+            project_key="planning-execution",
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": "manual",
+                    "external_id": external_id,
+                    "source_updated_at": "2026-12-11T12:00:00Z",
+                    "title": f"Another pinned planning item {external_id}",
+                    "brief": "Produce a second bounded plan.",
+                    "acceptance_criteria": ["The planner stays read-only."],
+                }
+            ),
+            imported_by=self.operator["id"],
+        )
+
+    def select_other_work_item(self, external_id: str) -> dict[str, object]:
+        item = self.import_other_work_item(external_id)
+        return self.select(
+            work_item_id=item["id"],
+            expected_work_item_version_id=item["work_item_version_id"],
+            idempotency_key=f"select-{external_id}",
+        )
+
+    def clock(self, seconds: float) -> str:
+        """Return a control-plane timestamp `seconds` after the fixture started."""
+
+        return (self.started_at + timedelta(seconds=seconds)).isoformat(
+            timespec="microseconds"
         )

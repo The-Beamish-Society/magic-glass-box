@@ -1612,8 +1612,14 @@ class WorkPlanningStorage:
         *,
         expected_selection_version: int,
         reason: str,
-        run_id: str,
+        run_id: str | None = None,
     ) -> dict[str, Any]:
+        """Fail one exact in-flight selection and record why.
+
+        `run_id` names the bound planner run whose outcome caused the failure.
+        It is omitted when no planner run could be admitted at all.
+        """
+
         selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
         self._planning_positive_integer(
             expected_selection_version, field="expected_selection_version"
@@ -1621,7 +1627,8 @@ class WorkPlanningStorage:
         reason = require_string(reason, field="reason", max_bytes=8192)
         if not reason.strip():
             raise ValidationError("reason must not be blank")
-        run_id = require_string(run_id, field="run_id", max_bytes=64)
+        if run_id is not None:
+            run_id = require_string(run_id, field="run_id", max_bytes=64)
         now = self.now()
         with self._connection() as connection:
             try:
@@ -1641,43 +1648,22 @@ class WorkPlanningStorage:
                     raise ConflictError(
                         "work-planning selection cannot fail from its current state"
                     )
-                binding = connection.execute(
-                    "SELECT selection_id FROM work_planning_run_bindings "
-                    "WHERE run_id = ?",
-                    (run_id,),
-                ).fetchone()
-                if binding is None or binding["selection_id"] != selection_id:
-                    raise ConflictError(
-                        "failure run is not bound to this planning selection"
-                    )
-                changed = connection.execute(
-                    "UPDATE work_planning_selections SET state = 'failed', "
-                    "version = version + 1, updated_at = ? "
-                    "WHERE id = ? AND version = ? AND state = ?",
-                    (
-                        now,
-                        selection_id,
-                        expected_selection_version,
-                        selection["state"],
-                    ),
-                ).rowcount
-                if changed != 1:
-                    raise ConcurrentUpdateError(
-                        "work-planning selection changed concurrently"
-                    )
-                connection.execute(
-                    "INSERT INTO work_planning_events "
-                    "(selection_id, sequence, kind, from_state, to_state, "
-                    "metadata_json, actor_run_id, created_at) VALUES "
-                    "(?, ?, 'work_planning.failed', ?, 'failed', ?, ?, ?)",
-                    (
-                        selection_id,
-                        expected_selection_version + 1,
-                        selection["state"],
-                        canonical_json({"reason": reason, "run_id": run_id}),
-                        run_id,
-                        now,
-                    ),
+                if run_id is not None:
+                    binding = connection.execute(
+                        "SELECT selection_id FROM work_planning_run_bindings "
+                        "WHERE run_id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    if binding is None or binding["selection_id"] != selection_id:
+                        raise ConflictError(
+                            "failure run is not bound to this planning selection"
+                        )
+                self._planning_record_failure(
+                    connection,
+                    selection,
+                    metadata={"reason": reason, "run_id": run_id},
+                    actor_run_id=run_id,
+                    now=now,
                 )
                 connection.commit()
             except (
@@ -1695,6 +1681,77 @@ class WorkPlanningStorage:
                     "work-planning failure could not be recorded"
                 ) from exc
         return self.get_work_planning_selection(selection_id)
+
+    @staticmethod
+    def _planning_record_failure(
+        connection: sqlite3.Connection,
+        selection: sqlite3.Row,
+        *,
+        metadata: dict[str, Any],
+        actor_run_id: str | None,
+        now: str,
+    ) -> None:
+        changed = connection.execute(
+            "UPDATE work_planning_selections SET state = 'failed', "
+            "version = version + 1, updated_at = ? "
+            "WHERE id = ? AND version = ? AND state = ?",
+            (now, selection["id"], selection["version"], selection["state"]),
+        ).rowcount
+        if changed != 1:
+            raise ConcurrentUpdateError("work-planning selection changed concurrently")
+        connection.execute(
+            "INSERT INTO work_planning_events "
+            "(selection_id, sequence, kind, from_state, to_state, "
+            "metadata_json, actor_run_id, created_at) VALUES "
+            "(?, ?, 'work_planning.failed', ?, 'failed', ?, ?, ?)",
+            (
+                selection["id"],
+                selection["version"] + 1,
+                selection["state"],
+                canonical_json(metadata),
+                actor_run_id,
+                now,
+            ),
+        )
+
+    def _fail_planning_selections_with_exhausted_actions(
+        self, connection: sqlite3.Connection, *, limit: int, now: str
+    ) -> None:
+        """End in-flight selections whose current advance action is exhausted.
+
+        An exhausted action is never retried and is never replaced for the same
+        selection version, so without this the selection would stay in flight
+        with a next action nobody can take.
+        """
+
+        stranded = connection.execute(
+            "SELECT selection.id, selection.version, selection.state, "
+            "action.id AS action_id, action.last_error_code "
+            "FROM work_planning_selections selection "
+            "JOIN supervisor_actions action "
+            "ON action.kind = 'planning.advance' "
+            "AND action.subject_id = selection.id "
+            "AND action.subject_version = selection.version "
+            "AND action.state = 'exhausted' "
+            "WHERE selection.state IN "
+            "('selected', 'needs_refinement', 'ready', 'planned', "
+            "'changes_requested') "
+            "ORDER BY selection.updated_at, selection.id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        for selection in stranded:
+            self._planning_record_failure(
+                connection,
+                selection,
+                metadata={
+                    "reason": "planning.advance supervisor action was exhausted",
+                    "run_id": None,
+                    "action_id": selection["action_id"],
+                    "error_code": selection["last_error_code"],
+                },
+                actor_run_id=None,
+                now=now,
+            )
 
     def open_work_planning_ruling_if_required(
         self,

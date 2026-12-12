@@ -257,6 +257,9 @@ class SupervisionStorage:
                     if action_id is not None:
                         inserted.append(action_id)
 
+                self._fail_planning_selections_with_exhausted_actions(
+                    connection, limit=stream_limit, now=now
+                )
                 planning_selections = connection.execute(
                     "SELECT id, version FROM work_planning_selections "
                     "WHERE state IN "
