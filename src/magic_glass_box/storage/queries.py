@@ -23,6 +23,39 @@ MAX_REVIEW_CHANGE_SET_ENTRIES = 64
 
 
 class QueryStorage:
+    @staticmethod
+    def _planning_assignment_environment(environment: object) -> dict[str, Any]:
+        """Project a pinned planning environment without producer launch details.
+
+        The selection pins the complete producer profile, and its digest still
+        reaches the planner. The profile's image, command, credential names,
+        provider grant, and storage details stay inside the control plane.
+        """
+
+        try:
+            producer = environment["producer_profile"]
+            projected = {
+                field: environment[field]
+                for field in (
+                    "schema_version",
+                    "configuration_version_id",
+                    "configuration_version",
+                    "configuration_sha256",
+                    "template_definition_id",
+                    "template_revision",
+                    "producer_profile_version_id",
+                    "producer_profile_sha256",
+                )
+            }
+            projected["producer_profile"] = {
+                "workspace_mode": producer["workspace_mode"],
+                "network_mode": producer["network_mode"],
+                "gateway_capabilities": list(producer.get("gateway_capabilities", ())),
+            }
+        except (KeyError, TypeError) as exc:
+            raise StorageError("stored planning assignment is invalid") from exc
+        return projected
+
     def get_run_execution(self, run_id: str) -> dict[str, Any]:
         """Load every immutable input and identity pinned by a run."""
 
@@ -394,7 +427,9 @@ class QueryStorage:
                 "selection_version": planning_selection_version,
                 "selection_sha256": planning_selection_sha256,
                 "plan_sequence": planning_plan_sequence,
-                "environment": planning_environment,
+                "environment": self._planning_assignment_environment(
+                    planning_environment
+                ),
                 "environment_sha256": planning_environment_sha256,
                 "readiness_standard": {
                     "required_inputs": [
