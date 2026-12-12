@@ -258,3 +258,122 @@ class WorkPlanningResponsibilityProjectionTests(PlanningExecutionFixture):
                 "next_action": "inspect_failure",
             },
         )
+
+    def test_current_pins_project_each_state_to_its_exact_responsible_party(
+        self,
+    ) -> None:
+        # `selected`, `planned` after its authoring run succeeded, and
+        # `approved` are pinned exactly, with current pins, by the tests above.
+        def needs_refinement(*, author_finished: bool) -> dict[str, object]:
+            selected = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selected)
+            self.submit_needs_refinement(self.gateway(run_id), key="needs-refinement")
+            if author_finished:
+                self.finish_attempt(attempt, workspace_name="workspace-refinement")
+            return self.current(selected)
+
+        def ready() -> dict[str, object]:
+            selected = self.select()
+            _director, run_id, _attempt = self.start_planner_attempt(selected)
+            self.submit_readiness(self.gateway(run_id), key="readiness-only")
+            return self.current(selected)
+
+        def planned_before_author_finished() -> dict[str, object]:
+            selected = self.select()
+            _director, run_id, _attempt = self.start_planner_attempt(selected)
+            gateway = self.gateway(run_id)
+            self.submit_readiness(gateway, key="readiness-then-plan")
+            self.submit_plan(gateway, key="plan-while-running", revision=1)
+            return self.current(selected)
+
+        def changes_requested() -> dict[str, object]:
+            _director, planned = self.drive_to_planned()
+            return self.request_plan_changes(planned, round_number=1)
+
+        def ruling_required() -> dict[str, object]:
+            _director, _selected, selection = self.drive_to_first_ruling()
+            return selection
+
+        def replan_required() -> dict[str, object]:
+            return self.resolve_ruling(ruling_required(), decision="replan")
+
+        def cancelled() -> dict[str, object]:
+            return self.resolve_ruling(ruling_required(), decision="cancel")
+
+        def failed() -> dict[str, object]:
+            selected = self.select()
+            director, _run_id, attempt = self.start_planner_attempt(selected)
+            self.finish_attempt(attempt, workspace_name="workspace-no-artifact")
+            current = self.current(selected)
+            director.advance(current["id"], expected_version=current["version"])
+            return self.current(selected)
+
+        control_plane = ("control_plane", "control_plane")
+        planner = ("planner", "Planner")
+        selector = ("selector", "operator")
+        disposition_owner = (
+            "plan_disposition_owner",
+            "project_plan_disposition_authority",
+        )
+        for state, when, build, responsible, next_action in (
+            (
+                "needs_refinement",
+                "authoring run still running",
+                lambda: needs_refinement(author_finished=False),
+                control_plane,
+                "await_readiness_authoring_run",
+            ),
+            (
+                "needs_refinement",
+                "authoring run succeeded",
+                lambda: needs_refinement(author_finished=True),
+                selector,
+                "refine_work_item",
+            ),
+            ("ready", "plan not yet submitted", ready, planner, "submit_work_plan"),
+            (
+                "planned",
+                "authoring run still running",
+                planned_before_author_finished,
+                control_plane,
+                "await_plan_authoring_run",
+            ),
+            (
+                "changes_requested",
+                "correction not yet submitted",
+                changes_requested,
+                planner,
+                "submit_corrected_work_plan",
+            ),
+            (
+                "ruling_required",
+                "correction ceiling reached",
+                ruling_required,
+                disposition_owner,
+                "resolve_ruling",
+            ),
+            (
+                "replan_required",
+                "owner ruled replan",
+                replan_required,
+                selector,
+                "create_materially_revised_selection",
+            ),
+            ("cancelled", "owner ruled cancel", cancelled, selector, "none"),
+            ("failed", "run left no artifact", failed, selector, "inspect_failure"),
+        ):
+            with self.subTest(state=state, when=when):
+                self.setUp()
+
+                selection = build()
+
+                self.assertEqual(selection["state"], state)
+                self.assertEqual(selection["stale_reasons"], [])
+                self.assertEqual(
+                    selection["responsibility"],
+                    {
+                        "kind": responsible[0],
+                        "subject": responsible[1],
+                        "next_action": next_action,
+                    },
+                )
