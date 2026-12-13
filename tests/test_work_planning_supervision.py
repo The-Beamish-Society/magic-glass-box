@@ -319,18 +319,7 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         first = self.select()
         second = self.select_other_work_item("PLAN-EXEC-2")
         self.assertEqual(first["version"], second["version"])
-        self.database.enqueue_supervisor_actions(max_candidates=160)
-        claimed = self.database.claim_supervisor_action(
-            owner_id="failing-supervisor", lease_seconds=60
-        )
-        self.assertEqual(claimed["planning_selection_id"], first["id"])
-        self.database.fail_supervisor_action(
-            claimed["id"],
-            owner_id="failing-supervisor",
-            expected_version=claimed["version"],
-            error_code="StorageError",
-            retryable=False,
-        )
+        self.exhaust_current_planning_action(first)
 
         # Both selections are at the same version and await the director.
         self.sweep()
@@ -338,10 +327,132 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
 
         self.assertEqual(self.current(first)["state"], "failed")
         self.assertEqual(self.current(second), second)
-        self.assertEqual(
-            [action_summary(item) for item in self.planning_actions(second["id"])],
-            [(second["version"], "pending", 0, None)],
+        self.assertNotIn(
+            "exhausted",
+            [action["state"] for action in self.planning_actions(second["id"])],
         )
+
+    def bind_planner_run(self, selection: dict[str, object]) -> dict[str, object]:
+        PlanningDirector(ControlPlane(self.database)).advance(
+            selection["id"], expected_version=selection["version"]
+        )
+        return self.current(selection)
+
+    def refinement_from_ended_run(
+        self, selection: dict[str, object], *, key: str, exit_code: int
+    ) -> dict[str, object]:
+        _director, run_id, attempt = self.start_planner_attempt(selection)
+        self.assertTrue(
+            self.submit_needs_refinement(self.gateway(run_id), key=f"refine-{key}")[
+                "ok"
+            ]
+        )
+        self.finish_attempt(
+            attempt, workspace_name=f"workspace-refine-{key}", exit_code=exit_code
+        )
+        return self.current(selection)
+
+    def first_plan_from_ended_run(
+        self, selection: dict[str, object], *, key: str, exit_code: int
+    ) -> dict[str, object]:
+        _director, run_id, attempt = self.start_planner_attempt(selection)
+        gateway = self.gateway(run_id)
+        self.assertTrue(self.submit_readiness(gateway, key=f"readiness-{key}")["ok"])
+        self.assertTrue(self.submit_plan(gateway, key=f"plan-{key}", revision=1)["ok"])
+        self.finish_attempt(
+            attempt, workspace_name=f"workspace-plan-{key}", exit_code=exit_code
+        )
+        return self.current(selection)
+
+    def selection_on_its_second_plan_sequence(
+        self, *, second_plan: bool
+    ) -> dict[str, object]:
+        _director, planned = self.drive_to_planned()
+        changes = self.request_plan_changes(planned, round_number=1)
+        _director, run_id, _attempt = self.start_planner_attempt(changes)
+        if second_plan:
+            self.assertTrue(
+                self.submit_plan(self.gateway(run_id), key="second-plan", revision=2)[
+                    "ok"
+                ]
+            )
+        ahead = self.current(changes)
+        self.assertEqual(sorted(run["plan_sequence"] for run in ahead["runs"]), [1, 2])
+        self.assertEqual(len(ahead["plans"]), 2 if second_plan else 1)
+        return ahead
+
+    def test_live_run_spares_the_selection_it_is_bound_to(self) -> None:
+        # The other selection's planner run has ended.
+        other = self.select_other_work_item("PLAN-EXEC-2")
+        _director, _run_id, attempt = self.start_planner_attempt(other)
+        self.finish_attempt(attempt, workspace_name="workspace-other-ended")
+        waiting = self.bind_planner_run(self.select())
+        self.assertEqual(waiting["runs"][0]["state"], "queued")
+        self.exhaust_current_planning_action(waiting)
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(waiting), waiting)
+
+    def test_live_run_is_the_latest_of_its_own_selection(self) -> None:
+        # The other selection is a plan sequence ahead.
+        self.selection_on_its_second_plan_sequence(second_plan=False)
+        waiting = self.bind_planner_run(self.select_other_work_item("PLAN-EXEC-2"))
+        self.assertEqual(
+            [(run["plan_sequence"], run["state"]) for run in waiting["runs"]],
+            [(1, "queued")],
+        )
+        self.exhaust_current_planning_action(waiting)
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(waiting), waiting)
+
+    def test_finished_refinement_spares_only_its_own_selection(self) -> None:
+        finished = self.refinement_from_ended_run(
+            self.select_other_work_item("PLAN-EXEC-2"), key="finished", exit_code=0
+        )
+        stranded = self.refinement_from_ended_run(
+            self.select(), key="stranded", exit_code=1
+        )
+        self.exhaust_current_planning_action(stranded)
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(stranded)["state"], "failed")
+        self.assertEqual(self.current(finished), finished)
+
+    def test_finished_plan_spares_only_its_own_selection(self) -> None:
+        _director, finished = self.drive_to_planned()
+        stranded = self.first_plan_from_ended_run(
+            self.select_other_work_item("PLAN-EXEC-2"), key="stranded", exit_code=1
+        )
+        self.exhaust_current_planning_action(stranded)
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(stranded)["state"], "failed")
+        self.assertEqual(self.current(finished), finished)
+
+    def test_finished_plan_is_the_newest_of_its_own_selection(self) -> None:
+        # The other selection already has a second plan.
+        self.selection_on_its_second_plan_sequence(second_plan=True)
+        waiting = self.first_plan_from_ended_run(
+            self.select_other_work_item("PLAN-EXEC-2"), key="waiting", exit_code=0
+        )
+        self.assertEqual(
+            waiting["responsibility"]["next_action"], "disposition_current_plan"
+        )
+        self.exhaust_current_planning_action(waiting)
+
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(waiting), waiting)
 
     def test_exhausted_action_sweep_is_bounded_per_discovery(self) -> None:
         first = self.select()
@@ -387,15 +498,17 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         self, selection: dict[str, object]
     ) -> dict[str, object]:
         self.database.enqueue_supervisor_actions(max_candidates=160)
-        # Discovery also queues the bound run's own actions, in no fixed order
-        # relative to the planning action; claim past them.
-        claimed: dict[str, object] = {"kind": None}
-        while claimed is not None and claimed["kind"] != "planning.advance":
+        # Discovery also queues the bound run's own actions and any other
+        # selection's, in no fixed order relative to this one; claim past them.
+        claimed: dict[str, object] = {"planning_selection_id": None}
+        while claimed is not None and (
+            claimed["planning_selection_id"] != selection["id"]
+        ):
             claimed = self.database.claim_supervisor_action(
                 owner_id="failing-supervisor", lease_seconds=60
             )
         self.assertIsNotNone(claimed)
-        self.assertEqual(claimed["planning_selection_id"], selection["id"])
+        self.assertEqual(claimed["kind"], "planning.advance")
         self.assertEqual(claimed["subject_version"], selection["version"])
         return self.database.fail_supervisor_action(
             claimed["id"],
@@ -682,9 +795,13 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
 class LegacySelectionTests(PlanningExecutionFixture):
     """M20A selections that were in flight when schema 58 arrived."""
 
-    def migrate(self, final_state: str) -> tuple[Database, dict[str, str]]:
+    def migrate(
+        self, final_state: str, *, plan_by_second_run: bool = False
+    ) -> tuple[Database, dict[str, str]]:
         path = self.root / f"schema-v57-{final_state}.db"
-        legacy = build_schema_57_planning_database(path, final_state=final_state)
+        legacy = build_schema_57_planning_database(
+            path, final_state=final_state, plan_by_second_run=plan_by_second_run
+        )
         migrated = Database(path)
         self.assertEqual(migrated.initialize()["schema_version"], 58)
         return migrated, legacy
@@ -702,28 +819,45 @@ class LegacySelectionTests(PlanningExecutionFixture):
         return supervisor
 
     def finish_legacy_planner_run(
-        self, database: Database, legacy: dict[str, str], *, exit_code: int = 0
+        self,
+        database: Database,
+        legacy: dict[str, str],
+        *,
+        exit_code: int = 0,
+        plan_author: bool = False,
     ) -> None:
-        """End the M20A planner run through the current writers."""
+        """End an M20A planner run through the current writers.
 
-        workspace = self.root / f"legacy-workspace-{legacy['selection_id']}"
+        The run is the one that wrote the readiness assessment, or with
+        `plan_author` the one that wrote the plan; they differ only when the
+        fixture gave the plan a second run.
+        """
+
+        run_id = legacy["plan_run_id" if plan_author else "run_id"]
+        attempt_id = legacy["plan_attempt_id" if plan_author else "attempt_id"]
+        workspace = self.root / f"legacy-workspace-{attempt_id}"
         workspace.mkdir()
         (workspace / "README.md").write_text("unchanged\n", encoding="utf-8")
-        self.results.stage(legacy["attempt_id"], workspace, LEGACY_SOURCE_REVISION)
-        captured = self.results.capture(legacy["attempt_id"], workspace)
-        database.record_attempt_result(legacy["attempt_id"], captured.manifest)
+        self.results.stage(attempt_id, workspace, LEGACY_SOURCE_REVISION)
+        captured = self.results.capture(attempt_id, workspace)
+        database.record_attempt_result(attempt_id, captured.manifest)
         database.complete_run_attempt(
-            legacy["attempt_id"],
+            attempt_id,
             owner_id="legacy-planning-test",
-            expected_attempt_version=database.get_run_attempt(legacy["attempt_id"])[
-                "version"
-            ],
+            expected_attempt_version=database.get_run_attempt(attempt_id)["version"],
             exit_code=exit_code,
             image_id="legacy-planner@sha256:abc",
         )
         self.assertEqual(
-            database.get_run(legacy["run_id"])["state"],
+            database.get_run(run_id)["state"],
             "failed" if exit_code else "succeeded",
+        )
+
+    def legacy_planning_actions(self, database: Database) -> list[tuple[object, ...]]:
+        return sorted(
+            (action["subject_version"], action["state"])
+            for action in database.list_supervisor_actions()
+            if action["kind"] == "planning.advance"
         )
 
     def exhaust_planning_action(
@@ -771,20 +905,25 @@ class LegacySelectionTests(PlanningExecutionFixture):
         return database.get_work_planning_selection(legacy["selection_id"])
 
     def test_finished_legacy_plan_is_approved_whichever_side_acts_first(self) -> None:
-        def supervisor_first(database: Database) -> None:
+        # Each returns the states it leaves the selection's actions in. The
+        # director owes a finished plan nothing, so its action is complete
+        # rather than left to be retried on every tick.
+        def supervisor_first(database: Database) -> list[str]:
             supervisor = self.legacy_supervisor(database)
             for _tick in range(3):
                 supervisor.tick(wait=True)
+            return ["succeeded"]
 
-        def supervisor_exhausted_first(database: Database) -> None:
+        def supervisor_exhausted_first(database: Database) -> list[str]:
             self.exhaust_planning_action(
                 database, database.get_work_planning_selection(legacy["selection_id"])
             )
             database.enqueue_supervisor_actions(max_candidates=160)
             database.enqueue_supervisor_actions(max_candidates=160)
+            return ["exhausted"]
 
-        def human_first(database: Database) -> None:
-            return None
+        def human_first(database: Database) -> list[str]:
+            return []
 
         for order in (supervisor_first, supervisor_exhausted_first, human_first):
             with self.subTest(order=order.__name__):
@@ -802,11 +941,15 @@ class LegacySelectionTests(PlanningExecutionFixture):
                     },
                 )
 
-                order(database)
+                action_states = order(database)
 
                 self.assertEqual(
                     database.get_work_planning_selection(legacy["selection_id"]),
                     before,
+                )
+                self.assertEqual(
+                    self.legacy_planning_actions(database),
+                    [(before["version"], state) for state in action_states],
                 )
                 approved = self.disposition_legacy_plan(
                     database, legacy, decision="approved"
@@ -847,17 +990,19 @@ class LegacySelectionTests(PlanningExecutionFixture):
         self.assertEqual(failed["runs"], [])
 
     def test_finished_legacy_refinement_stays_with_its_selector(self) -> None:
-        def supervisor_ticks(database: Database) -> None:
+        def supervisor_ticks(database: Database) -> str:
             supervisor = self.legacy_supervisor(database)
             for _tick in range(3):
                 supervisor.tick(wait=True)
+            return "succeeded"
 
-        def action_is_exhausted(database: Database) -> None:
+        def action_is_exhausted(database: Database) -> str:
             self.exhaust_planning_action(
                 database, database.get_work_planning_selection(legacy["selection_id"])
             )
             database.enqueue_supervisor_actions(max_candidates=160)
             database.enqueue_supervisor_actions(max_candidates=160)
+            return "exhausted"
 
         for situation in (supervisor_ticks, action_is_exhausted):
             with self.subTest(situation=situation.__name__):
@@ -874,12 +1019,50 @@ class LegacySelectionTests(PlanningExecutionFixture):
                     },
                 )
 
-                situation(database)
+                action_state = situation(database)
 
                 self.assertEqual(
                     database.get_work_planning_selection(legacy["selection_id"]),
                     before,
                 )
+                self.assertEqual(
+                    self.legacy_planning_actions(database),
+                    [(before["version"], action_state)],
+                )
+
+    def test_legacy_plan_is_judged_by_the_run_that_wrote_the_plan(self) -> None:
+        # Schema 57 let a second planner run write the plan. Whether the plan
+        # waits on its disposition owner is that run's outcome, not the outcome
+        # of the run that wrote the readiness assessment.
+        for plan_run_succeeded in (True, False):
+            with self.subTest(plan_run_succeeded=plan_run_succeeded):
+                self.setUp()
+                database, legacy = self.migrate("planned", plan_by_second_run=True)
+                self.assertNotEqual(legacy["plan_run_id"], legacy["run_id"])
+                self.finish_legacy_planner_run(
+                    database, legacy, plan_author=plan_run_succeeded
+                )
+                before = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(
+                    (
+                        before["readiness"]["author_run_id"],
+                        before["current_plan"]["author_run_id"],
+                    ),
+                    (legacy["run_id"], legacy["plan_run_id"]),
+                )
+                supervisor = self.legacy_supervisor(database)
+
+                for _tick in range(3):
+                    supervisor.tick(wait=True)
+
+                after = database.get_work_planning_selection(legacy["selection_id"])
+                if plan_run_succeeded:
+                    self.assertEqual(after, before)
+                else:
+                    self.assertEqual(
+                        (after["state"], after["version"]),
+                        ("failed", before["version"] + 1),
+                    )
 
     def test_unbound_in_flight_selection_fails_with_a_named_reason(self) -> None:
         # The M20A planner run is still live in each of these: the director

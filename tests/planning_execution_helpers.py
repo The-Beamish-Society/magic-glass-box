@@ -65,14 +65,16 @@ LEGACY_SOURCE_REVISION = "b" * 40
 
 
 def build_schema_57_planning_database(
-    path: Path, *, final_state: str = "approved"
+    path: Path, *, final_state: str = "approved", plan_by_second_run: bool = False
 ) -> dict[str, str]:
     """Create a real schema-57 database holding one M20A planning selection.
 
     Schema 57 had no planner run bindings: an ordinary planner-profile run
     authored the records. The current writers cannot run against the old
     schema, so the authored rows are inserted exactly as schema 57 stored them
-    and the selection is left in `final_state`.
+    and the selection is left in `final_state`. Schema 57 did not require the
+    plan to come from the run that wrote the readiness assessment;
+    `plan_by_second_run` gives the plan a planner run of its own.
     """
 
     steps = {
@@ -208,28 +210,38 @@ def build_schema_57_planning_database(
             selection_id = connection.execute(
                 "SELECT id FROM work_planning_selections"
             ).fetchone()[0]
-        run = legacy.create_run(
-            project_key="legacy-planning",
-            profile_name="Legacy Planner",
-            work_item_id=item["id"],
-            requested_by=operator["id"],
-            source_revision=LEGACY_SOURCE_REVISION,
-        )
-        preparing = legacy.begin_run_attempt(
-            run["id"],
-            runtime_adapter="command",
-            owner_id="legacy-planning-test",
-            expected_run_version=run["version"],
-        )
-        attempt = legacy.start_run_attempt(
-            preparing["id"],
-            owner_id="legacy-planning-test",
-            expected_attempt_version=preparing["version"],
-            expected_run_version=preparing["run_version"],
-            source_revision=LEGACY_SOURCE_REVISION,
-            container_id="legacy-planner-container",
-            container_name="legacy-planner",
-            image_id="legacy-planner@sha256:abc",
+
+        def running_planner(name: str) -> tuple[dict[str, object], dict[str, object]]:
+            created = legacy.create_run(
+                project_key="legacy-planning",
+                profile_name="Legacy Planner",
+                work_item_id=item["id"],
+                requested_by=operator["id"],
+                source_revision=LEGACY_SOURCE_REVISION,
+            )
+            preparing = legacy.begin_run_attempt(
+                created["id"],
+                runtime_adapter="command",
+                owner_id="legacy-planning-test",
+                expected_run_version=created["version"],
+            )
+            started = legacy.start_run_attempt(
+                preparing["id"],
+                owner_id="legacy-planning-test",
+                expected_attempt_version=preparing["version"],
+                expected_run_version=preparing["run_version"],
+                source_revision=LEGACY_SOURCE_REVISION,
+                container_id=f"{name}-container",
+                container_name=name,
+                image_id="legacy-planner@sha256:abc",
+            )
+            return created, started
+
+        run, attempt = running_planner("legacy-planner")
+        plan_run, plan_attempt = (
+            running_planner("legacy-plan-author")
+            if plan_by_second_run
+            else (run, attempt)
         )
         readiness_document = readiness_value()
         if "needs_refinement" in steps:
@@ -299,8 +311,8 @@ def build_schema_57_planning_database(
                         readiness_id,
                         plan_json,
                         content_sha256(plan_json),
-                        run["id"],
-                        attempt["id"],
+                        plan_run["id"],
+                        plan_attempt["id"],
                         now,
                     ),
                 )
@@ -363,6 +375,8 @@ def build_schema_57_planning_database(
         "plan_id": plan_id,
         "run_id": run["id"],
         "attempt_id": attempt["id"],
+        "plan_run_id": plan_run["id"],
+        "plan_attempt_id": plan_attempt["id"],
         "action_id": action_id,
         "operator_id": operator["id"],
         "version": str(len(events) + 1),
