@@ -267,6 +267,35 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         self.assertEqual(self.current(selected)["state"], "selected")
         self.assertEqual(self.current(selected)["version"], 2)
 
+    def test_exhausted_action_for_an_older_version_leaves_the_director_its_step(
+        self,
+    ) -> None:
+        _director, planned = self.drive_to_planned()
+        self.exhaust_current_planning_action(planned)
+        changes = self.request_plan_changes(planned, round_number=1)
+        self.assertEqual(changes["version"], planned["version"] + 1)
+
+        # The next step is the director's and no run is live, so only the
+        # action's version separates this selection from a stranded one.
+        self.sweep()
+
+        self.assertEqual(self.current(changes), changes)
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(changes["id"])],
+            [
+                (planned["version"], "exhausted", 1, "StorageError"),
+                (changes["version"], "pending", 0, None),
+            ],
+        )
+
+        self.supervisor(coordinator=RecordingCoordinator()).tick(wait=True)
+
+        corrected = self.current(changes)
+        self.assertEqual(corrected["state"], "changes_requested")
+        self.assertEqual(
+            sorted(run["plan_sequence"] for run in corrected["runs"]), [1, 2]
+        )
+
     def test_selection_waiting_on_a_human_disposition_is_never_swept(self) -> None:
         _director, planned = self.drive_to_planned()
         supervisor = self.supervisor(coordinator=RecordingCoordinator())
@@ -284,6 +313,34 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         )
         self.assertEqual(
             waiting["responsibility"]["next_action"], "disposition_current_plan"
+        )
+
+    def test_exhausted_action_fails_only_the_selection_it_names(self) -> None:
+        first = self.select()
+        second = self.select_other_work_item("PLAN-EXEC-2")
+        self.assertEqual(first["version"], second["version"])
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        claimed = self.database.claim_supervisor_action(
+            owner_id="failing-supervisor", lease_seconds=60
+        )
+        self.assertEqual(claimed["planning_selection_id"], first["id"])
+        self.database.fail_supervisor_action(
+            claimed["id"],
+            owner_id="failing-supervisor",
+            expected_version=claimed["version"],
+            error_code="StorageError",
+            retryable=False,
+        )
+
+        # Both selections are at the same version and await the director.
+        self.sweep()
+        self.sweep()
+
+        self.assertEqual(self.current(first)["state"], "failed")
+        self.assertEqual(self.current(second), second)
+        self.assertEqual(
+            [action_summary(item) for item in self.planning_actions(second["id"])],
+            [(second["version"], "pending", 0, None)],
         )
 
     def test_exhausted_action_sweep_is_bounded_per_discovery(self) -> None:
