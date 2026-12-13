@@ -3776,7 +3776,7 @@ unenforced-storage acknowledgement does not complete M19 either.
 ## Milestone 20: work readiness and human-approved plans
 
 **Status: M20A accepted; M20B implemented and in Five Gates review after its
-fourth fix round; the M20B mutation gate must be rerun at the accepted commit;
+fifth fix round; the M20B mutation gate must be rerun at the accepted commit;
 M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
@@ -4016,9 +4016,15 @@ describes the wait and how a person ends it.
 The first attempt at the mutation campaign on the reviewed head stopped before
 testing a mutant. A mutation-harness test called the runner without arguments,
 so inside a campaign it read the campaign's own command line and failed
-Mutmut's statistics run. The test now names its arguments. The campaign's
-worker count is a make variable,
+Mutmut's statistics run. The test now names its arguments and runs with a
+campaign's command line in place, so the ordinary suite catches the mistake.
+The campaign's worker count is a make variable,
 `WORK_PLANNING_EXECUTION_MUTATION_WORKERS`, with the same default of two.
+
+The same fifth round added the bound planner run that is cancelled after it
+submitted its refinement or plan, for the director and for the
+exhausted-action rule. The selection already failed in both cases; no test
+showed it.
 
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
@@ -4026,7 +4032,7 @@ selection is final for its exact pins and is recovered only by a materially
 new selection. `docs/supervision.md` records both decisions with the
 responsibility table.
 
-The local quality baseline after the fourth fix round executes 2,223 tests in
+The local quality baseline after the fifth fix round executes 2,224 tests in
 the full sibling-repo layout at 87% aggregate statement-plus-branch coverage;
 the planning director is at 99%, planning storage at 92%, and the planning
 contracts at 99%. Of the lines M20B changes under `src/`, tests execute 96% of

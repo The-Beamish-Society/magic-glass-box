@@ -264,7 +264,9 @@ the same work-item version, context version, source revision, planner profile
 version, configuration version, and thread generation name the same selection.
 Recovery is a materially new selection, for example at a new source revision
 or after the work item or project context changes; the failed selection then
-reports `superseded_selection`.
+reports `superseded_selection`. If the planner profile lacked the planner's
+gateway contract, as every profile stored at schema 57 does, it first needs a
+new version that carries it; until then selection is refused.
 
 Selection is an admission fact. Revoking a selector's selection authority
 after a selection was admitted stops further selections by that user; it does
