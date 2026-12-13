@@ -256,7 +256,8 @@ selection fails with the refusal as its cause.
 The director's wait has no deadline of its own. A planner run that cannot be
 launched stays `queued` with its exhausted `run.execute` action retained for
 the control room, and cancelling that run fails the selection. A running
-attempt is bounded by the run timeout.
+attempt is bounded by the run timeout. The operator accepted this wait without
+a deadline for M20B on 2026-12-13.
 
 `failed` is final for that exact selection. Its pins cannot be selected again:
 the same work-item version, context version, source revision, planner profile

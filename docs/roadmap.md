@@ -4009,6 +4009,17 @@ profile schema 57 could hold, and the documents and the test say what happens
 to it. The test of a migrated refinement or plan whose run did not succeed now
 ends that run as cancelled as well as failed.
 
+On 2026-12-13 the operator accepted, for M20B, that the planning director's
+wait on its planner run has no deadline of its own. `docs/supervision.md`
+describes the wait and how a person ends it.
+
+The first attempt at the mutation campaign on the reviewed head stopped before
+testing a mutant. A mutation-harness test called the runner without arguments,
+so inside a campaign it read the campaign's own command line and failed
+Mutmut's statistics run. The test now names its arguments. The campaign's
+worker count is a make variable,
+`WORK_PLANNING_EXECUTION_MUTATION_WORKERS`, with the same default of two.
+
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
 selection is final for its exact pins and is recovered only by a materially
