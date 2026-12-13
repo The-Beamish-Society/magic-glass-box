@@ -645,9 +645,9 @@ class LegacySelectionTests(PlanningExecutionFixture):
         return supervisor
 
     def finish_legacy_planner_run(
-        self, database: Database, legacy: dict[str, str]
+        self, database: Database, legacy: dict[str, str], *, exit_code: int = 0
     ) -> None:
-        """End the M20A planner run as succeeded, through the current writers."""
+        """End the M20A planner run through the current writers."""
 
         workspace = self.root / f"legacy-workspace-{legacy['selection_id']}"
         workspace.mkdir()
@@ -661,10 +661,13 @@ class LegacySelectionTests(PlanningExecutionFixture):
             expected_attempt_version=database.get_run_attempt(legacy["attempt_id"])[
                 "version"
             ],
-            exit_code=0,
+            exit_code=exit_code,
             image_id="legacy-planner@sha256:abc",
         )
-        self.assertEqual(database.get_run(legacy["run_id"])["state"], "succeeded")
+        self.assertEqual(
+            database.get_run(legacy["run_id"])["state"],
+            "failed" if exit_code else "succeeded",
+        )
 
     def exhaust_planning_action(
         self, database: Database, selection: dict[str, object]
@@ -877,18 +880,72 @@ class LegacySelectionTests(PlanningExecutionFixture):
                 self.assertEqual(len(failed["plans"]), len(before["plans"]))
                 self.assertEqual(failed["readiness"], before["readiness"])
 
+    def test_legacy_selection_fails_however_its_unbound_planner_run_ended(
+        self,
+    ) -> None:
+        # Only a refinement or plan whose M20A run succeeded is left for its
+        # person. A failed run leaves nothing to wait for, and a selection
+        # that is ready or has changes requested needs a bound run either way.
+        for final_state, exit_code in (
+            ("needs_refinement", 1),
+            ("planned", 1),
+            ("ready", 0),
+            ("ready", 1),
+            ("changes_requested", 0),
+            ("changes_requested", 1),
+        ):
+            with self.subTest(final_state=final_state, exit_code=exit_code):
+                self.setUp()
+                database, legacy = self.migrate(final_state)
+                self.finish_legacy_planner_run(database, legacy, exit_code=exit_code)
+                before = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(before["state"], final_state)
+                supervisor = self.legacy_supervisor(database)
+
+                for _tick in range(3):
+                    supervisor.tick(wait=True)
+
+                failed = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(
+                    (failed["state"], failed["version"]),
+                    ("failed", before["version"] + 1),
+                )
+                self.assertEqual(
+                    failed["events"][-1]["metadata"],
+                    {
+                        "reason": (
+                            "work-planning selection has no bound planner run for "
+                            "plan sequence 1; it was admitted before pinned "
+                            "planner execution and is recovered only by a "
+                            "materially new selection"
+                        ),
+                        "run_id": None,
+                    },
+                )
+                self.assertEqual(failed["runs"], [])
+
     def test_selected_legacy_selection_gets_a_bound_planner_run(self) -> None:
-        database, legacy = self.migrate("selected")
-        supervisor = self.legacy_supervisor(database)
+        # Nothing was written for it yet, so it is planned like a new selection,
+        # whatever became of its M20A run.
+        for ending in ("still_live", "succeeded", "failed"):
+            with self.subTest(m20a_run=ending):
+                self.setUp()
+                database, legacy = self.migrate("selected")
+                if ending != "still_live":
+                    self.finish_legacy_planner_run(
+                        database, legacy, exit_code=0 if ending == "succeeded" else 1
+                    )
+                supervisor = self.legacy_supervisor(database)
 
-        for _tick in range(3):
-            supervisor.tick(wait=True)
+                for _tick in range(3):
+                    supervisor.tick(wait=True)
 
-        current = database.get_work_planning_selection(legacy["selection_id"])
-        self.assertEqual(current["state"], "selected")
-        self.assertEqual(current["version"], 2)
-        self.assertEqual([run["plan_sequence"] for run in current["runs"]], [1])
-        self.assertNotEqual(current["runs"][0]["run_id"], legacy["run_id"])
+                current = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual(
+                    (current["state"], current["version"]), ("selected", 2)
+                )
+                self.assertEqual([run["plan_sequence"] for run in current["runs"]], [1])
+                self.assertNotEqual(current["runs"][0]["run_id"], legacy["run_id"])
 
     def test_approved_legacy_selection_is_left_exactly_as_admitted(self) -> None:
         database, legacy = self.migrate("approved")

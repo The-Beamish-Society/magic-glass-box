@@ -221,8 +221,8 @@ waiting on a step nobody can take. The causes are:
   event names the action and its last error code);
 - the selection was in flight when schema 58 arrived and the director would
   have to wait on, or build on, a planner run that was never bound to it: it
-  awaits readiness or a plan, its M20A planner run is still live, or changes
-  were requested on its plan.
+  is `ready` and awaits a plan, the M20A run that wrote its refinement or plan
+  has not succeeded, or changes were requested on its plan.
 
 A lost race and a transient storage fault are not causes: the first completes
 the stale action, and the second is retried with backoff.
@@ -243,6 +243,12 @@ treated the same way once that run has succeeded. The director leaves it with
 its selector or disposition owner, so a migrated plan can be approved whether
 the owner or the supervisor reaches it first. Requesting changes on it ends
 the selection, because a correction needs the bound run that wrote the plan.
+While that run is live, or once it has ended any other way, the selection
+fails.
+
+A migrated selection that is still `selected` has nothing written for it yet.
+It is not failed: it gets a bound planner run like a new selection, whatever
+became of its M20A run.
 
 The director's wait has no deadline of its own. A planner run that cannot be
 launched stays `queued` with its exhausted `run.execute` action retained for

@@ -485,10 +485,11 @@ for that selection. Selections gain the states `ruling_required`,
 `supervisor_actions` gains the `planning.advance` kind, bound to one selection
 version. Migration from v57 rebuilds the selection, event, and action tables
 and preserves their rows. A v57 selection that was still in flight has no run
-binding, so the supervisor fails it with a named cause instead of waiting on a
-planner that was never bound. Two cases are left as they are: an approved v57
-selection, and a v57 refinement or plan whose planner run has succeeded, which
-stays with its selector or disposition owner.
+binding. One still awaiting readiness gets a bound planner run. A refinement
+or plan whose v57 planner run has succeeded stays with its selector or
+disposition owner. The supervisor fails every other in-flight v57 selection
+with a named cause instead of waiting on a planner that was never bound.
+Approved v57 selections are unchanged.
 
 M20B publishes `work-readiness-v1.schema.json` and `work-plan-v1.schema.json`,
 the planner's wire contract for `planning.readiness.submit` and
