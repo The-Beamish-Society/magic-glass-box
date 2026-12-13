@@ -419,6 +419,51 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
         )
         self.assertEqual(failed["events"][-1]["sequence"], failed["version"])
 
+    def test_planner_cancelled_after_submitting_fails_selection(self) -> None:
+        # A cancelled run has ended, but it has not succeeded: what it wrote
+        # must not be left waiting for a person.
+        for state, artifact in (
+            ("needs_refinement", "work-readiness assessment"),
+            ("planned", "plan"),
+        ):
+            with self.subTest(state=state):
+                self.setUp()
+                selected = self.select()
+                director, run_id, attempt = self.start_planner_attempt(selected)
+                gateway = self.gateway(run_id)
+                if state == "needs_refinement":
+                    self.submit_needs_refinement(gateway, key="cancelled-refinement")
+                else:
+                    self.submit_readiness(gateway, key="cancelled-readiness")
+                    self.submit_plan(gateway, key="cancelled-plan", revision=1)
+                submitted = self.database.get_work_planning_selection(selected["id"])
+                self.assertEqual(submitted["state"], state)
+                self.cancel_attempt(
+                    run_id, attempt, workspace_name="workspace-cancelled"
+                )
+
+                self.assertTrue(
+                    director.advance(
+                        submitted["id"], expected_version=submitted["version"]
+                    )
+                )
+
+                failed = self.database.get_work_planning_selection(submitted["id"])
+                self.assertEqual(
+                    (failed["state"], failed["version"]),
+                    ("failed", submitted["version"] + 1),
+                )
+                self.assertEqual(
+                    failed["events"][-1]["metadata"],
+                    {
+                        "reason": (
+                            f"planner run {run_id} ended in state cancelled "
+                            f"after submitting its {artifact}"
+                        ),
+                        "run_id": run_id,
+                    },
+                )
+
     def test_successful_planner_run_without_typed_artifact_fails_selection(
         self,
     ) -> None:

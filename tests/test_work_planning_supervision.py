@@ -558,6 +558,15 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             )
             return self.current(selection)
 
+        def planner_cancelled_after_refinement() -> dict[str, object]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
+            self.submit_needs_refinement(self.gateway(run_id), key="refine-sweep")
+            self.cancel_attempt(
+                run_id, attempt, workspace_name="workspace-refine-cancelled"
+            )
+            return self.current(selection)
+
         def planner_ended_without_plan() -> dict[str, object]:
             selection = self.select()
             _director, run_id, attempt = self.start_planner_attempt(selection)
@@ -573,6 +582,17 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             self.submit_plan(gateway, key="plan-sweep", revision=1)
             self.finish_attempt(
                 attempt, workspace_name="workspace-plan-failed", exit_code=1
+            )
+            return self.current(selection)
+
+        def planner_cancelled_after_plan() -> dict[str, object]:
+            selection = self.select()
+            _director, run_id, attempt = self.start_planner_attempt(selection)
+            gateway = self.gateway(run_id)
+            self.submit_readiness(gateway, key="readiness-sweep")
+            self.submit_plan(gateway, key="plan-sweep", revision=1)
+            self.cancel_attempt(
+                run_id, attempt, workspace_name="workspace-plan-cancelled"
             )
             return self.current(selection)
 
@@ -599,8 +619,10 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             ("selected", planner_ended_without_readiness),
             ("selected", planner_cancelled_before_readiness),
             ("needs_refinement", planner_failed_after_refinement),
+            ("needs_refinement", planner_cancelled_after_refinement),
             ("ready", planner_ended_without_plan),
             ("planned", planner_failed_after_plan),
+            ("planned", planner_cancelled_after_plan),
             ("planned", correction_planner_failed_after_plan),
             ("changes_requested", changes_without_a_correction_run),
             ("changes_requested", correction_run_ended_without_plan),

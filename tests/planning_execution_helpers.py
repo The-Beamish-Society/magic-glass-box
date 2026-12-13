@@ -701,6 +701,20 @@ class PlanningExecutionFixture(unittest.TestCase):
             image_id="planner@sha256:abc",
         )
 
+    def cancel_attempt(
+        self, run_id: str, attempt: dict[str, object], *, workspace_name: str
+    ) -> None:
+        """End a running planner attempt the way an operator's cancellation does."""
+
+        self.database.request_run_cancellation(
+            run_id,
+            requested_by=self.operator["id"],
+            expected_run_version=self.database.get_run(run_id)["version"],
+            reason="operator stopped the planner",
+        )
+        self.finish_attempt(attempt, workspace_name=workspace_name, exit_code=143)
+        self.assertEqual(self.database.get_run(run_id)["state"], "cancelled")
+
     def submit_readiness(self, gateway: RunGateway, *, key: str) -> dict:
         return gateway.handle(
             {
