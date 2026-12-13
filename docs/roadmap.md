@@ -3776,7 +3776,7 @@ unenforced-storage acknowledgement does not complete M19 either.
 ## Milestone 20: work readiness and human-approved plans
 
 **Status: M20A accepted; M20B implemented and in Five Gates review after its
-third fix round; the M20B mutation gate must be rerun at the accepted commit;
+fourth fix round; the M20B mutation gate must be rerun at the accepted commit;
 M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
@@ -3991,14 +3991,23 @@ sequence, and on the one subject an advance action may name, and a
 storage-fault retry for every in-flight selection state.
 
 The third round changed no behaviour. The second round's own changes had left
-gaps a test would not notice, and two statements in the documents were wrong.
-The supervision and schema documents now say that a migrated selection still
-awaiting readiness gets a bound planner run, and that a migrated refinement or
-plan fails when its M20A run ended without succeeding as well as while it is
-live. The added tests hold the exhausted-action rule to its own selection and
-version with two selections in one database, show the director completing its
-action for a finished migrated record, and cover a migrated record whose run
-failed and a migrated plan written by a second run.
+gaps a test would not notice, and the documents did not say what becomes of a
+migrated refinement or plan whose M20A run ended without succeeding. The
+supervision and schema documents now say that it fails, as it does while that
+run is live. The added tests hold the exhausted-action rule to its own
+selection and version with two selections in one database, show the director
+completing its action for a finished migrated record, and cover a migrated
+record whose run failed and a migrated plan written by a second run.
+
+The fourth round, again without a change in behaviour, corrected the third. Its
+documents said a migrated selection still awaiting readiness gets a bound
+planner run, which held only in a test fixture whose planner profile carried
+capabilities schema 57 did not have. No profile version stored at schema 57 can
+meet the planner's gateway contract, so that selection is refused its planner
+run and fails with the refusal as its cause. The fixture now stores a planner
+profile schema 57 could hold, and the documents and the test say what happens
+to it. The test of a migrated refinement or plan whose run did not succeed now
+ends that run as cancelled as well as failed.
 
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
@@ -4006,7 +4015,7 @@ selection is final for its exact pins and is recovered only by a materially
 new selection. `docs/supervision.md` records both decisions with the
 responsibility table.
 
-The local quality baseline after the third fix round executes 2,223 tests in
+The local quality baseline after the fourth fix round executes 2,223 tests in
 the full sibling-repo layout at 87% aggregate statement-plus-branch coverage;
 the planning director is at 99%, planning storage at 92%, and the planning
 contracts at 99%. Of the lines M20B changes under `src/`, tests execute 96% of
