@@ -2,6 +2,7 @@ PYTHON ?= .venv/bin/python
 UV ?= uv
 MUTMUT ?= "$(PYTHON)" scripts/run_mutmut.py
 MUTMUT_RUN_ARGS ?= --max-children 4
+WORK_PLANNING_EXECUTION_MUTATION_WORKERS ?= 2
 WORK_PLANNING_MUTATION_SCOPE := src/magic_glass_box/work_planning.py:src/magic_glass_box/storage/work_planning.py
 WORK_PLANNING_EXECUTION_MUTATION_SCOPE := src/magic_glass_box/planning_director.py:src/magic_glass_box/gateway.py:src/magic_glass_box/storage/queries.py:src/magic_glass_box/storage/runs.py:src/magic_glass_box/storage/supervision.py:src/magic_glass_box/storage/work_planning.py:src/magic_glass_box/supervision.py
 # Mutmut 3 accepts module globs or its generated mangled function names. Keep
@@ -83,7 +84,8 @@ mutation-work-planning-execution: require-git
 
 mutation-work-planning-execution-resume: require-git
 	PYTHONDONTWRITEBYTECODE=1 MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
-		$(MUTMUT) resume-scoped-run --max-children 2 \
+		$(MUTMUT) resume-scoped-run \
+		--max-children $(WORK_PLANNING_EXECUTION_MUTATION_WORKERS) \
 		$(WORK_PLANNING_EXECUTION_MUTATION_TARGETS)
 	MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" \
 		$(MUTMUT) export-scoped-cicd-stats \

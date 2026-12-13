@@ -265,6 +265,7 @@ class MutationScoreGateTests(unittest.TestCase):
         self.assertNotIn("\n\t$(PYTHON) scripts/check_mutation_score.py", makefile)
         self.assertIn('MUTMUT ?= "$(PYTHON)" scripts/run_mutmut.py', makefile)
         self.assertIn("MUTMUT_RUN_ARGS ?= --max-children 4", makefile)
+        self.assertIn("WORK_PLANNING_EXECUTION_MUTATION_WORKERS ?= 2\n", makefile)
         self.assertIn('PYTHONPATH=src "$(PYTHON)"', makefile)
         self.assertIn('\n\t"$(PYTHON)" scripts/check_mutation_score.py', makefile)
         self.assertIn(
@@ -352,7 +353,8 @@ class MutationScoreGateTests(unittest.TestCase):
             ),
             mock.patch.dict(sys.modules, {"mutmut.__main__": fake_main}),
         ):
-            runner.main()
+            # Named, because in a campaign sys.argv is the campaign's own.
+            runner.main(["run"])
 
         self.assertEqual(events, ["pin", "scope", "cli"])
 
@@ -660,7 +662,8 @@ class MutationGateDefinitionTests(unittest.TestCase):
             (
                 "PYTHONDONTWRITEBYTECODE=1 "
                 'MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" '
-                "$(MUTMUT) resume-scoped-run --max-children 2 "
+                "$(MUTMUT) resume-scoped-run "
+                "--max-children $(WORK_PLANNING_EXECUTION_MUTATION_WORKERS) "
                 "$(WORK_PLANNING_EXECUTION_MUTATION_TARGETS)",
                 'MGB_MUTMUT_ONLY="$(WORK_PLANNING_EXECUTION_MUTATION_SCOPE)" '
                 "$(MUTMUT) export-scoped-cicd-stats "

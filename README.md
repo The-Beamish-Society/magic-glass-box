@@ -711,6 +711,13 @@ runtime and memory profile are deliberately kept outside the fast `quality`
 check, but a milestone cannot close without the applicable mutation gate
 clearing the floor.
 
+The M20B targets run two workers by default. On a larger host, set
+`WORK_PLANNING_EXECUTION_MUTATION_WORKERS`:
+
+```bash
+make WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12 mutation-work-planning-execution
+```
+
 With the sister repository checked out beside this one, the repeatable live
 transport proof is:
 
