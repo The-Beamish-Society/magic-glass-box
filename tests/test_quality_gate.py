@@ -352,8 +352,12 @@ class MutationScoreGateTests(unittest.TestCase):
                 side_effect=lambda: events.append("scope"),
             ),
             mock.patch.dict(sys.modules, {"mutmut.__main__": fake_main}),
+            # Mutmut runs this suite in the campaign's own process, so the
+            # process arguments are the campaign's and must not be read here.
+            mock.patch.object(
+                sys, "argv", [str(MUTMUT_RUNNER), "resume-scoped-run", "campaign.*"]
+            ),
         ):
-            # Named, because in a campaign sys.argv is the campaign's own.
             runner.main(["run"])
 
         self.assertEqual(events, ["pin", "scope", "cli"])
