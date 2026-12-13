@@ -3776,7 +3776,7 @@ unenforced-storage acknowledgement does not complete M19 either.
 ## Milestone 20: work readiness and human-approved plans
 
 **Status: M20A accepted; M20B implemented and in Five Gates review after its
-second fix round; the M20B mutation gate must be rerun at the accepted commit;
+third fix round; the M20B mutation gate must be rerun at the accepted commit;
 M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
@@ -3990,13 +3990,23 @@ rule on a ruling's resolution, on a correction extension's ruling and plan
 sequence, and on the one subject an advance action may name, and a
 storage-fault retry for every in-flight selection state.
 
+The third round changed no behaviour. The second round's own changes had left
+gaps a test would not notice, and two statements in the documents were wrong.
+The supervision and schema documents now say that a migrated selection still
+awaiting readiness gets a bound planner run, and that a migrated refinement or
+plan fails when its M20A run ended without succeeding as well as while it is
+live. The added tests hold the exhausted-action rule to its own selection and
+version with two selections in one database, show the director completing its
+action for a finished migrated record, and cover a migrated record whose run
+failed and a migrated plan written by a second run.
+
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
 selection is final for its exact pins and is recovered only by a materially
 new selection. `docs/supervision.md` records both decisions with the
 responsibility table.
 
-The local quality baseline after the second fix round executes 2,214 tests in
+The local quality baseline after the third fix round executes 2,223 tests in
 the full sibling-repo layout at 87% aggregate statement-plus-branch coverage;
 the planning director is at 99%, planning storage at 92%, and the planning
 contracts at 99%. Of the lines M20B changes under `src/`, tests execute 96% of
@@ -4013,7 +4023,7 @@ repository. Together they killed 4,982 of that snapshot's 5,838 selected
 mutants (85.34%) with no timeout, suspicious, skipped, or untested outcome.
 One selected function, `_planning_selection_record`, had already changed when
 the candidate was cut. The two fix rounds changed more selected functions,
-added four to the selection, and added one method to the planning director,
+added four to the selection, and added two methods to the planning director,
 which is selected whole. `make mutation-work-planning-execution` must
 therefore be rerun at the accepted commit, with its per-mutant results
 retained, before M20B is accepted. The project sets
