@@ -1164,9 +1164,11 @@ class LegacySelectionTests(PlanningExecutionFixture):
                 )
                 self.assertEqual(failed["runs"], [])
 
-    def test_selected_legacy_selection_gets_a_bound_planner_run(self) -> None:
-        # Nothing was written for it yet, so it is planned like a new selection,
-        # whatever became of its M20A run.
+    def test_selected_legacy_selection_is_refused_its_planner_run(self) -> None:
+        # Nothing was written for it yet, so the director asks for a bound
+        # planner run as it would for a new selection. The profile version the
+        # selection pins was stored at schema 57, which had no planning
+        # submission capability, so admission refuses the run.
         for ending in ("still_live", "succeeded", "failed"):
             with self.subTest(m20a_run=ending):
                 self.setUp()
@@ -1180,12 +1182,30 @@ class LegacySelectionTests(PlanningExecutionFixture):
                 for _tick in range(3):
                     supervisor.tick(wait=True)
 
-                current = database.get_work_planning_selection(legacy["selection_id"])
+                failed = database.get_work_planning_selection(legacy["selection_id"])
+                self.assertEqual((failed["state"], failed["version"]), ("failed", 2))
                 self.assertEqual(
-                    (current["state"], current["version"]), ("selected", 2)
+                    failed["events"][-1]["metadata"],
+                    {
+                        "reason": (
+                            "planner run could not be admitted: work-planning "
+                            "profile lacks its read-only gateway contract"
+                        ),
+                        "run_id": None,
+                    },
                 )
-                self.assertEqual([run["plan_sequence"] for run in current["runs"]], [1])
-                self.assertNotEqual(current["runs"][0]["run_id"], legacy["run_id"])
+                self.assertEqual(failed["runs"], [])
+                self.assertEqual(
+                    failed["responsibility"],
+                    {
+                        "kind": "selector",
+                        "subject": "legacy-operator",
+                        "next_action": "inspect_failure",
+                    },
+                )
+                self.assertEqual(
+                    self.legacy_planning_actions(database), [(1, "succeeded")]
+                )
 
     def test_approved_legacy_selection_is_left_exactly_as_admitted(self) -> None:
         database, legacy = self.migrate("approved")

@@ -246,9 +246,12 @@ the selection, because a correction needs the bound run that wrote the plan.
 While that run is live, or once it has ended any other way, the selection
 fails.
 
-A migrated selection that is still `selected` has nothing written for it yet.
-It is not failed: it gets a bound planner run like a new selection, whatever
-became of its M20A run.
+A migrated selection that is still `selected` has nothing written for it yet,
+so the director asks for its planner run as it would for a new selection,
+whatever became of its M20A run. Admission refuses that run: the profile
+version the selection pins was stored at schema 57, which had no planning
+submission capability, so it cannot carry the planner's gateway contract. The
+selection fails with the refusal as its cause.
 
 The director's wait has no deadline of its own. A planner run that cannot be
 launched stays `queued` with its exhausted `run.execute` action retained for

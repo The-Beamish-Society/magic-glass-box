@@ -65,7 +65,11 @@ LEGACY_SOURCE_REVISION = "b" * 40
 
 
 def build_schema_57_planning_database(
-    path: Path, *, final_state: str = "approved", plan_by_second_run: bool = False
+    path: Path,
+    *,
+    final_state: str = "approved",
+    plan_by_second_run: bool = False,
+    planner_has_m20b_contract: bool = False,
 ) -> dict[str, str]:
     """Create a real schema-57 database holding one M20A planning selection.
 
@@ -75,6 +79,13 @@ def build_schema_57_planning_database(
     and the selection is left in `final_state`. Schema 57 did not require the
     plan to come from the run that wrote the readiness assessment;
     `plan_by_second_run` gives the plan a planner run of its own.
+
+    The planner profile is one schema 57 could store: read-only, with no
+    planning submission capability, because schema 57 had none.
+    `planner_has_m20b_contract` gives it the schema-58 gateway contract
+    instead. No schema-57 database held such a profile; the option exists so
+    that tests of the rebuilt tables can carry the migrated selection through
+    schema-58 planning.
     """
 
     steps = {
@@ -148,8 +159,11 @@ def build_schema_57_planning_database(
                     gateway_capabilities=(
                         [
                             "run.describe",
-                            "planning.readiness.submit",
-                            "planning.plan.submit",
+                            *(
+                                ["planning.readiness.submit", "planning.plan.submit"]
+                                if planner_has_m20b_contract
+                                else []
+                            ),
                         ]
                         if planner
                         else []
@@ -187,10 +201,40 @@ def build_schema_57_planning_database(
             expected_version=0,
             changed_by=operator["id"],
         )
-        with mock.patch.object(
-            legacy,
-            "get_work_planning_selection",
-            return_value={"stored": True},
+        stored_profile_spec = legacy._planning_profile_spec
+
+        def profile_spec_as_schema_57_read_it(
+            row: sqlite3.Row, *, role: str
+        ) -> AgentProfileSpec:
+            # Schema 57 asked a planner profile only for a read-only workspace.
+            # The current selection writer also asks for the gateway contract,
+            # which stores nothing, so it is shown a profile that has it.
+            spec = stored_profile_spec(row, role=role)
+            if role != "planner" or planner_has_m20b_contract:
+                return spec
+            return AgentProfileSpec.create(
+                image=spec.image,
+                command=list(spec.command),
+                workspace_mode=spec.workspace_mode.value,
+                network_mode="gateway_only",
+                gateway_capabilities=[
+                    "run.describe",
+                    "planning.readiness.submit",
+                    "planning.plan.submit",
+                ],
+            )
+
+        with (
+            mock.patch.object(
+                legacy,
+                "get_work_planning_selection",
+                return_value={"stored": True},
+            ),
+            mock.patch.object(
+                legacy,
+                "_planning_profile_spec",
+                side_effect=profile_spec_as_schema_57_read_it,
+            ),
         ):
             legacy.select_work_item_for_planning(
                 project_key="legacy-planning",

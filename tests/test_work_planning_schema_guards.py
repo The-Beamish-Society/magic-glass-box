@@ -926,8 +926,12 @@ class MigratedSchemaGuardTests(SchemaGuardCases, PlanningExecutionFixture):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.database_path = self.root / "control-plane.db"
+        # The guard cases plan with the migrated selection, so its planner
+        # profile is given the schema-58 contract no schema-57 profile had.
         self.legacy = build_schema_57_planning_database(
-            self.database_path, final_state="selected"
+            self.database_path,
+            final_state="selected",
+            planner_has_m20b_contract=True,
         )
         self.database = Database(self.database_path)
         self.assertEqual(self.database.initialize()["schema_version"], 58)
