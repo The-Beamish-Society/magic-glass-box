@@ -825,16 +825,26 @@ class LegacySelectionTests(PlanningExecutionFixture):
         *,
         exit_code: int = 0,
         plan_author: bool = False,
+        cancelled: bool = False,
     ) -> None:
         """End an M20A planner run through the current writers.
 
         The run is the one that wrote the readiness assessment, or with
         `plan_author` the one that wrote the plan; they differ only when the
-        fixture gave the plan a second run.
+        fixture gave the plan a second run. With `cancelled` the operator asks
+        for the run to stop before its attempt ends, so it ends cancelled
+        whatever the exit code.
         """
 
         run_id = legacy["plan_run_id" if plan_author else "run_id"]
         attempt_id = legacy["plan_attempt_id" if plan_author else "attempt_id"]
+        if cancelled:
+            database.request_run_cancellation(
+                run_id,
+                requested_by=legacy["operator_id"],
+                expected_run_version=database.get_run(run_id)["version"],
+                reason="operator stopped the M20A planner",
+            )
         workspace = self.root / f"legacy-workspace-{attempt_id}"
         workspace.mkdir()
         (workspace / "README.md").write_text("unchanged\n", encoding="utf-8")
@@ -850,7 +860,7 @@ class LegacySelectionTests(PlanningExecutionFixture):
         )
         self.assertEqual(
             database.get_run(run_id)["state"],
-            "failed" if exit_code else "succeeded",
+            "cancelled" if cancelled else "failed" if exit_code else "succeeded",
         )
 
     def legacy_planning_actions(self, database: Database) -> list[tuple[object, ...]]:
@@ -1124,20 +1134,28 @@ class LegacySelectionTests(PlanningExecutionFixture):
         self,
     ) -> None:
         # Only a refinement or plan whose M20A run succeeded is left for its
-        # person. A failed run leaves nothing to wait for, and a selection
-        # that is ready or has changes requested needs a bound run either way.
-        for final_state, exit_code in (
-            ("needs_refinement", 1),
-            ("planned", 1),
-            ("ready", 0),
-            ("ready", 1),
-            ("changes_requested", 0),
-            ("changes_requested", 1),
+        # person. A failed or cancelled run leaves nothing to wait for, and a
+        # selection that is ready or has changes requested needs a bound run
+        # either way.
+        for final_state, ending in (
+            ("needs_refinement", "failed"),
+            ("needs_refinement", "cancelled"),
+            ("planned", "failed"),
+            ("planned", "cancelled"),
+            ("ready", "succeeded"),
+            ("ready", "failed"),
+            ("changes_requested", "succeeded"),
+            ("changes_requested", "failed"),
         ):
-            with self.subTest(final_state=final_state, exit_code=exit_code):
+            with self.subTest(final_state=final_state, m20a_run=ending):
                 self.setUp()
                 database, legacy = self.migrate(final_state)
-                self.finish_legacy_planner_run(database, legacy, exit_code=exit_code)
+                self.finish_legacy_planner_run(
+                    database,
+                    legacy,
+                    exit_code=0 if ending == "succeeded" else 143,
+                    cancelled=ending == "cancelled",
+                )
                 before = database.get_work_planning_selection(legacy["selection_id"])
                 self.assertEqual(before["state"], final_state)
                 supervisor = self.legacy_supervisor(database)
