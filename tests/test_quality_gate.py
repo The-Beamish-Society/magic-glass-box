@@ -30,6 +30,7 @@ DEVELOPMENT_LOCK = ROOT / "requirements-development.lock"
 RUNTIME_DOCKERFILE = ROOT / "docker" / "runtime-proof.Dockerfile"
 DOCKERIGNORE = ROOT / ".dockerignore"
 INFERENCE_CONNECTORS = ROOT / "docs" / "inference-connectors.md"
+M20B_MUTATION_ATTESTATIONS = ROOT / "attestations" / "mutation"
 
 # The M20B mutation gate, written out once. The Makefile must name exactly these
 # source files and exactly these Mutmut target patterns: adding or removing one
@@ -113,16 +114,14 @@ MUTMUT_OUTCOME_BY_EXIT_CODE = {
 }
 
 
-def assert_required_quality_aggregator(workflow: str) -> None:
-    """Require one fail-closed check that depends on every other CI job."""
-
+def quality_workflow_jobs(workflow: str) -> dict[str, str]:
     jobs_document = workflow.split("\njobs:\n", maxsplit=1)
     if len(jobs_document) != 2:
         raise AssertionError("quality workflow must define jobs")
     matches = list(
         re.finditer(r"(?m)^  (?P<name>[A-Za-z0-9_-]+):\s*$", jobs_document[1])
     )
-    jobs = {
+    return {
         match.group("name"): jobs_document[1][
             match.start() : (
                 matches[index + 1].start()
@@ -132,6 +131,12 @@ def assert_required_quality_aggregator(workflow: str) -> None:
         ]
         for index, match in enumerate(matches)
     }
+
+
+def assert_required_quality_aggregator(workflow: str) -> None:
+    """Require one fail-closed check that depends on every other CI job."""
+
+    jobs = quality_workflow_jobs(workflow)
     if "quality" not in jobs or len(jobs) < 2:
         raise AssertionError("quality must be a dedicated aggregate job")
     aggregate = jobs["quality"]
@@ -148,6 +153,11 @@ def assert_required_quality_aggregator(workflow: str) -> None:
     )
     if dependencies != set(jobs) - {"quality"}:
         raise AssertionError("quality aggregate must depend on every other job")
+    for name, job in jobs.items():
+        if name != "quality" and re.search(
+            r"(?m)^\s+continue-on-error:\s*true\s*$", job
+        ):
+            raise AssertionError(f"required job {name} must propagate every failure")
     for required in (
         "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}",
         '!= "success"',
@@ -155,6 +165,24 @@ def assert_required_quality_aggregator(workflow: str) -> None:
     ):
         if required not in aggregate:
             raise AssertionError(f"quality aggregate is missing {required}")
+
+
+def quality_aggregator_script(workflow: str) -> str:
+    aggregate = quality_workflow_jobs(workflow)["quality"]
+    marker = "        run: |\n"
+    if marker not in aggregate:
+        raise AssertionError("quality aggregate must have an executable run step")
+    script_lines: list[str] = []
+    for line in aggregate.split(marker, maxsplit=1)[1].splitlines():
+        if line.startswith("          "):
+            script_lines.append(line[10:])
+        elif not line:
+            script_lines.append("")
+        else:
+            break
+    if not script_lines:
+        raise AssertionError("quality aggregate run step must not be empty")
+    return "\n".join(script_lines) + "\n"
 
 
 MUTMUT_OUTCOMES = (
@@ -397,6 +425,107 @@ class MutationScoreGateTests(unittest.TestCase):
                 + "    steps:\n"
                 + "      - run: exit 1\n"
             )
+
+    def test_github_quality_aggregator_propagates_every_terminal_failure(
+        self,
+    ) -> None:
+        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        script = quality_aggregator_script(workflow)
+        bash = shutil.which("bash")
+        self.assertIsNotNone(bash)
+
+        def run(results: dict[str, str]) -> subprocess.CompletedProcess[str]:
+            environment = {
+                **os.environ,
+                "MGB_REQUIRED_JOB_RESULTS": json.dumps(
+                    {name: {"result": result} for name, result in results.items()}
+                ),
+            }
+            return subprocess.run(  # noqa: S603 - fixed shell and tracked script
+                [bash, "-eu", "-o", "pipefail", "-c", script],
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                capture_output=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+
+        self.assertEqual(run({"checks": "success"}).returncode, 0)
+        for result in ("failure", "skipped", "cancelled"):
+            with self.subTest(result=result):
+                failed = run({"checks": result})
+                self.assertEqual(failed.returncode, 1)
+                self.assertIn("checks", failed.stdout)
+                self.assertIn(result, failed.stdout)
+
+    def test_github_required_jobs_cannot_mask_step_failures(self) -> None:
+        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        masked = workflow.replace(
+            "        run: make quality PYTHON=python",
+            "        continue-on-error: true\n        run: make quality PYTHON=python",
+        )
+
+        with self.assertRaisesRegex(AssertionError, "must propagate every failure"):
+            assert_required_quality_aggregator(masked)
+
+    def test_satisfied_mutation_attestation_must_match_current_inputs(self) -> None:
+        attestations = sorted(
+            M20B_MUTATION_ATTESTATIONS.glob("m20b-pinned-planner-execution-v*.json")
+        )
+        if not attestations:
+            self.skipTest("tracked attestations are outside Mutmut campaign inputs")
+        configuration = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        roots = [
+            str(value).rstrip("/")
+            for value in (
+                *configuration["tool"]["mutmut"]["source_paths"],
+                *configuration["tool"]["mutmut"]["also_copy"],
+            )
+        ]
+        git = shutil.which("git")
+        self.assertIsNotNone(git)
+        for path in attestations:
+            with self.subTest(attestation=path.name):
+                attestation = json.loads(path.read_text(encoding="utf-8"))
+                changed = subprocess.run(  # noqa: S603 - fixed git inspection
+                    [
+                        git,
+                        "diff",
+                        "--name-only",
+                        f"{attestation['campaign_commit']}..HEAD",
+                        "--",
+                    ],
+                    cwd=ROOT,
+                    check=True,
+                    capture_output=True,
+                    encoding="utf-8",
+                    timeout=30,
+                ).stdout.splitlines()
+                changed_inputs = sorted(
+                    name
+                    for name in changed
+                    if any(
+                        name == root or name.startswith(root + "/") for root in roots
+                    )
+                )
+
+                if attestation["roadmap_gate"]["satisfied"]:
+                    self.assertEqual(
+                        changed_inputs,
+                        [],
+                        "a satisfied mutation attestation must describe current inputs",
+                    )
+                else:
+                    self.assertTrue(changed_inputs)
+                    self.assertEqual(
+                        attestation["roadmap_gate"]["status"],
+                        "invalidated_by_later_campaign_input_changes",
+                    )
+                    self.assertNotIn(
+                        "remain byte-identical",
+                        attestation["input_boundary"]["statement"],
+                    )
 
     def test_mutmut_runner_pins_pyjwt_crypto_before_entering_mutmut(self) -> None:
         spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)

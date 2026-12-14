@@ -4066,6 +4066,28 @@ real Mutmut campaign. The internal-audit fixes to responsibility labelling and
 resolved-ruling immutability were each observed failing before their focused
 tests passed.
 
+The closing Five Gates daemon run on `b49677f9` confirmed the authority,
+correctness, and bounded-recovery fixes at level 5 and closed the unbounded
+planner-launch and missing attempt-provenance findings. It also established
+that the first tracked mutation attestation was not current-head evidence:
+`f9c0afd` changed the copied roadmap immediately after the campaign at
+`afda9e2`, and later remediation changed six more copied inputs. Attestation v1
+is therefore retained only as a historical result, marks the current roadmap
+gate unsatisfied, and may not certify M20B. A repository test now refuses any
+attestation that claims satisfaction while a tracked campaign input differs
+from its campaign commit.
+
+The same daemon round supplied seven surviving fault injections. Executing the
+inline CI aggregate now proves that `failure`, `skipped`, and `cancelled` job
+results all exit nonzero, while the workflow contract rejects a required job
+that masks a step with `continue-on-error`. Planning-supervision tests now pin
+the newest correction binding, the exact run version, the launch sweep's
+per-discovery limit, and the shared launch/advance sweep budget. Each supplied
+mutant was replayed independently and killed. These tests and this roadmap are
+campaign inputs, so an exact-head mutation campaign remains required after the
+closing remediation is committed; only a new attestation outside the input set
+may satisfy the gate.
+
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,
 but selection is only an admission fact: it does not authorize implementation.

@@ -69,6 +69,48 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         self.assertIsNone(event["actor_attempt_id"])
         return failed
 
+    def exhaust_actions(
+        self, action_ids: set[str], *, error_code: str = "StorageError"
+    ) -> dict[str, dict[str, object]]:
+        """Exhaust exact pending actions without depending on claim order."""
+
+        remaining = set(action_ids)
+        claimed_actions: dict[str, dict[str, object]] = {}
+        while remaining:
+            claimed = self.database.claim_supervisor_action(
+                owner_id="failing-supervisor", lease_seconds=60
+            )
+            self.assertIsNotNone(claimed)
+            if claimed["id"] in remaining:
+                claimed_actions[claimed["id"]] = claimed
+                remaining.remove(claimed["id"])
+            else:
+                self.database.complete_supervisor_action(
+                    claimed["id"],
+                    owner_id="failing-supervisor",
+                    expected_version=claimed["version"],
+                )
+        return {
+            action_id: self.database.fail_supervisor_action(
+                action_id,
+                owner_id="failing-supervisor",
+                expected_version=action["version"],
+                error_code=error_code,
+                retryable=False,
+            )
+            for action_id, action in claimed_actions.items()
+        }
+
+    def run_actions(self, run_ids: set[str]) -> list[dict[str, object]]:
+        return sorted(
+            (
+                action
+                for action in self.database.list_supervisor_actions()
+                if action["kind"] == "run.execute" and action["run_id"] in run_ids
+            ),
+            key=lambda action: (action["run_id"], action["subject_version"]),
+        )
+
     def test_pin_change_before_the_initial_planner_run_fails_the_selection(
         self,
     ) -> None:
@@ -219,6 +261,12 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
             for action in self.database.list_supervisor_actions()
             if action["kind"] == "run.execute" and action["run_id"] == run["run_id"]
         )
+        self.assertEqual(launch["state"], "pending")
+        current = self.current(bound)
+        self.assertEqual(
+            (current["state"], current["version"]),
+            (bound["state"], bound["version"]),
+        )
         launch_clock = datetime.fromisoformat(launch["available_at"])
         for attempt, seconds in enumerate((0, 5, 35, 335), start=1):
             now = (launch_clock + timedelta(seconds=seconds)).isoformat(
@@ -270,23 +318,111 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         )
         self.assertEqual(failed["events"][-1]["actor_run_id"], run["run_id"])
 
-    def test_non_exhausted_planner_launch_keeps_the_selection_in_flight(self) -> None:
-        selected = self.select()
+    def test_exhausted_latest_correction_launch_fails_the_selection(self) -> None:
+        _director, planned = self.drive_to_planned()
+        changes = self.request_plan_changes(planned, round_number=1)
         PlanningDirector(ControlPlane(self.database)).advance(
-            selected["id"], expected_version=selected["version"]
+            changes["id"], expected_version=changes["version"]
         )
-        bound = self.current(selected)
-        [run] = bound["runs"]
+        correcting = self.current(changes)
+        self.assertEqual(
+            [(run["plan_sequence"], run["state"]) for run in correcting["runs"]],
+            [(1, "succeeded"), (2, "queued")],
+        )
+        correction = correcting["runs"][-1]
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        [launch] = self.run_actions({correction["run_id"]})
+        [exhausted] = self.exhaust_actions({launch["id"]}).values()
 
         self.database.enqueue_supervisor_actions(max_candidates=160)
 
-        launch = next(
-            action
-            for action in self.database.list_supervisor_actions()
-            if action["kind"] == "run.execute" and action["run_id"] == run["run_id"]
+        failed = self.current(correcting)
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(
+            failed["events"][-1]["metadata"],
+            {
+                "reason": "planner run launch supervisor action was exhausted",
+                "run_id": correction["run_id"],
+                "action_id": exhausted["id"],
+                "error_code": "StorageError",
+            },
         )
-        self.assertEqual(launch["state"], "pending")
-        self.assertEqual(self.current(bound), bound)
+
+    def test_stale_exhausted_launch_does_not_fail_a_requeued_run(self) -> None:
+        bound = self.bind_planner_run(self.select())
+        [run] = bound["runs"]
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        [launch] = self.run_actions({run["run_id"]})
+        self.exhaust_actions({launch["id"]})
+        with closing(self.database.connect()) as connection:
+            connection.execute(
+                "UPDATE runs SET version = version + 1, updated_at = ? "
+                "WHERE id = ? AND version = 1 AND state = 'queued'",
+                (self.database.now(), run["run_id"]),
+            )
+            connection.commit()
+
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+
+        current = self.current(bound)
+        self.assertEqual(
+            (current["state"], current["version"]),
+            (bound["state"], bound["version"]),
+        )
+        self.assertEqual(
+            [
+                (action["subject_version"], action["state"])
+                for action in self.run_actions({run["run_id"]})
+            ],
+            [(1, "exhausted"), (2, "pending")],
+        )
+
+    def test_exhausted_launch_sweep_is_bounded_per_discovery(self) -> None:
+        first = self.bind_planner_run(self.select())
+        second = self.bind_planner_run(
+            self.select_other_work_item("PLAN-EXEC-LAUNCH-2")
+        )
+        run_ids = {item["runs"][-1]["run_id"] for item in (first, second)}
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        launches = self.run_actions(run_ids)
+        self.assertEqual(len(launches), 2)
+        self.exhaust_actions({action["id"] for action in launches})
+
+        self.database.enqueue_supervisor_actions(
+            max_candidates=ACTION_DISCOVERY_STREAMS
+        )
+
+        self.assertEqual(
+            sorted(self.current(item)["state"] for item in (first, second)),
+            ["failed", "selected"],
+        )
+        self.database.enqueue_supervisor_actions(
+            max_candidates=ACTION_DISCOVERY_STREAMS
+        )
+        self.assertEqual(
+            [self.current(item)["state"] for item in (first, second)],
+            ["failed", "failed"],
+        )
+
+    def test_launch_and_advance_failures_share_one_discovery_budget(self) -> None:
+        launch_stranded = self.bind_planner_run(self.select())
+        advance_stranded = self.select_other_work_item("PLAN-EXEC-ADVANCE-2")
+        run_id = launch_stranded["runs"][-1]["run_id"]
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        [launch] = self.run_actions({run_id})
+        [advance] = self.planning_actions(advance_stranded["id"])
+        self.exhaust_actions({launch["id"], advance["id"]})
+
+        self.database.enqueue_supervisor_actions(
+            max_candidates=ACTION_DISCOVERY_STREAMS
+        )
+
+        self.assertEqual(self.current(launch_stranded)["state"], "failed")
+        self.assertEqual(self.current(advance_stranded)["state"], "selected")
+        self.database.enqueue_supervisor_actions(
+            max_candidates=ACTION_DISCOVERY_STREAMS
+        )
+        self.assertEqual(self.current(advance_stranded)["state"], "failed")
 
     def test_planning_action_abandoned_four_times_fails_the_selection(self) -> None:
         selected = self.select()
