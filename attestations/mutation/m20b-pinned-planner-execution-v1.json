@@ -20,6 +20,7 @@
   "campaign_log_sha256": "06944252ecc974dadd795d85122a176b1549835f6055d423e36e13167721dcfb",
   "artifact_location": "docs/internal/m20b-mutmut-results/afda9e2/",
   "artifact_location_status": "operator-retained and gitignored",
+  "superseded_by_version": 2,
   "roadmap_gate": {
     "statement_at_campaign_commit": "The M20B mutation gate must be rerun at the accepted commit.",
     "satisfied_at_campaign_commit": true,

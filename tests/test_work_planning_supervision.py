@@ -424,6 +424,37 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         )
         self.assertEqual(self.current(advance_stranded)["state"], "failed")
 
+    def test_launch_failures_partially_consume_the_advance_budget(self) -> None:
+        launch_stranded = self.bind_planner_run(self.select())
+        advance_stranded = [
+            self.select_other_work_item("PLAN-EXEC-ADVANCE-3"),
+            self.select_other_work_item("PLAN-EXEC-ADVANCE-4"),
+        ]
+        run_id = launch_stranded["runs"][-1]["run_id"]
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        [launch] = self.run_actions({run_id})
+        advances = [
+            self.planning_actions(selection["id"])[0] for selection in advance_stranded
+        ]
+        self.exhaust_actions({launch["id"], *(action["id"] for action in advances)})
+
+        self.database.enqueue_supervisor_actions(
+            max_candidates=2 * ACTION_DISCOVERY_STREAMS
+        )
+
+        self.assertEqual(self.current(launch_stranded)["state"], "failed")
+        self.assertEqual(
+            sorted(self.current(selection)["state"] for selection in advance_stranded),
+            ["failed", "selected"],
+        )
+        self.database.enqueue_supervisor_actions(
+            max_candidates=ACTION_DISCOVERY_STREAMS
+        )
+        self.assertEqual(
+            [self.current(selection)["state"] for selection in advance_stranded],
+            ["failed", "failed"],
+        )
+
     def test_planning_action_abandoned_four_times_fails_the_selection(self) -> None:
         selected = self.select()
         self.database.enqueue_supervisor_actions(max_candidates=160)

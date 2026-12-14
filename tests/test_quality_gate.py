@@ -154,10 +154,18 @@ def assert_required_quality_aggregator(workflow: str) -> None:
     if dependencies != set(jobs) - {"quality"}:
         raise AssertionError("quality aggregate must depend on every other job")
     for name, job in jobs.items():
-        if name != "quality" and re.search(
-            r"(?m)^\s+continue-on-error:\s*true\s*$", job
+        if re.search(r"(?im)^\s+continue-on-error:\s*true(?:\s+#.*)?\s*$", job):
+            raise AssertionError(f"required job {name} must propagate every failure")
+        if re.search(
+            r"(?im)^\s+if:\s*(?:false|\$\{\{\s*false\s*\}\})"
+            r"(?:\s+#.*)?\s*$",
+            job,
         ):
             raise AssertionError(f"required job {name} must propagate every failure")
+    if not re.search(
+        r"(?m)^\s+run:\s*make quality PYTHON=python(?:\s+#.*)?$", jobs["checks"]
+    ):
+        raise AssertionError("required job checks must propagate every failure")
     for required in (
         "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}",
         '!= "success"',
@@ -183,6 +191,158 @@ def quality_aggregator_script(workflow: str) -> str:
     if not script_lines:
         raise AssertionError("quality aggregate run step must not be empty")
     return "\n".join(script_lines) + "\n"
+
+
+def assert_m20b_mutation_attestations(
+    attestations: dict[int, dict[str, object]],
+    *,
+    current_input_count: int,
+    current_input_sha256: str,
+) -> None:
+    """Validate the current M20B evidence chain."""
+
+    if not attestations:
+        raise AssertionError("M20B mutation evidence must not be empty")
+    versions = sorted(attestations)
+    if versions[0] != 1 or any(
+        right != left + 1 for left, right in zip(versions, versions[1:], strict=False)
+    ):
+        raise AssertionError("M20B mutation attestations must be contiguous")
+    for left, right in zip(versions, versions[1:], strict=False):
+        if attestations[left].get("superseded_by_version") != right:
+            raise AssertionError("M20B mutation evidence chain is broken")
+
+    latest_version = versions[-1]
+    latest = attestations[latest_version]
+    latest_gate = latest.get("roadmap_gate")
+    if not isinstance(latest_gate, dict):
+        raise AssertionError("M20B mutation evidence must state the roadmap gate")
+    satisfied_versions: list[int] = []
+    for version in versions:
+        gate = attestations[version].get("roadmap_gate")
+        if not isinstance(gate, dict) or not isinstance(gate.get("satisfied"), bool):
+            raise AssertionError("M20B mutation evidence must state satisfaction")
+        if gate["satisfied"]:
+            satisfied_versions.append(version)
+        elif gate.get("status") != "invalidated_by_later_campaign_input_changes":
+            raise AssertionError("unsatisfied M20B evidence must name invalidation")
+
+    successor = latest.get("superseded_by_version")
+    pending = latest.get("next_campaign_pending") is True
+    if successor is not None:
+        if successor != latest_version + 1 or not pending or satisfied_versions:
+            raise AssertionError("pending M20B evidence must name its next version")
+        return
+    if pending or satisfied_versions != [latest_version]:
+        raise AssertionError("the latest M20B mutation evidence must be current")
+    if latest_gate.get("status") != "satisfied_by_exact_head_campaign":
+        raise AssertionError("current M20B evidence must satisfy the exact-head gate")
+
+    campaign_commit = latest.get("campaign_commit")
+    if (
+        not isinstance(campaign_commit, str)
+        or re.fullmatch(r"[0-9a-f]{40}", campaign_commit) is None
+    ):
+        raise AssertionError("current M20B evidence must name an exact commit")
+    inputs = latest.get("campaign_inputs")
+    if not isinstance(inputs, dict):
+        raise AssertionError("current M20B evidence must describe its inputs")
+    if inputs.get("file_count") != current_input_count:
+        raise AssertionError("current M20B evidence input count is stale")
+    if inputs.get("record_sha256") != current_input_sha256:
+        raise AssertionError("current M20B evidence input digest is stale")
+    if inputs.get("changed_from_campaign_commit") != 0:
+        raise AssertionError("current M20B evidence has changed inputs")
+    if inputs.get("missing_from_campaign_commit") != 0:
+        raise AssertionError("current M20B evidence has missing inputs")
+
+    timing = latest.get("campaign_timing")
+    if not isinstance(timing, dict) or timing.get("exit_code") != 0:
+        raise AssertionError("current M20B campaign must exit successfully")
+    result = latest.get("result")
+    if not isinstance(result, dict):
+        raise AssertionError("current M20B evidence must contain results")
+    counts = [result.get(name) for name in ("killed", "survived", "other_outcomes")]
+    if not all(isinstance(value, int) and value >= 0 for value in counts):
+        raise AssertionError("current M20B outcome counts must be non-negative")
+    killed, survived, other = counts
+    total = result.get("total")
+    if not isinstance(total, int) or total <= 0 or total != killed + survived + other:
+        raise AssertionError("current M20B outcome totals are inconsistent")
+    generated = result.get("generated")
+    if not isinstance(generated, int) or generated < total:
+        raise AssertionError("current M20B generated count is inconsistent")
+    if other != 0:
+        raise AssertionError("current M20B campaign has incomplete outcomes")
+    score = result.get("score_percent")
+    required = result.get("required_percent")
+    if score != f"{100 * killed / total:.2f}":
+        raise AssertionError("current M20B mutation score is inconsistent")
+    try:
+        passes_floor = float(score) >= float(required)
+    except (TypeError, ValueError) as error:
+        raise AssertionError("current M20B mutation floor is invalid") from error
+    if not passes_floor:
+        raise AssertionError("current M20B mutation score is below its floor")
+    for field in (
+        "campaign_log_sha256",
+        "artifact_inventory_sha256",
+    ):
+        digest = latest.get(field)
+        if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
+            raise AssertionError(f"current M20B evidence has invalid {field}")
+    stats_digest = result.get("stats_sha256")
+    if (
+        not isinstance(stats_digest, str)
+        or re.fullmatch(r"[0-9a-f]{64}", stats_digest) is None
+    ):
+        raise AssertionError("current M20B evidence has an invalid statistics digest")
+
+
+def tracked_mutation_campaign_inputs() -> dict[str, str]:
+    """Return the current tracked inputs using Mutmut 3.8.1's copy roots."""
+
+    configuration = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    roots = {
+        str(value).rstrip("/")
+        for value in (
+            *configuration["tool"]["mutmut"]["source_paths"],
+            *configuration["tool"]["mutmut"]["also_copy"],
+            "pyproject.toml",
+            "uv.lock",
+        )
+    }
+    git = shutil.which("git")
+    if git is None:
+        raise AssertionError("Git is required to enumerate tracked campaign inputs")
+    tracked = (
+        subprocess.run(  # noqa: S603 - fixed git inspection
+            [git, "ls-files", "-z"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            timeout=30,
+        )
+        .stdout.decode("utf-8")
+        .split("\0")
+    )
+    selected = sorted(
+        name
+        for name in tracked
+        if name
+        and any(name == root or name.startswith(root + "/") for root in roots)
+        and "__pycache__" not in Path(name).parts
+        and Path(name).name != ".DS_Store"
+    )
+    return {
+        name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest()
+        for name in selected
+    }
+
+
+def campaign_input_record_sha256(files: dict[str, str]) -> str:
+    payload = json.dumps({"files": files}, indent=2, sort_keys=True) + "\n"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 MUTMUT_OUTCOMES = (
@@ -461,13 +621,97 @@ class MutationScoreGateTests(unittest.TestCase):
 
     def test_github_required_jobs_cannot_mask_step_failures(self) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        masked = workflow.replace(
-            "        run: make quality PYTHON=python",
-            "        continue-on-error: true\n        run: make quality PYTHON=python",
-        )
+        masked_workflows = {
+            "aggregate continue-on-error": workflow.replace(
+                "        shell: bash",
+                "        continue-on-error: true\n        shell: bash",
+            ),
+            "commented continue-on-error": workflow.replace(
+                "        run: make quality PYTHON=python",
+                "        continue-on-error: true  # keep going\n"
+                "        run: make quality PYTHON=python",
+            ),
+            "disabled aggregate step": workflow.replace(
+                "        shell: bash",
+                "        if: false\n        shell: bash",
+            ),
+            "masked make command": workflow.replace(
+                "        run: make quality PYTHON=python",
+                "        run: make quality PYTHON=python || true",
+            ),
+        }
 
-        with self.assertRaisesRegex(AssertionError, "must propagate every failure"):
-            assert_required_quality_aggregator(masked)
+        for name, masked in masked_workflows.items():
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(AssertionError, "must propagate every failure"),
+            ):
+                assert_required_quality_aggregator(masked)
+
+    def test_mutation_attestation_contract_rejects_invalid_evidence(self) -> None:
+        paths = sorted(
+            M20B_MUTATION_ATTESTATIONS.glob("m20b-pinned-planner-execution-v*.json")
+        )
+        attestations = {
+            int(path.stem.rsplit("-v", maxsplit=1)[1]): json.loads(
+                path.read_text(encoding="utf-8")
+            )
+            for path in paths
+        }
+        current = attestations[max(attestations)]
+        current["roadmap_gate"] = {
+            "statement_at_campaign_commit": "test fixture",
+            "satisfied": True,
+            "status": "satisfied_by_exact_head_campaign",
+        }
+        current.pop("superseded_by_version", None)
+        current.pop("next_campaign_pending", None)
+        current_count = current["campaign_inputs"]["file_count"]
+        current_sha256 = current["campaign_inputs"]["record_sha256"]
+
+        def changed(mutator: object) -> dict[int, dict[str, object]]:
+            candidate = json.loads(json.dumps(attestations))
+            mutator(candidate[max(candidate)])
+            return {int(version): value for version, value in candidate.items()}
+
+        invalid = {
+            "input count": changed(
+                lambda item: item["campaign_inputs"].__setitem__(
+                    "file_count", current_count - 1
+                )
+            ),
+            "input digest": changed(
+                lambda item: item["campaign_inputs"].__setitem__(
+                    "record_sha256", "0" * 64
+                )
+            ),
+            "failed campaign": changed(
+                lambda item: item["campaign_timing"].__setitem__("exit_code", 1)
+            ),
+            "inconsistent totals": changed(
+                lambda item: item["result"].__setitem__("killed", 4529)
+            ),
+            "below floor": changed(
+                lambda item: item["result"].update(
+                    killed=4000,
+                    survived=2194,
+                    score_percent="64.58",
+                )
+            ),
+            "missing current attestation": {
+                version: value
+                for version, value in attestations.items()
+                if version != max(attestations)
+            },
+        }
+
+        for name, candidate in invalid.items():
+            with self.subTest(name=name), self.assertRaises(AssertionError):
+                assert_m20b_mutation_attestations(
+                    candidate,
+                    current_input_count=current_count,
+                    current_input_sha256=current_sha256,
+                )
 
     def test_satisfied_mutation_attestation_must_match_current_inputs(self) -> None:
         attestations = sorted(
@@ -475,57 +719,21 @@ class MutationScoreGateTests(unittest.TestCase):
         )
         if not attestations:
             self.skipTest("tracked attestations are outside Mutmut campaign inputs")
-        configuration = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
-        roots = [
-            str(value).rstrip("/")
-            for value in (
-                *configuration["tool"]["mutmut"]["source_paths"],
-                *configuration["tool"]["mutmut"]["also_copy"],
-            )
-        ]
-        git = shutil.which("git")
-        self.assertIsNotNone(git)
+        inputs = tracked_mutation_campaign_inputs()
+        self.assertIn("pyproject.toml", inputs)
+        self.assertIn("uv.lock", inputs)
+        parsed: dict[int, dict[str, object]] = {}
         for path in attestations:
-            with self.subTest(attestation=path.name):
-                attestation = json.loads(path.read_text(encoding="utf-8"))
-                changed = subprocess.run(  # noqa: S603 - fixed git inspection
-                    [
-                        git,
-                        "diff",
-                        "--name-only",
-                        f"{attestation['campaign_commit']}..HEAD",
-                        "--",
-                    ],
-                    cwd=ROOT,
-                    check=True,
-                    capture_output=True,
-                    encoding="utf-8",
-                    timeout=30,
-                ).stdout.splitlines()
-                changed_inputs = sorted(
-                    name
-                    for name in changed
-                    if any(
-                        name == root or name.startswith(root + "/") for root in roots
-                    )
-                )
-
-                if attestation["roadmap_gate"]["satisfied"]:
-                    self.assertEqual(
-                        changed_inputs,
-                        [],
-                        "a satisfied mutation attestation must describe current inputs",
-                    )
-                else:
-                    self.assertTrue(changed_inputs)
-                    self.assertEqual(
-                        attestation["roadmap_gate"]["status"],
-                        "invalidated_by_later_campaign_input_changes",
-                    )
-                    self.assertNotIn(
-                        "remain byte-identical",
-                        attestation["input_boundary"]["statement"],
-                    )
+            match = re.fullmatch(
+                r"m20b-pinned-planner-execution-v([1-9][0-9]*)\.json", path.name
+            )
+            self.assertIsNotNone(match)
+            parsed[int(match.group(1))] = json.loads(path.read_text(encoding="utf-8"))
+        assert_m20b_mutation_attestations(
+            parsed,
+            current_input_count=len(inputs),
+            current_input_sha256=campaign_input_record_sha256(inputs),
+        )
 
     def test_mutmut_runner_pins_pyjwt_crypto_before_entering_mutmut(self) -> None:
         spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)

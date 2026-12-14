@@ -4088,6 +4088,29 @@ campaign inputs, so an exact-head mutation campaign remains required after the
 closing remediation is committed; only a new attestation outside the input set
 may satisfy the gate.
 
+That exact campaign ran at `362c0902` with 12 workers from a clean Forge clone:
+5,529 of 6,194 selected mutants were killed (89.26%), all 665 other selected
+mutants survived, every abnormal outcome count was zero, and the process exited
+0. All 406 recorded inputs matched the commit. Attestation v2 recorded the
+result, but the next independent Gate 4/5 pass correctly found that the
+repository verifier depended on unavailable shallow-checkout history, omitted
+Mutmut's implicit `pyproject.toml` and `uv.lock` inputs, and checked neither
+campaign success nor result consistency. It also supplied four more CI-masking
+faults and one partially consumed discovery-budget fault. V2 is retained but
+invalidated by this remediation and points visibly to pending v3.
+
+The closing verifier now reconstructs the current tracked campaign record in a
+depth-one checkout, validates the attestation chain, exact input count and
+digest, successful campaign exit, outcome arithmetic, zero incomplete
+outcomes, and the 80% floor. Required-job checks reject failure masking on
+either job, inline comments on `continue-on-error: true`, a disabled aggregate
+step, and shell-neutralized `make quality`. The planning regression spends one
+of two discovery slots on an exhausted launch and proves that only one of two
+exhausted advances may consume the remainder; reviewer mutant L13 was observed
+failing it before the original query was restored. Because these tests and
+documents are campaign inputs, attestation v3 remains pending until a fresh
+exact-head campaign measures the final remediation commit.
+
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,
 but selection is only an admission fact: it does not authorize implementation.

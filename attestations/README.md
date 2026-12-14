@@ -13,6 +13,20 @@ An attestation is valid only when all of these conditions hold:
   the recorded campaign input; and
 - every tracked change after the campaign commit is outside that input set.
 
+The repository verifier reconstructs the current input record from tracked
+files only, using Mutmut's declared source and copy roots plus the pinned
+release's implicit `pyproject.toml` and `uv.lock` inputs. It hashes that
+canonical record and compares it with the current satisfied attestation. This
+works in a depth-one checkout; verification must not depend on historical Git
+objects that ordinary CI does not fetch.
+
+Attestation versions form an explicit chain. An invalidated latest version may
+point to the next required version and mark that campaign pending. Once the
+campaign finishes, the successor must either satisfy the exact current input
+digest, successful exit, internally consistent result, and configured floor,
+or remain visibly unsatisfied. Removing a current version must break the chain
+rather than silently falling back to older evidence.
+
 The retained detailed artifacts may remain in the operator's gitignored
 `docs/internal/` archive. Their digests, counts, command, source commit, and
 result belong in the tracked attestation. If `attestations/` is later added to
