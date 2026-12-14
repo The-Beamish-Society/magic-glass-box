@@ -1,0 +1,42 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20b-pinned-planner-execution",
+  "campaign_commit": "362c090289bd2bd5c195072cd34fa0b0144ffc2a",
+  "command": "make mutation-work-planning-execution WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12",
+  "campaign_timing": {
+    "started_at": "2026-12-14T05:23:47Z",
+    "ended_at": "2026-12-14T15:48:05Z",
+    "wall_clock_seconds": 37458,
+    "exit_code": 0
+  },
+  "campaign_inputs": {
+    "file_count": 406,
+    "record_sha256": "60164972b7aa39637ea39f666edc65a6bc4c90c3bbbcc2ee8d17686b5b200536",
+    "changed_from_campaign_commit": 0,
+    "missing_from_campaign_commit": 0
+  },
+  "result": {
+    "generated": 11896,
+    "killed": 5529,
+    "survived": 665,
+    "total": 6194,
+    "score_percent": "89.26",
+    "required_percent": "80.00",
+    "other_outcomes": 0,
+    "stats_sha256": "0613838bd80d71cefc36e2c3a280b4ae7b2f6e37ed1551429aaa2199398cb961"
+  },
+  "campaign_log_sha256": "a1c21137849e6170306d1257c2a71eb7863a96f3bf0a11e2667f3320078f81aa",
+  "artifact_inventory_sha256": "c9fb17059edf9debdd6c0590d10b320ad2c3725880e9f626f1a4cbb332c5e8ad",
+  "artifact_location": "docs/internal/m20b-mutmut-results/362c090/",
+  "artifact_location_status": "operator-retained and gitignored",
+  "roadmap_gate": {
+    "statement_at_campaign_commit": "The exact-head mutation campaign remains required before M20B is accepted.",
+    "satisfied": true,
+    "status": "satisfied_by_exact_head_campaign"
+  },
+  "input_boundary": {
+    "definition": "tool.mutmut source_paths plus also_copy in pyproject.toml",
+    "statement": "This attestation is outside the declared campaign input set. The 406 recorded campaign inputs match campaign_commit byte-for-byte, and the evidence commit may add this attestation without changing the measured inputs."
+  }
+}
