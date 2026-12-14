@@ -3776,8 +3776,8 @@ unenforced-storage acknowledgement does not complete M19 either.
 ## Milestone 20: work readiness and human-approved plans
 
 **Status: M20A accepted; M20B implemented and in Five Gates review after its
-fifth fix round; its mutation gate passed at the fifth round's commit; M20C
-follows M20B acceptance**
+fifth fix round; the M20B mutation gate must be rerun at the accepted commit;
+M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
 consume the authority established by earlier ones; they do not widen an earlier
@@ -4041,19 +4041,20 @@ refusals that need a corrupted store or a lost race inside one write
 transaction, plus one older run-action path that the new planning branch sits
 in front of.
 
-The M20B mutation campaign passed at commit
-`afda9e29d03ae2f44330d460f94e2b38886a5758`, the fifth fix round. On forge, from
-a clean `mutants/`, `make mutation-work-planning-execution` with
-`WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12` ran from 14:06 UTC on 2026-12-13
-to 00:26 UTC on 2026-12-14 and exited 0. It killed 5,491 of 6,154 selected
-mutants (89.23%), against the 80% floor, with 663 survivors and no timeout,
-suspicious, skipped, untested, or segfault outcome. Every one of the 406 files
-the campaign recorded in `mutants/mgb-campaign-inputs.json` matches that
-commit. The commit that records this result changes only documentation. The
-earlier campaigns, on a snapshot taken before the last internal-audit fix and
-on the fourth round's commit, do not count. The project sets
+The M20B mutation campaign that preceded review does not measure this commit.
+It ran on a snapshot taken before the last internal-audit fix: 4,607 verdicts
+with two workers and, after an interruption, the remaining 1,231 through an
+eight-worker wrapper that named only the pending targets and is not in this
+repository. Together they killed 4,982 of that snapshot's 5,838 selected
+mutants (85.34%) with no timeout, suspicious, skipped, or untested outcome.
+One selected function, `_planning_selection_record`, had already changed when
+the candidate was cut. The two fix rounds changed more selected functions,
+added four to the selection, and added two methods to the planning director,
+which is selected whole. `make mutation-work-planning-execution` must
+therefore be rerun at the accepted commit, with its per-mutant results
+retained, before M20B is accepted. The project sets
 `mutate_only_covered_lines`, so Mutmut generates no mutant on a line the tests
-never execute and the campaign's total leaves those lines out; the
+never execute and the rerun's total will leave those lines out; the
 changed-line coverage above is the measure of them. Mutmut's own exporter
 counts every generated mutant of the scoped files in its total; the scoped
 exporter takes the denominator and the outcomes from the same selection, and

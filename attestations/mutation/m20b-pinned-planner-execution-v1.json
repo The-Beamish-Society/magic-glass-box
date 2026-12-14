@@ -1,0 +1,31 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20b-pinned-planner-execution",
+  "campaign_commit": "afda9e29d03ae2f44330d460f94e2b38886a5758",
+  "command": "make mutation-work-planning-execution WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12",
+  "campaign_inputs": {
+    "file_count": 406,
+    "record_sha256": "620a1e931a8f9e6b7afa5a0d0fe5b97377b3165f10384b37a7bd16c8a301aeb7"
+  },
+  "result": {
+    "killed": 5491,
+    "survived": 663,
+    "total": 6154,
+    "score_percent": "89.23",
+    "required_percent": "80.00",
+    "other_outcomes": 0,
+    "stats_sha256": "5b86795d2e7563bee5706ee503b63961af1381577543da84fc09c05bb664236f"
+  },
+  "campaign_log_sha256": "06944252ecc974dadd795d85122a176b1549835f6055d423e36e13167721dcfb",
+  "artifact_location": "docs/internal/m20b-mutmut-results/afda9e2/",
+  "artifact_location_status": "operator-retained and gitignored",
+  "roadmap_gate": {
+    "statement_at_campaign_commit": "The M20B mutation gate must be rerun at the accepted commit.",
+    "satisfied": true
+  },
+  "input_boundary": {
+    "definition": "tool.mutmut source_paths plus also_copy in pyproject.toml",
+    "statement": "This attestation is outside the declared campaign input set. The accepted tracked campaign inputs remain byte-identical to campaign_commit."
+  }
+}
