@@ -23,6 +23,39 @@ MAX_REVIEW_CHANGE_SET_ENTRIES = 64
 
 
 class QueryStorage:
+    @staticmethod
+    def _planning_assignment_environment(environment: object) -> dict[str, Any]:
+        """Project a pinned planning environment without producer launch details.
+
+        The selection pins the complete producer profile, and its digest still
+        reaches the planner. The profile's image, command, credential names,
+        provider grant, and storage details stay inside the control plane.
+        """
+
+        try:
+            producer = environment["producer_profile"]
+            projected = {
+                field: environment[field]
+                for field in (
+                    "schema_version",
+                    "configuration_version_id",
+                    "configuration_version",
+                    "configuration_sha256",
+                    "template_definition_id",
+                    "template_revision",
+                    "producer_profile_version_id",
+                    "producer_profile_sha256",
+                )
+            }
+            projected["producer_profile"] = {
+                "workspace_mode": producer["workspace_mode"],
+                "network_mode": producer["network_mode"],
+                "gateway_capabilities": list(producer.get("gateway_capabilities", ())),
+            }
+        except (KeyError, TypeError) as exc:
+            raise StorageError("stored planning assignment is invalid") from exc
+        return projected
+
     def get_run_execution(self, run_id: str) -> dict[str, Any]:
         """Load every immutable input and identity pinned by a run."""
 
@@ -93,7 +126,23 @@ class QueryStorage:
                 "advisory_candidate.tree_revision AS advisory_tree_revision, "
                 "advisory_candidate.object_format AS advisory_object_format, "
                 "advisory_candidate.content_sha256 "
-                "AS advisory_candidate_content_sha256 "
+                "AS advisory_candidate_content_sha256, "
+                "prb.selection_id AS planning_selection_id, "
+                "prb.plan_sequence AS planning_plan_sequence, "
+                "prb.selection_version AS planning_selection_version, "
+                "prb.feedback_plan_id AS planning_feedback_plan_id, "
+                "prb.feedback_disposition_id "
+                "AS planning_feedback_disposition_id, "
+                "planning.state AS planning_state, "
+                "planning.environment_json AS planning_environment_json, "
+                "planning.environment_sha256 AS planning_environment_sha256, "
+                "planning.content_sha256 AS planning_selection_sha256, "
+                "feedback_plan.plan_json AS planning_feedback_plan_json, "
+                "feedback_plan.content_sha256 AS planning_feedback_plan_sha256, "
+                "feedback_disposition.disposition_json "
+                "AS planning_feedback_disposition_json, "
+                "feedback_disposition.content_sha256 "
+                "AS planning_feedback_disposition_sha256 "
                 "FROM runs r JOIN projects p ON p.id = r.project_id "
                 "JOIN project_context_versions c ON c.id = r.context_version_id "
                 "JOIN agent_profile_versions av ON av.id = r.profile_version_id "
@@ -131,6 +180,13 @@ class QueryStorage:
                 "advisory.configuration_version_id "
                 "LEFT JOIN integration_candidates advisory_candidate "
                 "ON advisory_candidate.id = advisory.candidate_id "
+                "LEFT JOIN work_planning_run_bindings prb ON prb.run_id = r.id "
+                "LEFT JOIN work_planning_selections planning "
+                "ON planning.id = prb.selection_id "
+                "LEFT JOIN work_plans feedback_plan "
+                "ON feedback_plan.id = prb.feedback_plan_id "
+                "LEFT JOIN work_plan_dispositions feedback_disposition "
+                "ON feedback_disposition.id = prb.feedback_disposition_id "
                 "WHERE r.id = ?",
                 (run_id,),
             ).fetchone()
@@ -328,6 +384,81 @@ class QueryStorage:
                     item["reviewer_role"]: self._advisory_challenge_record(item)
                     for item in advisory_challenge_rows
                 },
+            }
+        planning_selection_id = result.pop("planning_selection_id")
+        planning_plan_sequence = result.pop("planning_plan_sequence")
+        planning_selection_version = result.pop("planning_selection_version")
+        planning_feedback_plan_id = result.pop("planning_feedback_plan_id")
+        planning_feedback_disposition_id = result.pop(
+            "planning_feedback_disposition_id"
+        )
+        planning_state = result.pop("planning_state")
+        planning_environment_json = result.pop("planning_environment_json")
+        planning_environment_sha256 = result.pop("planning_environment_sha256")
+        planning_selection_sha256 = result.pop("planning_selection_sha256")
+        planning_feedback_plan_json = result.pop("planning_feedback_plan_json")
+        planning_feedback_plan_sha256 = result.pop("planning_feedback_plan_sha256")
+        planning_feedback_disposition_json = result.pop(
+            "planning_feedback_disposition_json"
+        )
+        planning_feedback_disposition_sha256 = result.pop(
+            "planning_feedback_disposition_sha256"
+        )
+        if planning_selection_id is None:
+            result["planning_assignment"] = None
+        else:
+            try:
+                planning_environment = json.loads(planning_environment_json)
+                feedback_plan_document = (
+                    None
+                    if planning_feedback_plan_json is None
+                    else json.loads(planning_feedback_plan_json)
+                )
+                feedback_disposition_document = (
+                    None
+                    if planning_feedback_disposition_json is None
+                    else json.loads(planning_feedback_disposition_json)
+                )
+            except (json.JSONDecodeError, TypeError) as exc:
+                raise StorageError("stored planning assignment is invalid") from exc
+            result["planning_assignment"] = {
+                "authority": "work_planning_prescription_v1",
+                "selection_id": planning_selection_id,
+                "selection_version": planning_selection_version,
+                "selection_sha256": planning_selection_sha256,
+                "plan_sequence": planning_plan_sequence,
+                "environment": self._planning_assignment_environment(
+                    planning_environment
+                ),
+                "environment_sha256": planning_environment_sha256,
+                "readiness_standard": {
+                    "required_inputs": [
+                        "identifiable_problem_or_outcome",
+                        "bounded_acceptance_evidence",
+                        "project_context_constraints_and_non_goals",
+                        "no_material_unresolved_ambiguity",
+                    ],
+                    "verdicts": ["work_ready", "needs_refinement"],
+                },
+                "feedback": (
+                    None
+                    if feedback_plan_document is None
+                    else {
+                        "plan_id": planning_feedback_plan_id,
+                        "plan_sha256": planning_feedback_plan_sha256,
+                        "plan": feedback_plan_document["plan"],
+                        "disposition_id": planning_feedback_disposition_id,
+                        "disposition_sha256": (planning_feedback_disposition_sha256),
+                        "disposition": feedback_disposition_document["disposition"],
+                    }
+                ),
+                "required_submissions": (
+                    ["planning.readiness.submit", "planning.plan.submit"]
+                    if planning_state == "selected"
+                    else ["planning.plan.submit"]
+                    if planning_state in {"ready", "changes_requested"}
+                    else []
+                ),
             }
         result["work_memory"] = self._get_work_memory_for_run(
             connection,

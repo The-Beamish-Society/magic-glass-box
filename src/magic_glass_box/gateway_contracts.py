@@ -176,6 +176,7 @@ _CONTRACTS = {
             "workflow_assignment",
             "discovery_assignment",
             "advisory_assignment",
+            "planning_assignment",
             "work_memory",
             "authority",
             "interaction_count",
@@ -240,7 +241,131 @@ _CONTRACTS = {
                 TrustClass.UNTRUSTED_CONTENT,
                 "advisory_assignment",
             ),
+            FieldProvenance(
+                "/result/planning_assignment",
+                TrustClass.CONTROL_METADATA,
+                "work_planning_prescription",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/authority",
+                TrustClass.AUTHORITY,
+                "work_planning_prescription",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/selection_id",
+                TrustClass.AUTHORITY,
+                "work_planning_selection",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/selection_version",
+                TrustClass.AUTHORITY,
+                "work_planning_selection",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/selection_sha256",
+                TrustClass.AUTHORITY,
+                "work_planning_selection",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/plan_sequence",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/environment",
+                TrustClass.AUTHORITY,
+                "work_planning_selection",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/environment_sha256",
+                TrustClass.AUTHORITY,
+                "work_planning_selection",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/readiness_standard",
+                TrustClass.AUTHORITY,
+                "work_planning_prescription",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/required_submissions",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback",
+                TrustClass.UNTRUSTED_CONTENT,
+                "human_plan_disposition",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/plan_id",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/plan_sha256",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/disposition_id",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/disposition_sha256",
+                TrustClass.AUTHORITY,
+                "work_planning_run_binding",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/plan",
+                TrustClass.UNTRUSTED_CONTENT,
+                "planner_authored_plan",
+            ),
+            FieldProvenance(
+                "/result/planning_assignment/feedback/disposition",
+                TrustClass.UNTRUSTED_CONTENT,
+                "human_plan_disposition",
+            ),
         ),
+    ),
+    GatewayCapability.PLANNING_READINESS_SUBMIT: _contract(
+        GatewayCapability.PLANNING_READINESS_SUBMIT,
+        "_submit_work_readiness",
+        ("assessment", "idempotency_key"),
+        _object(
+            {
+                "assessment": _ref("work-readiness-v1.schema.json"),
+                "idempotency_key": _IDEMPOTENCY_KEY,
+            }
+        ),
+        _result(
+            "assessment_id",
+            "content_sha256",
+            "selection_state",
+            "selection_version",
+            "agent_action",
+        ),
+        follow_up_actions=("submit_plan", "exit"),
+    ),
+    GatewayCapability.PLANNING_PLAN_SUBMIT: _contract(
+        GatewayCapability.PLANNING_PLAN_SUBMIT,
+        "_submit_work_plan",
+        ("plan", "idempotency_key"),
+        _object(
+            {
+                "plan": _ref("work-plan-v1.schema.json"),
+                "idempotency_key": _IDEMPOTENCY_KEY,
+            }
+        ),
+        _result(
+            "plan_id",
+            "plan_sequence",
+            "content_sha256",
+            "selection_state",
+            "selection_version",
+            "agent_action",
+        ),
+        follow_up_actions=("exit",),
     ),
     GatewayCapability.DISCOVERY_TRACE_SUBMIT: _contract(
         GatewayCapability.DISCOVERY_TRACE_SUBMIT,

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://magic-glass-box.local/schemas/work-plan-v1.schema.json",
+  "title": "Magic Glass Box work plan v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "scope",
+    "exclusions",
+    "intended_changes",
+    "affected_components",
+    "red_tests",
+    "happy_path_checks",
+    "sad_path_checks",
+    "required_evidence",
+    "dependencies",
+    "sequencing",
+    "risks",
+    "assumptions",
+    "unresolved_questions",
+    "external_effects"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "scope": {"$ref": "#/$defs/requiredEntries"},
+    "exclusions": {"$ref": "#/$defs/entries"},
+    "intended_changes": {"$ref": "#/$defs/requiredEntries"},
+    "affected_components": {"$ref": "#/$defs/requiredEntries"},
+    "red_tests": {"$ref": "#/$defs/requiredEntries"},
+    "happy_path_checks": {"$ref": "#/$defs/requiredEntries"},
+    "sad_path_checks": {"$ref": "#/$defs/requiredEntries"},
+    "required_evidence": {"$ref": "#/$defs/requiredEntries"},
+    "dependencies": {"$ref": "#/$defs/entries"},
+    "sequencing": {"$ref": "#/$defs/requiredEntries"},
+    "risks": {"$ref": "#/$defs/entries"},
+    "assumptions": {"$ref": "#/$defs/entries"},
+    "unresolved_questions": {"$ref": "#/$defs/entries"},
+    "external_effects": {"$ref": "#/$defs/entries"}
+  },
+  "$defs": {
+    "entry": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "[^\\u0009-\\u000D\\u001C-\\u0020\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]",
+      "x-max-utf8-bytes": 4096
+    },
+    "entries": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/entry"}
+    },
+    "requiredEntries": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/entry"}
+    }
+  }
+}

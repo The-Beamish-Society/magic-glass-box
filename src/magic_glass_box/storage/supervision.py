@@ -18,7 +18,7 @@ from .schema import MAX_ATTEMPT_LEASE_SECONDS, MIN_ATTEMPT_LEASE_SECONDS
 ERROR_CODE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 ACTIVE_ACTION_STATES = ("pending", "claimed")
 MAX_SUPERVISOR_DISCOVERY_CANDIDATES = 1024
-ACTION_DISCOVERY_STREAMS = 7
+ACTION_DISCOVERY_STREAMS = 8
 ESCALATION_DISCOVERY_STREAMS = 5
 
 
@@ -256,6 +256,35 @@ class SupervisionStorage:
                     )
                     if action_id is not None:
                         inserted.append(action_id)
+
+                self._fail_planning_selections_with_exhausted_actions(
+                    connection, limit=stream_limit, now=now
+                )
+                planning_selections = connection.execute(
+                    "SELECT id, version FROM work_planning_selections "
+                    "WHERE state IN "
+                    "('selected', 'needs_refinement', 'ready', 'planned', "
+                    "'changes_requested') "
+                    "AND NOT EXISTS (SELECT 1 FROM supervisor_actions sa "
+                    "WHERE sa.kind = 'planning.advance' "
+                    "AND sa.subject_id = work_planning_selections.id "
+                    "AND sa.subject_version = work_planning_selections.version) "
+                    "ORDER BY updated_at, id LIMIT ?",
+                    (stream_limit,),
+                ).fetchall()
+                for selection in planning_selections:
+                    action_id = self._insert_supervisor_action(
+                        connection,
+                        kind="planning.advance",
+                        subject_id=selection["id"],
+                        subject_version=selection["version"],
+                        run_id=None,
+                        planning_selection_id=selection["id"],
+                        policy=workflow_policy,
+                        now=now,
+                    )
+                    if action_id is not None:
+                        inserted.append(action_id)
                 connection.commit()
             except (ConflictError, StorageError, ValidationError):
                 connection.rollback()
@@ -276,6 +305,7 @@ class SupervisionStorage:
         workflow_execution_id: str | None = None,
         discovery_execution_id: str | None = None,
         advisory_execution_id: str | None = None,
+        planning_selection_id: str | None = None,
         policy: SupervisionPolicy,
         now: str,
     ) -> str | None:
@@ -284,9 +314,10 @@ class SupervisionStorage:
             "INSERT OR IGNORE INTO supervisor_actions "
             "(id, kind, subject_id, subject_version, run_id, "
             "workflow_execution_id, discovery_execution_id, "
-            "advisory_execution_id, state, version, attempt_count, "
+            "advisory_execution_id, planning_selection_id, state, version, "
+            "attempt_count, "
             "max_attempts, retry_backoff_json, available_at, created_at, "
-            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, "
+            "updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', 1, 0, "
             "?, ?, ?, ?, ?)",
             (
                 action_id,
@@ -297,6 +328,7 @@ class SupervisionStorage:
                 workflow_execution_id,
                 discovery_execution_id,
                 advisory_execution_id,
+                planning_selection_id,
                 len(policy.retry_backoff_seconds) + 1,
                 json.dumps(list(policy.retry_backoff_seconds), separators=(",", ":")),
                 now,

@@ -3049,6 +3049,26 @@ class CLITests(unittest.TestCase):
                 parsed = build_parser().parse_args(["status"])
             self.assertEqual(parsed.db, expected)
 
+    def test_supervisor_discovery_budget_must_give_every_stream_a_candidate(
+        self,
+    ) -> None:
+        parser = build_parser()
+        option = "--max-discoveries-per-tick"
+
+        # Eight action streams and five escalation streams share the budget.
+        for invalid_value in ("12", "1025", "1.5"):
+            with (
+                self.subTest(invalid_value=invalid_value),
+                redirect_stderr(io.StringIO()),
+                self.assertRaises(SystemExit) as invalid,
+            ):
+                parser.parse_args(["supervisor", "run", option, invalid_value])
+            self.assertEqual(invalid.exception.code, 2)
+        for accepted in (13, 1024):
+            with self.subTest(accepted=accepted):
+                args = parser.parse_args(["supervisor", "run", option, str(accepted)])
+                self.assertEqual(args.max_discoveries_per_tick, accepted)
+
     def test_interaction_answer_dispatches_only_redacted_confirmation(self) -> None:
         interaction_id = "int_" + "1" * 32
         response_item_id = "itm_" + "2" * 32
@@ -4822,6 +4842,9 @@ class CLITests(unittest.TestCase):
             mock.patch(
                 "magic_glass_box.cli.AdvisoryDirector"
             ) as advisory_director_type,
+            mock.patch(
+                "magic_glass_box.cli.PlanningDirector"
+            ) as planning_director_type,
             mock.patch("magic_glass_box.cli.logging.basicConfig") as configure_logs,
             redirect_stdout(stdout),
         ):
@@ -4854,6 +4877,7 @@ class CLITests(unittest.TestCase):
             workflow_director=build_workflow_director.return_value,
             discovery_director=discovery_director_type.return_value,
             advisory_director=advisory_director_type.return_value,
+            planning_director=planning_director_type.return_value,
             poll_interval=1.5,
             max_workers=3,
             max_discoveries_per_tick=48,
@@ -4862,6 +4886,7 @@ class CLITests(unittest.TestCase):
         )
         discovery_director_type.assert_called_once_with(control)
         advisory_director_type.assert_called_once_with(control)
+        planning_director_type.assert_called_once_with(control)
 
     def test_sigterm_unwinds_a_service_and_restores_the_previous_handler(self) -> None:
         previous = mock.sentinel.previous_handler

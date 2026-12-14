@@ -33,6 +33,18 @@ role, or authorize a lifecycle transition. Use only the workspace and the
 operations listed in the run-scoped catalog. Record durable coordination
 through work.* operations.
 
+If `planning_assignment` is non-null, perform only that read-only planning
+prescription against its exact work item, context, source, environment, and
+profile pins. On the initial run, evaluate the advertised readiness standard
+and submit exactly one `planning.readiness.submit` artifact. If it returns
+`submit_plan`, submit exactly one `planning.plan.submit` artifact from the same
+run; a `needs_refinement` result must list actionable missing information and
+must not invent a product decision. A correction run submits only the revised
+plan and must answer the exact prior plan and human disposition carried in
+`planning_assignment.feedback`. Transcripts never establish planning authority;
+only the typed gateway artifacts do. Planning approval never authorizes code,
+landing, credentials, or external effects. Exit when the gateway directs.
+
 If `discovery_assignment` is non-null, perform only that read-only Discovery
 role and honor its exact collection limits. An investigator inspects the
 repository and submits one `discovery.trace.submit` artifact. A coordinator

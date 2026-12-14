@@ -3775,8 +3775,9 @@ unenforced-storage acknowledgement does not complete M19 either.
 
 ## Milestone 20: work readiness and human-approved plans
 
-**Status: M20A implementation complete; Five Gates remediation active; M20B
-follows acceptance**
+**Status: M20A accepted; M20B implemented and in Five Gates review after its
+fifth fix round; the M20B mutation gate must be rerun at the accepted commit;
+M20C follows M20B acceptance**
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
 consume the authority established by earlier ones; they do not widen an earlier
@@ -3907,6 +3908,160 @@ value assertions found during that classification were added without inflating
 the published score. M20A therefore preserves the accepted boundary: validate
 untrusted inputs at admission, then trust MGB's private control-plane state
 rather than manufacturing corrupt-database tests.
+
+M20B's implementation candidate completed on 2026-12-12. Schema 58 binds one
+exact read-only, gateway-only planner run to each admitted selection and plan
+sequence. Typed readiness and plan submissions require the live bound attempt,
+are idempotent within that run, and carry exact run/attempt provenance into the
+M20A authority records. The restart-safe planning director returns incomplete
+work to its selector, waits for successful artifact-authoring runs before human
+disposition, carries the exact prior plan and disposition into same-role
+corrections, and fails closed when a required artifact or authoring run fails.
+The supervisor discovers each selection version through a durable
+`planning.advance` action. At the configured correction ceiling, a project
+disposition authority may authorize one explicit final correction; a later
+ceiling requires replan or cancellation. Resolved rulings and all run bindings
+and extension records are immutable, and the responsibility projection names
+the authority role instead of assuming that the original selector can resolve
+a disposition.
+
+The first Five Gates round on that candidate found one authority gap, one
+disclosure, two ways a selection could be stranded, and a large body of
+behaviour that no test would notice breaking. The fix round closed them:
+
+- The storage kernel, not only the gateway, now accepts readiness and plans
+  solely from the run bound to that selection and plan sequence. Before this, a
+  run on the pinned planner profile that was never bound to the selection could
+  author its readiness or plan through the kernel.
+- `run.describe` gives the planner an allow-listed view of the pinned
+  environment and the digest of the whole pin. It no longer returns the
+  producer profile's image, command, or credential names.
+- A selection whose planning cannot proceed ends in `failed` with a named
+  cause: a refused planner-run admission, a `planning.advance` action
+  exhausted while the next step was one only the director takes, or an
+  in-flight M20A selection that would need a planner run never bound to it.
+  None of these stays in flight as the planner's turn.
+- The responsibility projection returns a stale in-flight or approved
+  selection to its selector, so a stale approval is no longer projected for
+  producer admission.
+- The rebuilt `supervisor_actions` table compares each advance kind with its
+  subject null-safely. Before this, a `planning.advance` row, like the three
+  older advance kinds, could omit the selection or execution it claims to
+  advance.
+- The two published planning schemas refuse blank text, as the runtime types
+  already did, and three examples pass both.
+- `mutation-work-planning-execution-resume` runs only the selected mutants
+  that have no recorded result and fails while any is left unchecked. Before
+  this it reran every selected mutant.
+- Planner-run admission, the schema-58 guards on fresh and migrated databases,
+  the supervisor's per-version discovery, deferral and obsolescence handling,
+  the planner's complete assignment, the ruling, failure and submission
+  writers, their audit attribution, and the two published planning schemas
+  each gained tests that fail when the guard is removed.
+
+The first candidate did not meet the sad-path half of the checkpoint rule
+above: most of these refusals worked but had no test. Tests added for behaviour
+that already worked could not be watched failing first, so they were proven by
+fault injection instead: the guards they protect were removed one at a time and
+the tests failed.
+
+The second round found five places where those fixes were wrong or incomplete,
+and closed them:
+
+- The exhausted-action rule ended selections that could still proceed: one
+  whose planner run was live, and one whose refinement or plan was waiting on
+  a person. It now ends only a selection whose next step the director alone
+  takes.
+- A plan that schema 57 recorded from an M20A planner run was approved if its
+  disposition owner acted first and failed if the supervisor did. Once the run
+  that wrote a migrated refinement or plan has succeeded, the director leaves
+  the record with its selector or disposition owner.
+- The resume command trusted results recorded before a source or test file
+  changed. A campaign now records a digest of every file Mutmut copies into
+  it, and the resume refuses, naming the files, when any has changed, appeared
+  or disappeared since the campaign began or while it ran.
+- The schemas' `\S` and the runtime types disagreed about six code points. The
+  schemas now list, by code point, the whitespace the runtime strips.
+- The failure reason for a migrated selection told the operator to select it
+  again, which its pins forbid. It now names a materially new selection.
+
+The same round added the tests the first still lacked: a refused write for each
+rule on a ruling's resolution, on a correction extension's ruling and plan
+sequence, and on the one subject an advance action may name, and a
+storage-fault retry for every in-flight selection state.
+
+The third round changed no behaviour. The second round's own changes had left
+gaps a test would not notice, and the documents did not say what becomes of a
+migrated refinement or plan whose M20A run ended without succeeding. The
+supervision and schema documents now say that it fails, as it does while that
+run is live. The added tests hold the exhausted-action rule to its own
+selection and version with two selections in one database, show the director
+completing its action for a finished migrated record, and cover a migrated
+record whose run failed and a migrated plan written by a second run.
+
+The fourth round, again without a change in behaviour, corrected the third. Its
+documents said a migrated selection still awaiting readiness gets a bound
+planner run, which held only in a test fixture whose planner profile carried
+capabilities schema 57 did not have. No profile version stored at schema 57 can
+meet the planner's gateway contract, so that selection is refused its planner
+run and fails with the refusal as its cause. The fixture now stores a planner
+profile schema 57 could hold, and the documents and the test say what happens
+to it. The test of a migrated refinement or plan whose run did not succeed now
+ends that run as cancelled as well as failed.
+
+On 2026-12-13 the operator accepted, for M20B, that the planning director's
+wait on its planner run has no deadline of its own. `docs/supervision.md`
+describes the wait and how a person ends it.
+
+The first attempt at the mutation campaign on the reviewed head stopped before
+testing a mutant. A mutation-harness test called the runner without arguments,
+so inside a campaign it read the campaign's own command line and failed
+Mutmut's statistics run. The test now names its arguments and runs with a
+campaign's command line in place, so the ordinary suite catches the mistake.
+The campaign's worker count is a make variable,
+`WORK_PLANNING_EXECUTION_MUTATION_WORKERS`, with the same default of two.
+
+The same fifth round added the bound planner run that is cancelled after it
+submitted its refinement or plan, for the director and for the
+exhausted-action rule. The selection already failed in both cases; no test
+showed it.
+
+Selection remains an admission fact: revoking a selector's planning authority
+afterwards does not stop read-only planning already admitted. A failed
+selection is final for its exact pins and is recovered only by a materially
+new selection. `docs/supervision.md` records both decisions with the
+responsibility table.
+
+The local quality baseline after the fifth fix round executes 2,224 tests in
+the full sibling-repo layout at 87% aggregate statement-plus-branch coverage;
+the planning director is at 99%, planning storage at 92%, and the planning
+contracts at 99%. Of the lines M20B changes under `src/`, tests execute 96% of
+the statements and 94% of the branches (208 of 222). The branches left are
+refusals that need a corrupted store or a lost race inside one write
+transaction, plus one older run-action path that the new planning branch sits
+in front of.
+
+The M20B mutation campaign that preceded review does not measure this commit.
+It ran on a snapshot taken before the last internal-audit fix: 4,607 verdicts
+with two workers and, after an interruption, the remaining 1,231 through an
+eight-worker wrapper that named only the pending targets and is not in this
+repository. Together they killed 4,982 of that snapshot's 5,838 selected
+mutants (85.34%) with no timeout, suspicious, skipped, or untested outcome.
+One selected function, `_planning_selection_record`, had already changed when
+the candidate was cut. The two fix rounds changed more selected functions,
+added four to the selection, and added two methods to the planning director,
+which is selected whole. `make mutation-work-planning-execution` must
+therefore be rerun at the accepted commit, with its per-mutant results
+retained, before M20B is accepted. The project sets
+`mutate_only_covered_lines`, so Mutmut generates no mutant on a line the tests
+never execute and the rerun's total will leave those lines out; the
+changed-line coverage above is the measure of them. Mutmut's own exporter
+counts every generated mutant of the scoped files in its total; the scoped
+exporter takes the denominator and the outcomes from the same selection, and
+tests now run that path, the exit-code table, and the resume command against a
+real Mutmut campaign. The internal-audit fixes to responsibility labelling and
+resolved-ruling immutability were each observed failing before their focused
+tests passed.
 
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,

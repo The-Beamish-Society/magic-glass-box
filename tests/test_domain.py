@@ -240,6 +240,8 @@ class AgentProfileTests(unittest.TestCase):
         self.assertEqual(profile.network_mode, NetworkMode.GATEWAY_ONLY)
         self.assertEqual(profile.credential_names, ("krab", "openai-main"))
         role_specific = {
+            GatewayCapability.PLANNING_READINESS_SUBMIT,
+            GatewayCapability.PLANNING_PLAN_SUBMIT,
             GatewayCapability.DISCOVERY_TRACE_SUBMIT,
             GatewayCapability.DISCOVERY_RULING_SUBMIT,
             GatewayCapability.ADVISORY_BLIND_SUBMIT,

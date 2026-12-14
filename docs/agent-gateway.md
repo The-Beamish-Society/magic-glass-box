@@ -45,6 +45,12 @@ receive the conservative default of 64 when a run binds its provider grants.
 The selected value is pinned per run and grant; retry successors receive a
 fresh allowance under the same ceiling.
 
+A profile selected as a work-planning planner must use a `read_only` workspace
+and `gateway_only` networking and must hold `run.describe`,
+`planning.readiness.submit`, and `planning.plan.submit`. Selection refuses any
+other profile, and planner-run admission checks the same contract again against
+the exact profile version the selection pinned.
+
 ## Carrier contract
 
 The container receives the request-side
@@ -195,6 +201,23 @@ The response also advertises `gateway_catalog.operation` and
 `gateway_catalog.catalog_version`; it does not inline contracts into every run
 description.
 
+A run bound to a work-planning selection receives a `planning_assignment`;
+every other run receives `null`. The assignment names the authority
+`work_planning_prescription_v1`, the selection's ID, its version when the run
+was admitted, and its content digest, the one plan sequence this run may
+author, and the readiness standard: four required inputs and the verdicts
+`work_ready` and `needs_refinement`. `environment` is an allow-listed view of
+the pinned implementation environment: the configuration and template
+identities and digests, the producer profile version and digest, and the
+producer profile's workspace mode, network mode, and gateway capabilities.
+`environment_sha256` is the digest of the complete stored pin, so a plan can
+cite the exact environment without the planner receiving the producer's image,
+command, or credential names. `required_submissions` lists the operations the
+selection's current state still owes. A correction run also receives
+`feedback`: the exact prior plan and the exact `changes_requested` disposition
+it must answer, each with its ID and digest. An initial run's `feedback` is
+`null`.
+
 An exact-candidate reviewer receives a bounded `review_assignment.change_set`
 derived from the host-captured result manifest. It binds the candidate's base,
 head, tree, and result digest to total changed-path and byte counts, then
@@ -272,6 +295,44 @@ candidate heads, inactive attempts, unknown evidence references, extra fields,
 and reused keys with different content are rejected. Advisory evidence cannot
 satisfy an integration gate, approve a candidate, mutate source, or authorize
 landing.
+
+### Work-planning operations
+
+`planning.readiness.submit` accepts exactly one published
+`work-readiness-v1` object as `assessment` plus a stable `idempotency_key`.
+Only the run bound to plan sequence 1 of a selection may call it, from its
+live running attempt, while the selection is `selected`, no newer selection
+supersedes it, and its project-context, work-item, work-thread,
+planner-profile, and implementation-configuration pins are current. A
+`work_ready` verdict moves the selection to `ready` and returns
+`agent_action: "submit_plan"`. A `needs_refinement` verdict must list the
+missing information, moves the selection to `needs_refinement`, and returns
+`agent_action: "exit"`. The response carries the assessment ID and digest and
+the selection's state and version.
+
+`planning.plan.submit` accepts exactly one published `work-plan-v1` object as
+`plan` plus a stable `idempotency_key`. Only the run bound to the selection's
+next plan sequence may call it, from its live running attempt: the initial run
+after its own `work_ready` assessment, or a correction run after a
+`changes_requested` disposition. The stored plan records the readiness
+assessment it relies on and, for a correction, the prior plan and disposition
+it responds to. The response carries the plan ID, sequence, and digest, the
+selection's state and version, and `agent_action: "exit"`.
+
+Both operations take run identity from the mailbox and retain the exact run
+and attempt as provenance. An identical retry returns the stored artifact; a
+reused key with different content is rejected. A run that is not bound, an
+attempt that is not running, a correction run submitting readiness, a run
+submitting a second plan, stale pins, and a plan past the correction ceiling
+are all refused without writing. The storage kernel applies the same binding
+rule to its own writers: an attempt on the pinned planner profile that is not
+the run bound to that selection and plan sequence cannot author either
+artifact. A whole assessment may not exceed 24,576 UTF-8 bytes and a whole
+plan may not exceed 65,536; the per-field limits are in the published schemas.
+
+A plan is not authority. Only a current project disposition authority's
+`approved` disposition of that exact plan makes it effective, and approval
+authorizes no code change, landing, credential, or external effect.
 
 ### Workflow scope-review operation
 
@@ -443,8 +504,9 @@ durable wait is closed as interrupted while its handoff remains available.
 ## Current boundary
 
 The gateway brokers run context, Krab interactions, structured handoffs, named
-provider grants, work-item-scoped coordination, and fixed-role Discovery
-evidence. It does not grant transparent Internet access, relay arbitrary URLs,
+provider grants, work-item-scoped coordination, fixed-role Discovery and
+advisory evidence, and the bound planner's readiness and plan artifacts. It
+does not grant transparent Internet access, relay arbitrary URLs,
 expose administrator credentials, accept destinations selected by the worker,
 export forge comments, or store transcripts.
 

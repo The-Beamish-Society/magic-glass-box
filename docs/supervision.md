@@ -24,7 +24,7 @@ entire coordinator call and must exceed the agent limit. When omitted, it is
 the run timeout plus five minutes for setup, result capture, and cleanup.
 `--log-level` selects stderr diagnostic verbosity and defaults to `WARNING`.
 `--max-discoveries-per-tick` bounds the total source rows inspected in one
-pass from 12 through 1,024. The supervisor splits that budget across every
+pass from 13 through 1,024. The supervisor splits that budget across every
 action and escalation class, so one large queue cannot starve another.
 
 Transient discovery failures use exponential backoff capped at 60 seconds.
@@ -189,6 +189,118 @@ without evidence fails the advisory execution explicitly. Completion requires
 the coordinator's `advisory_only` report. A stale action is harmless, and a
 replacement supervisor reconstructs every decision from the execution ledger
 rather than process memory.
+
+Selected work-planning prescriptions use the same ledger through a
+version-bound `planning.advance` action. Discovery enqueues one action for each
+version of a selection in `selected`, `needs_refinement`, `ready`, `planned`,
+or `changes_requested`, in bounded batches, oldest first. The director creates
+at most one read-only, gateway-only planner run for the exact selection and
+plan sequence, then defers without spending retry budget while that run is
+`queued`, `preparing`, `running`, `waiting_for_input`, or `paused`. The initial
+run must submit typed readiness and, when ready, plan artifacts through the
+gateway. A correction run receives the exact prior plan and human disposition
+and may submit only its corrected plan. Correction-ceiling continuation
+requires one durable project disposition-authority ruling; after that bounded
+extension is used, the owner must replan or cancel. Replacement supervisors
+reconstruct responsibility from selection, run, artifact, disposition, and
+ruling records rather than planner transcripts.
+
+A selection whose planning cannot proceed ends in `failed` with one
+`work_planning.failed` event that names the cause; it never stays in flight
+waiting on a step nobody can take. The causes are:
+
+- the bound planner run ended without its required artifact, or ended in any
+  state other than `succeeded` (the event names the run);
+- the planner run could not be admitted, for example because a pin changed
+  after selection, the selector's account was deactivated, or the pinned
+  profile no longer meets the planner contract (the event carries the refusal
+  and no run);
+- the selection's current `planning.advance` action was exhausted, by one
+  failure that is not retryable or by four attempts lost to storage faults or
+  abandoned leases, while the next step was one only the director takes (the
+  event names the action and its last error code);
+- the selection was in flight when schema 58 arrived and the director would
+  have to wait on, or build on, a planner run that was never bound to it: it
+  is `ready` and awaits a plan, the M20A run that wrote its refinement or plan
+  has not succeeded, or changes were requested on its plan.
+
+A lost race and a transient storage fault are not causes: the first completes
+the stale action, and the second is retried with backoff.
+
+An exhausted action alone does not end a selection that something else can
+still move. A wait that defers cleanly does not forgive earlier failed
+attempts, so four faults spread over a long wait exhaust the action while the
+planner is healthy. The selection stays in flight while its latest bound
+planner run is `queued`, `preparing`, `running`, `waiting_for_input`, or
+`paused`: the planner's submission moves it to a new version with a new action.
+It also stays where it is once the run that wrote its refinement or current
+plan has succeeded and that record waits on the selector or the disposition
+owner. Discovery fails it only when neither holds: no planner run is bound for
+the artifact it awaits, or the run ended without what it owed.
+
+A refinement or plan that schema 57 recorded from an M20A planner run is
+treated the same way once that run has succeeded. The director leaves it with
+its selector or disposition owner, so a migrated plan can be approved whether
+the owner or the supervisor reaches it first. Requesting changes on it ends
+the selection, because a correction needs the bound run that wrote the plan.
+While that run is live, or once it has ended any other way, the selection
+fails.
+
+A migrated selection that is still `selected` has nothing written for it yet,
+so the director asks for its planner run as it would for a new selection,
+whatever became of its M20A run. Admission refuses that run: the profile
+version the selection pins was stored at schema 57, which had no planning
+submission capability, so it cannot carry the planner's gateway contract. The
+selection fails with the refusal as its cause.
+
+The director's wait has no deadline of its own. A planner run that cannot be
+launched stays `queued` with its exhausted `run.execute` action retained for
+the control room, and cancelling that run fails the selection. A running
+attempt is bounded by the run timeout. The operator accepted this wait without
+a deadline for M20B on 2026-12-13.
+
+`failed` is final for that exact selection. Its pins cannot be selected again:
+the same work-item version, context version, source revision, planner profile
+version, configuration version, and thread generation name the same selection.
+Recovery is a materially new selection, for example at a new source revision
+or after the work item or project context changes; the failed selection then
+reports `superseded_selection`. If the planner profile lacked the planner's
+gateway contract, as every profile stored at schema 57 does, it first needs a
+new version that carries it; until then selection is refused.
+
+Selection is an admission fact. Revoking a selector's selection authority
+after a selection was admitted stops further selections by that user; it does
+not stop the read-only planning already admitted, whose plan still needs a
+current disposition authority to become effective.
+
+Each selection record projects one `responsibility`: the kind of actor that
+must act next, its `subject`, and the single `next_action`. The subject is the
+pinned planner profile's name for `planner`, the selector's handle for
+`selector`, `project_plan_disposition_authority` for `plan_disposition_owner`,
+and `control_plane` otherwise.
+
+| State | `kind` | `next_action` |
+| --- | --- | --- |
+| `selected` | `planner` | `submit_work_readiness` |
+| `needs_refinement`, authoring run still live | `control_plane` | `await_readiness_authoring_run` |
+| `needs_refinement`, authoring run succeeded | `selector` | `refine_work_item` |
+| `ready` | `planner` | `submit_work_plan` |
+| `planned`, authoring run still live | `control_plane` | `await_plan_authoring_run` |
+| `planned`, authoring run succeeded | `plan_disposition_owner` | `disposition_current_plan` |
+| `changes_requested` | `planner` | `submit_corrected_work_plan` |
+| `ruling_required` | `plan_disposition_owner` | `resolve_ruling` |
+| `replan_required` | `selector` | `create_materially_revised_selection` |
+| `approved` | `implementation_director` | `admit_producer` |
+| `failed` | `selector` | `inspect_failure` |
+| `cancelled` | `selector` | `none` |
+
+Staleness overrides the table for a selection that is `selected`,
+`needs_refinement`, `ready`, `planned`, `changes_requested`, or `approved`.
+Once any of its pins is stale, the responsibility is the selector's with
+`create_materially_revised_selection`; once a newer selection supersedes it
+(or supersedes a `replan_required` selection), nothing remains to do and the
+next action is `none`. A stale approval is not effective and admits no
+producer. `ruling_required`, `failed`, and `cancelled` keep their own entry.
 
 ## Provider recovery
 

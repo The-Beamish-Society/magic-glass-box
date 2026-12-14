@@ -40,6 +40,17 @@ from .errors import (
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 MAX_WORK_PLANNING_SELECTIONS = 100
 
+_STALENESS_RETURNS_TO_SELECTOR_STATES = frozenset(
+    {
+        "selected",
+        "needs_refinement",
+        "ready",
+        "planned",
+        "changes_requested",
+        "approved",
+    }
+)
+
 
 class WorkPlanningStorage:
     """Durable M20A admission, planning, and human-disposition authority."""
@@ -418,6 +429,21 @@ class WorkPlanningStorage:
                     if planner_spec.workspace_mode is not WorkspaceMode.READ_ONLY:
                         raise ConflictError(
                             "work-planning profile must use a read-only workspace"
+                        )
+                    required_planning_capabilities = {
+                        "run.describe",
+                        "planning.readiness.submit",
+                        "planning.plan.submit",
+                    }
+                    if (
+                        planner_spec.network_mode.value != "gateway_only"
+                        or not required_planning_capabilities.issubset(
+                            capability.value
+                            for capability in planner_spec.gateway_capabilities
+                        )
+                    ):
+                        raise ConflictError(
+                            "work-planning profile lacks its gateway execution contract"
                         )
                     configuration = connection.execute(
                         "SELECT configuration.id AS configuration_id, "
@@ -805,6 +831,31 @@ class WorkPlanningStorage:
         return {"run_id": author_run_id, "attempt_id": author_attempt_id}
 
     @staticmethod
+    def _require_planning_author_binding(
+        connection: sqlite3.Connection,
+        selection: sqlite3.Row,
+        *,
+        author_run_id: str,
+        plan_sequence: int,
+    ) -> None:
+        """Refuse an author that is not the run bound to this plan sequence.
+
+        Matching the pinned profile, project, context, work item and source is
+        not authority to author. Only the one run admitted for this selection
+        and plan sequence may write its readiness or its plan.
+        """
+
+        bound = connection.execute(
+            "SELECT 1 FROM work_planning_run_bindings WHERE run_id = ? "
+            "AND selection_id = ? AND plan_sequence = ?",
+            (author_run_id, selection["id"], plan_sequence),
+        ).fetchone()
+        if bound is None:
+            raise ConflictError(
+                "planning author run is not bound to this selection and plan sequence"
+            )
+
+    @staticmethod
     def _readiness_content(
         selection: sqlite3.Row,
         *,
@@ -838,6 +889,7 @@ class WorkPlanningStorage:
         author_run_id: str,
         author_attempt_id: str,
         expected_selection_version: int,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
         if not isinstance(assessment, WorkReadinessAssessment):
@@ -851,6 +903,8 @@ class WorkPlanningStorage:
         self._planning_positive_integer(
             expected_selection_version, field="expected_selection_version"
         )
+        if idempotency_key is not None:
+            idempotency_key = self._planning_idempotency_key(idempotency_key)
         assessment_id = self.new_id("wra")
         now = self.now()
         with self._connection() as connection:
@@ -873,6 +927,12 @@ class WorkPlanningStorage:
                     author_run_id=author_run_id,
                     author_attempt_id=author_attempt_id,
                 )
+                self._require_planning_author_binding(
+                    connection,
+                    selection,
+                    author_run_id=author_run_id,
+                    plan_sequence=1,
+                )
                 document = self._readiness_content(
                     selection,
                     assessment=assessment,
@@ -890,8 +950,8 @@ class WorkPlanningStorage:
                     "INSERT INTO work_readiness_assessments "
                     "(id, selection_id, selection_version, schema_version, "
                     "assessment_json, content_sha256, verdict, author_run_id, "
-                    "author_attempt_id, created_at) "
-                    "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
+                    "author_attempt_id, created_at, idempotency_key) "
+                    "VALUES (?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         assessment_id,
                         selection_id,
@@ -902,6 +962,7 @@ class WorkPlanningStorage:
                         author_run_id,
                         author_attempt_id,
                         now,
+                        idempotency_key,
                     ),
                 )
                 changed = connection.execute(
@@ -964,6 +1025,185 @@ class WorkPlanningStorage:
             assert row is not None
             return self._planning_readiness_record(row)
 
+    def _planning_gateway_submission_context(
+        self,
+        connection: sqlite3.Connection,
+        run_id: str,
+        *,
+        operation: str,
+    ) -> tuple[sqlite3.Row, sqlite3.Row, sqlite3.Row]:
+        binding = connection.execute(
+            "SELECT binding.*, run.state AS run_state "
+            "FROM work_planning_run_bindings binding "
+            "JOIN runs run ON run.id = binding.run_id WHERE binding.run_id = ?",
+            (run_id,),
+        ).fetchone()
+        if binding is None:
+            raise ConflictError("run is not bound to a work-planning prescription")
+        attempt = connection.execute(
+            "SELECT * FROM run_attempts WHERE run_id = ? AND state = 'running' "
+            "ORDER BY sequence DESC LIMIT 1",
+            (run_id,),
+        ).fetchone()
+        if binding["run_state"] != "running" or attempt is None:
+            raise ConflictError("planning author attempt is not running")
+        selection = self._planning_selection_row(connection, binding["selection_id"])
+        if operation == "readiness" and binding["plan_sequence"] != 1:
+            raise ConflictError("a correction planner cannot replace work readiness")
+        return binding, attempt, selection
+
+    def submit_work_readiness(
+        self,
+        run_id: str,
+        *,
+        assessment: WorkReadinessAssessment,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        run_id = require_string(run_id, field="run_id", max_bytes=64)
+        if not isinstance(assessment, WorkReadinessAssessment):
+            raise ValidationError("assessment must be a WorkReadinessAssessment")
+        idempotency_key = self._planning_idempotency_key(idempotency_key)
+        with self._read_snapshot() as connection:
+            binding, attempt, selection = self._planning_gateway_submission_context(
+                connection, run_id, operation="readiness"
+            )
+            existing = connection.execute(
+                "SELECT * FROM work_readiness_assessments "
+                "WHERE author_run_id = ? AND idempotency_key = ?",
+                (run_id, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                record = self._planning_readiness_record(existing)
+                stored = WorkReadinessAssessment.from_mapping(record["assessment"])
+                if stored.digest != assessment.digest:
+                    raise ConflictError(
+                        "idempotency key already names another readiness assessment"
+                    )
+                current = self._planning_selection_row(
+                    connection, binding["selection_id"]
+                )
+                return {
+                    **record,
+                    "selection_state": current["state"],
+                    "selection_version": current["version"],
+                }
+            expected_version = selection["version"]
+            selection_id = selection["id"]
+            attempt_id = attempt["id"]
+        try:
+            record = self.record_work_readiness(
+                selection_id,
+                assessment=assessment,
+                author_run_id=run_id,
+                author_attempt_id=attempt_id,
+                expected_selection_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        except ConflictError:
+            with self._read_snapshot() as connection:
+                existing = connection.execute(
+                    "SELECT * FROM work_readiness_assessments "
+                    "WHERE author_run_id = ? AND idempotency_key = ?",
+                    (run_id, idempotency_key),
+                ).fetchone()
+                if existing is None:
+                    raise
+                replay = self._planning_readiness_record(existing)
+                stored = WorkReadinessAssessment.from_mapping(replay["assessment"])
+                if stored.digest != assessment.digest:
+                    raise
+                current = self._planning_selection_row(connection, selection_id)
+                return {
+                    **replay,
+                    "selection_state": current["state"],
+                    "selection_version": current["version"],
+                }
+        current = self.get_work_planning_selection(selection_id)
+        return {
+            **record,
+            "selection_state": current["state"],
+            "selection_version": current["version"],
+        }
+
+    def submit_work_plan(
+        self,
+        run_id: str,
+        *,
+        plan: WorkPlan,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        run_id = require_string(run_id, field="run_id", max_bytes=64)
+        if not isinstance(plan, WorkPlan):
+            raise ValidationError("plan must be a WorkPlan")
+        idempotency_key = self._planning_idempotency_key(idempotency_key)
+        with self._read_snapshot() as connection:
+            binding, attempt, selection = self._planning_gateway_submission_context(
+                connection, run_id, operation="plan"
+            )
+            existing = connection.execute(
+                "SELECT * FROM work_plans WHERE author_run_id = ? "
+                "AND idempotency_key = ?",
+                (run_id, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                record = self._planning_plan_record(existing)
+                stored = WorkPlan.from_mapping(record["plan"])
+                if stored.digest != plan.digest:
+                    raise ConflictError(
+                        "idempotency key already names another work plan"
+                    )
+                current = self._planning_selection_row(
+                    connection, binding["selection_id"]
+                )
+                return {
+                    **record,
+                    "selection_state": current["state"],
+                    "selection_version": current["version"],
+                }
+            plan_count = connection.execute(
+                "SELECT COUNT(*) FROM work_plans WHERE selection_id = ?",
+                (binding["selection_id"],),
+            ).fetchone()[0]
+            if binding["plan_sequence"] != plan_count + 1:
+                raise ConflictError("planner run is not bound to the next plan")
+            expected_version = selection["version"]
+            selection_id = selection["id"]
+            attempt_id = attempt["id"]
+        try:
+            record = self.record_work_plan(
+                selection_id,
+                plan=plan,
+                author_run_id=run_id,
+                author_attempt_id=attempt_id,
+                expected_selection_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+        except ConflictError:
+            with self._read_snapshot() as connection:
+                existing = connection.execute(
+                    "SELECT * FROM work_plans WHERE author_run_id = ? "
+                    "AND idempotency_key = ?",
+                    (run_id, idempotency_key),
+                ).fetchone()
+                if existing is None:
+                    raise
+                replay = self._planning_plan_record(existing)
+                stored = WorkPlan.from_mapping(replay["plan"])
+                if stored.digest != plan.digest:
+                    raise
+                current = self._planning_selection_row(connection, selection_id)
+                return {
+                    **replay,
+                    "selection_state": current["state"],
+                    "selection_version": current["version"],
+                }
+        current = self.get_work_planning_selection(selection_id)
+        return {
+            **record,
+            "selection_state": current["state"],
+            "selection_version": current["version"],
+        }
+
     @staticmethod
     def _plan_content(
         selection: sqlite3.Row,
@@ -1007,6 +1247,7 @@ class WorkPlanningStorage:
         author_run_id: str,
         author_attempt_id: str,
         expected_selection_version: int,
+        idempotency_key: str | None = None,
     ) -> dict[str, Any]:
         selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
         if not isinstance(plan, WorkPlan):
@@ -1020,6 +1261,8 @@ class WorkPlanningStorage:
         self._planning_positive_integer(
             expected_selection_version, field="expected_selection_version"
         )
+        if idempotency_key is not None:
+            idempotency_key = self._planning_idempotency_key(idempotency_key)
         plan_id = self.new_id("wpl")
         now = self.now()
         with self._connection() as connection:
@@ -1082,7 +1325,22 @@ class WorkPlanningStorage:
                     connection, selection["configuration_version_id"]
                 )
                 if sequence > configuration.max_correction_rounds + 1:
-                    raise ConflictError("work-plan correction limit reached")
+                    extension = connection.execute(
+                        "SELECT authorized_plan_sequence FROM "
+                        "work_planning_correction_extensions WHERE selection_id = ?",
+                        (selection_id,),
+                    ).fetchone()
+                    if (
+                        extension is None
+                        or extension["authorized_plan_sequence"] != sequence
+                    ):
+                        raise ConflictError("work-plan correction limit reached")
+                self._require_planning_author_binding(
+                    connection,
+                    selection,
+                    author_run_id=author_run_id,
+                    plan_sequence=sequence,
+                )
                 responds_to = (
                     None
                     if previous is None
@@ -1108,8 +1366,9 @@ class WorkPlanningStorage:
                     "INSERT INTO work_plans "
                     "(id, selection_id, sequence, selection_version, "
                     "readiness_assessment_id, schema_version, plan_json, "
-                    "content_sha256, author_run_id, author_attempt_id, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)",
+                    "content_sha256, author_run_id, author_attempt_id, created_at, "
+                    "idempotency_key) "
+                    "VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)",
                     (
                         plan_id,
                         selection_id,
@@ -1121,6 +1380,7 @@ class WorkPlanningStorage:
                         author_run_id,
                         author_attempt_id,
                         now,
+                        idempotency_key,
                     ),
                 )
                 from_state = selection["state"]
@@ -1267,6 +1527,12 @@ class WorkPlanningStorage:
                     or current_plan["content_sha256"] != plan_sha256
                 ):
                     raise ConflictError("disposition must bind the exact current plan")
+                author_run = connection.execute(
+                    "SELECT state FROM runs WHERE id = ?",
+                    (current_plan["author_run_id"],),
+                ).fetchone()
+                if author_run is None or author_run["state"] != "succeeded":
+                    raise ConflictError("plan authoring run has not succeeded")
                 self_review = connection.execute(
                     "SELECT 1 FROM user_krab_bindings "
                     "WHERE user_id = ? AND krab_identity_id = ?",
@@ -1372,6 +1638,436 @@ class WorkPlanningStorage:
             assert row is not None
             return self._planning_disposition_record(row)
 
+    def fail_work_planning_selection(
+        self,
+        selection_id: str,
+        *,
+        expected_selection_version: int,
+        reason: str,
+        run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Fail one exact in-flight selection and record why.
+
+        `run_id` names the bound planner run whose outcome caused the failure.
+        It is omitted when no planner run could be admitted at all.
+        """
+
+        selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
+        self._planning_positive_integer(
+            expected_selection_version, field="expected_selection_version"
+        )
+        reason = require_string(reason, field="reason", max_bytes=8192)
+        if not reason.strip():
+            raise ValidationError("reason must not be blank")
+        if run_id is not None:
+            run_id = require_string(run_id, field="run_id", max_bytes=64)
+        now = self.now()
+        with self._connection() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                selection = self._planning_selection_row(connection, selection_id)
+                if selection["version"] != expected_selection_version:
+                    raise ConcurrentUpdateError(
+                        "work-planning selection version changed"
+                    )
+                if selection["state"] not in {
+                    "selected",
+                    "needs_refinement",
+                    "ready",
+                    "planned",
+                    "changes_requested",
+                }:
+                    raise ConflictError(
+                        "work-planning selection cannot fail from its current state"
+                    )
+                if run_id is not None:
+                    binding = connection.execute(
+                        "SELECT selection_id FROM work_planning_run_bindings "
+                        "WHERE run_id = ?",
+                        (run_id,),
+                    ).fetchone()
+                    if binding is None or binding["selection_id"] != selection_id:
+                        raise ConflictError(
+                            "failure run is not bound to this planning selection"
+                        )
+                self._planning_record_failure(
+                    connection,
+                    selection,
+                    metadata={"reason": reason, "run_id": run_id},
+                    actor_run_id=run_id,
+                    now=now,
+                )
+                connection.commit()
+            except (
+                ConcurrentUpdateError,
+                ConflictError,
+                NotFoundError,
+                StorageError,
+                ValidationError,
+            ):
+                connection.rollback()
+                raise
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                raise ConflictError(
+                    "work-planning failure could not be recorded"
+                ) from exc
+        return self.get_work_planning_selection(selection_id)
+
+    @staticmethod
+    def _planning_record_failure(
+        connection: sqlite3.Connection,
+        selection: sqlite3.Row,
+        *,
+        metadata: dict[str, Any],
+        actor_run_id: str | None,
+        now: str,
+    ) -> None:
+        changed = connection.execute(
+            "UPDATE work_planning_selections SET state = 'failed', "
+            "version = version + 1, updated_at = ? "
+            "WHERE id = ? AND version = ? AND state = ?",
+            (now, selection["id"], selection["version"], selection["state"]),
+        ).rowcount
+        if changed != 1:
+            raise ConcurrentUpdateError("work-planning selection changed concurrently")
+        connection.execute(
+            "INSERT INTO work_planning_events "
+            "(selection_id, sequence, kind, from_state, to_state, "
+            "metadata_json, actor_run_id, created_at) VALUES "
+            "(?, ?, 'work_planning.failed', ?, 'failed', ?, ?, ?)",
+            (
+                selection["id"],
+                selection["version"] + 1,
+                selection["state"],
+                canonical_json(metadata),
+                actor_run_id,
+                now,
+            ),
+        )
+
+    def _fail_planning_selections_with_exhausted_actions(
+        self, connection: sqlite3.Connection, *, limit: int, now: str
+    ) -> None:
+        """End selections that only their exhausted advance action could move.
+
+        An exhausted action is never retried and is never replaced for the same
+        selection version. A selection is left alone while something else can
+        still move it: its latest bound planner run is live, so the planner can
+        submit or the run can end, or the run that wrote its refinement or
+        current plan succeeded and that record waits on a person. Every other
+        in-flight selection needs a step only the director takes, and would
+        stay in flight with a next action nobody can take.
+        """
+
+        stranded = connection.execute(
+            "SELECT selection.id, selection.version, selection.state, "
+            "action.id AS action_id, action.last_error_code "
+            "FROM work_planning_selections selection "
+            "JOIN supervisor_actions action "
+            "ON action.kind = 'planning.advance' "
+            "AND action.subject_id = selection.id "
+            "AND action.subject_version = selection.version "
+            "AND action.state = 'exhausted' "
+            "LEFT JOIN work_planning_run_bindings binding "
+            "ON binding.selection_id = selection.id "
+            "AND binding.plan_sequence = ("
+            "SELECT MAX(latest.plan_sequence) "
+            "FROM work_planning_run_bindings latest "
+            "WHERE latest.selection_id = selection.id) "
+            "LEFT JOIN runs run ON run.id = binding.run_id "
+            "WHERE selection.state IN "
+            "('selected', 'needs_refinement', 'ready', 'planned', "
+            "'changes_requested') "
+            "AND NOT (run.id IS NOT NULL AND run.state IN "
+            "('queued', 'preparing', 'running', 'waiting_for_input', 'paused')) "
+            "AND NOT (selection.state = 'needs_refinement' AND EXISTS ("
+            "SELECT 1 FROM work_readiness_assessments readiness "
+            "JOIN runs author ON author.id = readiness.author_run_id "
+            "WHERE readiness.selection_id = selection.id "
+            "AND author.state = 'succeeded')) "
+            "AND NOT (selection.state = 'planned' AND EXISTS ("
+            "SELECT 1 FROM work_plans plan "
+            "JOIN runs author ON author.id = plan.author_run_id "
+            "WHERE plan.selection_id = selection.id "
+            "AND plan.sequence = (SELECT MAX(newest.sequence) "
+            "FROM work_plans newest WHERE newest.selection_id = selection.id) "
+            "AND author.state = 'succeeded')) "
+            "ORDER BY selection.updated_at, selection.id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        for selection in stranded:
+            self._planning_record_failure(
+                connection,
+                selection,
+                metadata={
+                    "reason": "planning.advance supervisor action was exhausted",
+                    "run_id": None,
+                    "action_id": selection["action_id"],
+                    "error_code": selection["last_error_code"],
+                },
+                actor_run_id=None,
+                now=now,
+            )
+
+    def open_work_planning_ruling_if_required(
+        self,
+        selection_id: str,
+        *,
+        expected_selection_version: int,
+    ) -> bool:
+        selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
+        self._planning_positive_integer(
+            expected_selection_version, field="expected_selection_version"
+        )
+        now = self.now()
+        ruling_id = self.new_id("wpr")
+        with self._connection() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                selection = self._planning_selection_row(connection, selection_id)
+                if selection["version"] != expected_selection_version:
+                    raise ConcurrentUpdateError(
+                        "work-planning selection version changed"
+                    )
+                if selection["state"] != "changes_requested":
+                    raise ConflictError(
+                        "work-planning selection is not awaiting correction"
+                    )
+                next_sequence = connection.execute(
+                    "SELECT COUNT(*) + 1 FROM work_plans WHERE selection_id = ?",
+                    (selection_id,),
+                ).fetchone()[0]
+                spec = self._planning_configuration_spec(
+                    connection, selection["configuration_version_id"]
+                )
+                extension = connection.execute(
+                    "SELECT authorized_plan_sequence FROM "
+                    "work_planning_correction_extensions WHERE selection_id = ?",
+                    (selection_id,),
+                ).fetchone()
+                allowed = next_sequence <= spec.max_correction_rounds + 1 or (
+                    extension is not None
+                    and extension["authorized_plan_sequence"] == next_sequence
+                )
+                if allowed:
+                    connection.commit()
+                    return False
+                ruling_sequence = connection.execute(
+                    "SELECT COALESCE(MAX(sequence), 0) + 1 "
+                    "FROM work_planning_rulings WHERE selection_id = ?",
+                    (selection_id,),
+                ).fetchone()[0]
+                connection.execute(
+                    "INSERT INTO work_planning_rulings "
+                    "(id, selection_id, sequence, state, opened_at) "
+                    "VALUES (?, ?, ?, 'open', ?)",
+                    (ruling_id, selection_id, ruling_sequence, now),
+                )
+                changed = connection.execute(
+                    "UPDATE work_planning_selections SET state = 'ruling_required', "
+                    "version = version + 1, updated_at = ? "
+                    "WHERE id = ? AND version = ? AND state = 'changes_requested'",
+                    (now, selection_id, expected_selection_version),
+                ).rowcount
+                if changed != 1:
+                    raise ConcurrentUpdateError(
+                        "work-planning selection changed concurrently"
+                    )
+                connection.execute(
+                    "INSERT INTO work_planning_events "
+                    "(selection_id, sequence, kind, from_state, to_state, "
+                    "metadata_json, created_at) VALUES "
+                    "(?, ?, 'work_planning.ruling_opened', 'changes_requested', "
+                    "'ruling_required', ?, ?)",
+                    (
+                        selection_id,
+                        expected_selection_version + 1,
+                        canonical_json(
+                            {
+                                "ruling_id": ruling_id,
+                                "ruling_sequence": ruling_sequence,
+                                "requested_plan_sequence": next_sequence,
+                            }
+                        ),
+                        now,
+                    ),
+                )
+                connection.commit()
+            except (
+                ConcurrentUpdateError,
+                ConflictError,
+                NotFoundError,
+                StorageError,
+                ValidationError,
+            ):
+                connection.rollback()
+                raise
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                raise ConflictError("work-planning ruling could not be opened") from exc
+        return True
+
+    def resolve_work_planning_ruling(
+        self,
+        selection_id: str,
+        *,
+        decision: str,
+        reason: str,
+        expected_selection_version: int,
+        resolved_by: str,
+    ) -> dict[str, Any]:
+        selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
+        if not isinstance(decision, str) or decision not in {
+            "continue",
+            "replan",
+            "cancel",
+        }:
+            raise ValidationError("work-planning ruling decision is invalid")
+        reason = require_string(reason, field="reason", max_bytes=8192)
+        if not reason.strip():
+            raise ValidationError("reason must not be blank")
+        self._planning_positive_integer(
+            expected_selection_version, field="expected_selection_version"
+        )
+        resolved_by = require_string(resolved_by, field="resolved_by", max_bytes=64)
+        now = self.now()
+        with self._connection() as connection:
+            try:
+                connection.execute("BEGIN IMMEDIATE")
+                self._active_user(
+                    connection, resolved_by, role="work-planning ruling actor"
+                )
+                selection = self._planning_selection_row(connection, selection_id)
+                if selection["version"] != expected_selection_version:
+                    raise ConcurrentUpdateError(
+                        "work-planning selection version changed"
+                    )
+                if selection["state"] != "ruling_required":
+                    raise ConflictError(
+                        "work-planning selection is not awaiting an owner ruling"
+                    )
+                self._require_planning_authority(
+                    connection,
+                    project_id=selection["project_id"],
+                    user_id=resolved_by,
+                    capability="disposition",
+                )
+                self_review = connection.execute(
+                    "SELECT 1 FROM user_krab_bindings "
+                    "WHERE user_id = ? AND krab_identity_id = ?",
+                    (resolved_by, selection["planner_identity_id"]),
+                ).fetchone()
+                if self_review is not None:
+                    raise ConflictError(
+                        "planner identity cannot resolve its own planning ruling"
+                    )
+                ruling = connection.execute(
+                    "SELECT * FROM work_planning_rulings WHERE selection_id = ? "
+                    "AND state = 'open' ORDER BY sequence DESC LIMIT 1",
+                    (selection_id,),
+                ).fetchone()
+                if ruling is None:
+                    raise StorageError(
+                        "ruling-required selection lacks an open owner ruling"
+                    )
+                next_sequence = connection.execute(
+                    "SELECT COUNT(*) + 1 FROM work_plans WHERE selection_id = ?",
+                    (selection_id,),
+                ).fetchone()[0]
+                if decision == "continue":
+                    self._require_current_planning_pins(connection, selection)
+                    extension = connection.execute(
+                        "SELECT 1 FROM work_planning_correction_extensions "
+                        "WHERE selection_id = ?",
+                        (selection_id,),
+                    ).fetchone()
+                    if extension is not None:
+                        raise ConflictError(
+                            "the explicit planning correction extension has "
+                            "already been used"
+                        )
+                    connection.execute(
+                        "INSERT INTO work_planning_correction_extensions "
+                        "(selection_id, ruling_id, authorized_plan_sequence, "
+                        "authorized_by, reason, created_at) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (
+                            selection_id,
+                            ruling["id"],
+                            next_sequence,
+                            resolved_by,
+                            reason,
+                            now,
+                        ),
+                    )
+                    target_state = "changes_requested"
+                elif decision == "replan":
+                    target_state = "replan_required"
+                else:
+                    target_state = "cancelled"
+                changed_ruling = connection.execute(
+                    "UPDATE work_planning_rulings SET state = 'resolved', "
+                    "decision = ?, reason = ?, resolved_by = ?, resolved_at = ? "
+                    "WHERE id = ? AND state = 'open'",
+                    (decision, reason, resolved_by, now, ruling["id"]),
+                ).rowcount
+                changed_selection = connection.execute(
+                    "UPDATE work_planning_selections SET state = ?, "
+                    "version = version + 1, updated_at = ? "
+                    "WHERE id = ? AND version = ? AND state = 'ruling_required'",
+                    (
+                        target_state,
+                        now,
+                        selection_id,
+                        expected_selection_version,
+                    ),
+                ).rowcount
+                if changed_ruling != 1 or changed_selection != 1:
+                    raise ConcurrentUpdateError(
+                        "work-planning ruling changed concurrently"
+                    )
+                connection.execute(
+                    "INSERT INTO work_planning_events "
+                    "(selection_id, sequence, kind, from_state, to_state, "
+                    "metadata_json, actor_user_id, created_at) VALUES "
+                    "(?, ?, 'work_planning.ruling_resolved', "
+                    "'ruling_required', ?, ?, ?, ?)",
+                    (
+                        selection_id,
+                        expected_selection_version + 1,
+                        target_state,
+                        canonical_json(
+                            {
+                                "ruling_id": ruling["id"],
+                                "decision": decision,
+                                "reason": reason,
+                                "authorized_plan_sequence": (
+                                    next_sequence if decision == "continue" else None
+                                ),
+                            }
+                        ),
+                        resolved_by,
+                        now,
+                    ),
+                )
+                connection.commit()
+            except (
+                ConcurrentUpdateError,
+                ConflictError,
+                NotFoundError,
+                StorageError,
+                ValidationError,
+            ):
+                connection.rollback()
+                raise
+            except sqlite3.IntegrityError as exc:
+                connection.rollback()
+                raise ConflictError(
+                    "work-planning ruling could not be resolved"
+                ) from exc
+        return self.get_work_planning_selection(selection_id)
+
     @staticmethod
     def _planning_readiness_record(row: sqlite3.Row) -> dict[str, Any]:
         try:
@@ -1469,6 +2165,22 @@ class WorkPlanningStorage:
             "disposition.id",
             (row["id"],),
         ).fetchall()
+        run_rows = connection.execute(
+            "SELECT binding.run_id, binding.plan_sequence, "
+            "binding.selection_version, binding.feedback_plan_id, "
+            "binding.feedback_disposition_id, binding.created_at, "
+            "run.state, run.version FROM work_planning_run_bindings binding "
+            "JOIN runs run ON run.id = binding.run_id "
+            "WHERE binding.selection_id = ? ORDER BY binding.plan_sequence",
+            (row["id"],),
+        ).fetchall()
+        ruling_rows = connection.execute(
+            "SELECT ruling.*, user.handle AS resolved_by_handle "
+            "FROM work_planning_rulings ruling LEFT JOIN users user "
+            "ON user.id = ruling.resolved_by WHERE ruling.selection_id = ? "
+            "ORDER BY ruling.sequence",
+            (row["id"],),
+        ).fetchall()
         events = connection.execute(
             "SELECT event.sequence, event.kind, event.from_state, event.to_state, "
             "event.metadata_json, user.handle AS actor_user, "
@@ -1504,6 +2216,62 @@ class WorkPlanningStorage:
             and current_disposition["decision"] == "approved"
             and not stale_reasons
         )
+        responsibility_kind, next_action = {
+            "selected": ("planner", "submit_work_readiness"),
+            "ready": ("planner", "submit_work_plan"),
+            "changes_requested": ("planner", "submit_corrected_work_plan"),
+            "needs_refinement": (
+                "control_plane",
+                "await_readiness_authoring_run",
+            ),
+            "planned": ("control_plane", "await_plan_authoring_run"),
+            "ruling_required": ("plan_disposition_owner", "resolve_ruling"),
+            "replan_required": ("selector", "create_materially_revised_selection"),
+            "approved": ("implementation_director", "admit_producer"),
+            "failed": ("selector", "inspect_failure"),
+            "cancelled": ("selector", "none"),
+        }[row["state"]]
+        if row["state"] == "needs_refinement":
+            if readiness_record is None:
+                raise StorageError(
+                    "stored needs-refinement selection lacks its assessment"
+                )
+            author_run = connection.execute(
+                "SELECT state FROM runs WHERE id = ?",
+                (readiness_record["author_run_id"],),
+            ).fetchone()
+            if author_run is None:
+                raise StorageError(
+                    "stored work-readiness assessment lacks its authoring run"
+                )
+            if author_run["state"] == "succeeded":
+                responsibility_kind = "selector"
+                next_action = "refine_work_item"
+        if row["state"] == "planned":
+            if current_plan is None:
+                raise StorageError("stored planned selection lacks its work plan")
+            author_run = connection.execute(
+                "SELECT state FROM runs WHERE id = ?",
+                (current_plan["author_run_id"],),
+            ).fetchone()
+            if author_run is None:
+                raise StorageError("stored work plan lacks its authoring run")
+            if author_run["state"] == "succeeded":
+                responsibility_kind = "plan_disposition_owner"
+                next_action = "disposition_current_plan"
+        if "superseded_selection" in stale_reasons and (
+            row["state"] in _STALENESS_RETURNS_TO_SELECTOR_STATES
+            or row["state"] == "replan_required"
+        ):
+            # The selector already created the newer selection; nothing remains
+            # to be done on this one.
+            responsibility_kind = "selector"
+            next_action = "none"
+        elif stale_reasons and row["state"] in _STALENESS_RETURNS_TO_SELECTOR_STATES:
+            # A changed pin invalidates every planner, reviewer, and admission
+            # action on this exact selection; only a new selection can proceed.
+            responsibility_kind = "selector"
+            next_action = "create_materially_revised_selection"
         event_records: list[dict[str, Any]] = []
         for event in events:
             try:
@@ -1553,6 +2321,45 @@ class WorkPlanningStorage:
             "plans": plans,
             "current_plan": current_plan,
             "current_disposition": current_disposition,
+            "runs": [
+                {
+                    "run_id": run["run_id"],
+                    "plan_sequence": run["plan_sequence"],
+                    "selection_version": run["selection_version"],
+                    "feedback_plan_id": run["feedback_plan_id"],
+                    "feedback_disposition_id": run["feedback_disposition_id"],
+                    "state": run["state"],
+                    "version": run["version"],
+                    "created_at": run["created_at"],
+                }
+                for run in run_rows
+            ],
+            "rulings": [
+                {
+                    "id": ruling["id"],
+                    "sequence": ruling["sequence"],
+                    "state": ruling["state"],
+                    "decision": ruling["decision"],
+                    "reason": ruling["reason"],
+                    "resolved_by": ruling["resolved_by_handle"],
+                    "opened_at": ruling["opened_at"],
+                    "resolved_at": ruling["resolved_at"],
+                }
+                for ruling in ruling_rows
+            ],
+            "responsibility": {
+                "kind": responsibility_kind,
+                "subject": (
+                    row["planner_profile_name"]
+                    if responsibility_kind == "planner"
+                    else "project_plan_disposition_authority"
+                    if responsibility_kind == "plan_disposition_owner"
+                    else row["selected_by_handle"]
+                    if responsibility_kind == "selector"
+                    else "control_plane"
+                ),
+                "next_action": next_action,
+            },
             "stale_reasons": stale_reasons,
             "approval_effective": approval_effective,
             "events": event_records,
@@ -1582,7 +2389,11 @@ class WorkPlanningStorage:
             "ready",
             "planned",
             "changes_requested",
+            "ruling_required",
+            "replan_required",
             "approved",
+            "failed",
+            "cancelled",
         }
         if state is not None and state not in valid_states:
             raise ValidationError("work-planning state is invalid")

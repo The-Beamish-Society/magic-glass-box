@@ -328,7 +328,7 @@ attempt. The supervisor additionally bounds the complete coordinator call;
 `--action-timeout SECONDS` must exceed the run timeout and otherwise defaults
 to the run timeout plus five minutes for setup, capture, and cleanup.
 `--max-discoveries-per-tick N` bounds candidate inspection across action and
-escalation discovery (default 240; range 12 through 1,024), with fixed shares
+escalation discovery (default 240; range 13 through 1,024), with fixed shares
 and durable cursors so a large category cannot starve the others across
 restarts.
 
@@ -677,6 +677,7 @@ are:
 make quality
 make mutation-clean
 make mutation-work-planning
+make mutation-work-planning-execution
 make candidate-test
 make gate-test
 make integration-test
@@ -688,12 +689,34 @@ check from the locked development toolchain. Repository administrators should
 configure that named check as required for `main`; the workflow supplies the
 check, while branch-protection authority remains outside this repository.
 `mutation-work-planning` is the reproducible, clean-cache focused mutation gate
-for the M20 planning contracts and storage kernel. It runs serially to keep its
-memory demand bounded and enforces the same 80% kill floor. Full clean mutation
-campaigns are milestone/release evidence rather than per-PR GitHub jobs: their
-multi-hour runtime and memory profile are deliberately kept outside the fast
-`quality` check, but a milestone cannot close without the applicable mutation
-gate clearing the floor.
+for the M20A planning contracts and storage kernel. It runs serially to keep its
+memory demand bounded. `mutation-work-planning-execution` covers the M20B
+planner, gateway, run-binding, and supervisor authority seams with two bounded
+workers. A new campaign records a digest of every file Mutmut copies into it:
+the package under mutation, the tests, and the other `also_copy` paths. If its
+process is interrupted, `mutation-work-planning-execution-resume` keeps
+Mutmut's generated cache and every recorded result and runs only the selected
+mutants that have no result yet; when none is left it runs nothing. It refuses
+to resume, naming the files, when any recorded file has changed, appeared, or
+disappeared since the campaign began or while it ran, and when the campaign has
+no such record. Mutmut keeps a result until the mutated function itself
+changes, so after any other edit only the clean target can answer for the
+files on disk. The record holds content digests, so putting a named file back
+as it was lets the resume continue. The resume then exports the selected
+outcomes and enforces the floor as the clean target does, and it fails before
+that step if any selected mutant still has no result. Both focused gates
+enforce the same 80% kill floor. Full clean mutation campaigns are
+milestone/release evidence rather than per-PR GitHub jobs: their multi-hour
+runtime and memory profile are deliberately kept outside the fast `quality`
+check, but a milestone cannot close without the applicable mutation gate
+clearing the floor.
+
+The M20B targets run two workers by default. On a larger host, set
+`WORK_PLANNING_EXECUTION_MUTATION_WORKERS`:
+
+```bash
+make WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12 mutation-work-planning-execution
+```
 
 With the sister repository checked out beside this one, the repeatable live
 transport proof is:

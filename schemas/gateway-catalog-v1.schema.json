@@ -25,7 +25,7 @@
     },
     "operations": {
       "type": "array",
-      "maxItems": 18,
+      "maxItems": 32,
       "uniqueItems": true,
       "items": {
         "$ref": "#/$defs/operation"
@@ -33,7 +33,7 @@
     },
     "schema_documents": {
       "type": "object",
-      "maxProperties": 16,
+      "maxProperties": 32,
       "propertyNames": {
         "pattern": "^schemas/[a-z0-9][a-z0-9-]*\\.schema\\.json$"
       },
@@ -74,7 +74,7 @@
         "response_provenance": {
           "type": "array",
           "minItems": 1,
-          "maxItems": 32,
+          "maxItems": 64,
           "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/provenance"

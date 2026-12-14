@@ -11,6 +11,17 @@ def downgrade_workflow_policy_activation(connection: sqlite3.Connection) -> None
     if work_planning is not None:
         connection.executescript(
             """
+            DROP INDEX IF EXISTS supervisor_action_planning;
+            DROP TRIGGER IF EXISTS work_planning_extension_immutable_delete;
+            DROP TRIGGER IF EXISTS work_planning_extension_immutable_update;
+            DROP TRIGGER IF EXISTS work_planning_ruling_no_delete;
+            DROP TRIGGER IF EXISTS work_planning_ruling_resolved_immutable;
+            DROP TRIGGER IF EXISTS work_planning_ruling_identity_immutable;
+            DROP TRIGGER IF EXISTS work_planning_run_binding_immutable_delete;
+            DROP TRIGGER IF EXISTS work_planning_run_binding_immutable_update;
+            DROP TABLE IF EXISTS work_planning_correction_extensions;
+            DROP TABLE IF EXISTS work_planning_rulings;
+            DROP TABLE IF EXISTS work_planning_run_bindings;
             DROP TRIGGER IF EXISTS work_planning_event_immutable_delete;
             DROP TRIGGER IF EXISTS work_planning_event_immutable_update;
             DROP TRIGGER IF EXISTS work_plan_disposition_immutable_delete;

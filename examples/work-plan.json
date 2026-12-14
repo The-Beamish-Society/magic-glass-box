@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "scope": [
+    "Retry a failed work-item import on the pinned supervision backoff schedule."
+  ],
+  "exclusions": [
+    "Do not change the provider adapter contract."
+  ],
+  "intended_changes": [
+    "Wrap the import fetch in the existing bounded retry helper.",
+    "Record each attempt in the import event stream."
+  ],
+  "affected_components": [
+    "Work-item import service."
+  ],
+  "red_tests": [
+    "A transient fetch failure is retried and the import then succeeds."
+  ],
+  "happy_path_checks": [
+    "An import that succeeds at once performs exactly one fetch."
+  ],
+  "sad_path_checks": [
+    "A persistent failure stops after the configured attempts and is reported."
+  ],
+  "required_evidence": [
+    "Focused unit tests and the quality gate output."
+  ],
+  "dependencies": [],
+  "sequencing": [
+    "Write the failing retry tests before the retry wrapper."
+  ],
+  "risks": [
+    "A retried fetch could repeat a provider call that is not idempotent."
+  ],
+  "assumptions": [
+    "The import fetch is read-only."
+  ],
+  "unresolved_questions": [],
+  "external_effects": []
+}
