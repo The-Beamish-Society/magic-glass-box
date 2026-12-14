@@ -268,6 +268,19 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
             ["planning.plan.submit"],
         )
         ready = self.database.get_work_planning_selection(selected["id"])
+        readiness_event = ready["events"][-1]
+        self.assertEqual(
+            (
+                readiness_event["kind"],
+                readiness_event["actor_run_id"],
+                readiness_event["actor_attempt_id"],
+            ),
+            (
+                "work_planning.readiness_recorded",
+                run_id,
+                preparing["id"],
+            ),
+        )
         self.assertFalse(
             director.advance(ready["id"], expected_version=ready["version"])
         )
@@ -307,6 +320,16 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
                 "required_submissions"
             ],
             [],
+        )
+        planned_selection = self.database.get_work_planning_selection(selected["id"])
+        plan_event = planned_selection["events"][-1]
+        self.assertEqual(
+            (
+                plan_event["kind"],
+                plan_event["actor_run_id"],
+                plan_event["actor_attempt_id"],
+            ),
+            ("work_planning.plan_recorded", run_id, preparing["id"]),
         )
         changed_plan = gateway.handle(
             {

@@ -3961,9 +3961,9 @@ behaviour that no test would notice breaking. The fix round closed them:
 
 The first candidate did not meet the sad-path half of the checkpoint rule
 above: most of these refusals worked but had no test. Tests added for behaviour
-that already worked could not be watched failing first, so they were proven by
-fault injection instead: the guards they protect were removed one at a time and
-the tests failed.
+that already worked are characterization and mutation-regression tests. Fault
+injection showed that they detect removal of the guards, but it does not make
+their history RED-first, and they are not counted as RED-first evidence.
 
 The second round found five places where those fixes were wrong or incomplete,
 and closed them:
@@ -4009,9 +4009,12 @@ profile schema 57 could hold, and the documents and the test say what happens
 to it. The test of a migrated refinement or plan whose run did not succeed now
 ends that run as cancelled as well as failed.
 
-On 2026-12-13 the operator accepted, for M20B, that the planning director's
-wait on its planner run has no deadline of its own. `docs/supervision.md`
-describes the wait and how a person ends it.
+The closing review found that the accepted unbounded wait still violated the
+control plane's global bounded-progress rule. The remediation uses the existing
+finite `run.execute` retry policy as the boundary: a queued planner run remains
+live while its exact launch action can run, and an exhausted launch fails the
+bound selection with durable evidence. A parent-failing test captured the
+stranded selection before that behavior was implemented.
 
 The first attempt at the mutation campaign on the reviewed head stopped before
 testing a mutant. A mutation-harness test called the runner without arguments,
@@ -4023,8 +4026,8 @@ The campaign's worker count is a make variable,
 
 The same fifth round added the bound planner run that is cancelled after it
 submitted its refinement or plan, for the director and for the
-exhausted-action rule. The selection already failed in both cases; no test
-showed it.
+exhausted-action rule. The selection already failed in both cases; these are
+characterization tests added after the behavior, not RED-first tests.
 
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed

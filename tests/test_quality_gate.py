@@ -111,6 +111,52 @@ MUTMUT_OUTCOME_BY_EXIT_CODE = {
     -9: "segfault",
     None: "not_checked",
 }
+
+
+def assert_required_quality_aggregator(workflow: str) -> None:
+    """Require one fail-closed check that depends on every other CI job."""
+
+    jobs_document = workflow.split("\njobs:\n", maxsplit=1)
+    if len(jobs_document) != 2:
+        raise AssertionError("quality workflow must define jobs")
+    matches = list(
+        re.finditer(r"(?m)^  (?P<name>[A-Za-z0-9_-]+):\s*$", jobs_document[1])
+    )
+    jobs = {
+        match.group("name"): jobs_document[1][
+            match.start() : (
+                matches[index + 1].start()
+                if index + 1 < len(matches)
+                else len(jobs_document[1])
+            )
+        ]
+        for index, match in enumerate(matches)
+    }
+    if "quality" not in jobs or len(jobs) < 2:
+        raise AssertionError("quality must be a dedicated aggregate job")
+    aggregate = jobs["quality"]
+    if "if: ${{ always() }}" not in aggregate:
+        raise AssertionError("quality aggregate must run after every dependency result")
+    needs_match = re.search(
+        r"(?m)^    needs:\s*$\n(?P<items>(?:^      - [A-Za-z0-9_-]+\s*$\n?)+)",
+        aggregate,
+    )
+    if needs_match is None:
+        raise AssertionError("quality aggregate must list its required jobs")
+    dependencies = set(
+        re.findall(r"(?m)^      - ([A-Za-z0-9_-]+)\s*$", needs_match.group("items"))
+    )
+    if dependencies != set(jobs) - {"quality"}:
+        raise AssertionError("quality aggregate must depend on every other job")
+    for required in (
+        "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}",
+        '!= "success"',
+        "raise SystemExit(1)",
+    ):
+        if required not in aggregate:
+            raise AssertionError(f"quality aggregate is missing {required}")
+
+
 MUTMUT_OUTCOMES = (
     "caught_by_type_check",
     "check_was_interrupted_by_user",
@@ -329,6 +375,28 @@ class MutationScoreGateTests(unittest.TestCase):
             workflow,
         )
         self.assertIn("make quality PYTHON=python", workflow)
+
+    def test_github_quality_workflow_has_one_fail_closed_required_check(
+        self,
+    ) -> None:
+        assert_required_quality_aggregator(QUALITY_WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_github_quality_aggregator_rejects_skip_and_dependency_drift(
+        self,
+    ) -> None:
+        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "must run"):
+            assert_required_quality_aggregator(
+                workflow.replace("if: ${{ always() }}", "if: ${{ false }}")
+            )
+        with self.assertRaisesRegex(AssertionError, "every other job"):
+            assert_required_quality_aggregator(
+                workflow
+                + "\n  unaggregated_failure:\n"
+                + "    runs-on: ubuntu-latest\n"
+                + "    steps:\n"
+                + "      - run: exit 1\n"
+            )
 
     def test_mutmut_runner_pins_pyjwt_crypto_before_entering_mutmut(self) -> None:
         spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)

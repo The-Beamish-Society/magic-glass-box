@@ -196,10 +196,11 @@ version of a selection in `selected`, `needs_refinement`, `ready`, `planned`,
 or `changes_requested`, in bounded batches, oldest first. The director creates
 at most one read-only, gateway-only planner run for the exact selection and
 plan sequence, then defers without spending retry budget while that run is
-`queued`, `preparing`, `running`, `waiting_for_input`, or `paused`. The initial
-run must submit typed readiness and, when ready, plan artifacts through the
-gateway. A correction run receives the exact prior plan and human disposition
-and may submit only its corrected plan. Correction-ceiling continuation
+`preparing`, `running`, `waiting_for_input`, or `paused`, or while its queued
+launch action can still run. The initial run must submit typed readiness and,
+when ready, plan artifacts through the gateway. A correction run receives the
+exact prior plan and human disposition and may submit only its corrected plan.
+Correction-ceiling continuation
 requires one durable project disposition-authority ruling; after that bounded
 extension is used, the owner must replan or cancel. Replacement supervisors
 reconstruct responsibility from selection, run, artifact, disposition, and
@@ -215,6 +216,8 @@ waiting on a step nobody can take. The causes are:
   after selection, the selector's account was deactivated, or the pinned
   profile no longer meets the planner contract (the event carries the refusal
   and no run);
+- the queued planner run's exact `run.execute` action exhausted its finite
+  launch policy (the event names the run, action, and last error code);
 - the selection's current `planning.advance` action was exhausted, by one
   failure that is not retryable or by four attempts lost to storage faults or
   abandoned leases, while the next step was one only the director takes (the
@@ -231,8 +234,10 @@ An exhausted action alone does not end a selection that something else can
 still move. A wait that defers cleanly does not forgive earlier failed
 attempts, so four faults spread over a long wait exhaust the action while the
 planner is healthy. The selection stays in flight while its latest bound
-planner run is `queued`, `preparing`, `running`, `waiting_for_input`, or
-`paused`: the planner's submission moves it to a new version with a new action.
+planner run is `preparing`, `running`, `waiting_for_input`, or `paused`: the
+planner's submission moves it to a new version with a new action. A `queued`
+run stays in flight only while its exact `run.execute` action remains pending
+or claimed; exhaustion proves no launch path remains.
 It also stays where it is once the run that wrote its refinement or current
 plan has succeeded and that record waits on the selector or the disposition
 owner. Discovery fails it only when neither holds: no planner run is bound for
@@ -253,11 +258,11 @@ version the selection pins was stored at schema 57, which had no planning
 submission capability, so it cannot carry the planner's gateway contract. The
 selection fails with the refusal as its cause.
 
-The director's wait has no deadline of its own. A planner run that cannot be
-launched stays `queued` with its exhausted `run.execute` action retained for
-the control room, and cancelling that run fails the selection. A running
-attempt is bounded by the run timeout. The operator accepted this wait without
-a deadline for M20B on 2026-12-13.
+The director does not invent a second wall-clock deadline. Launch is bounded by
+the exact `run.execute` action's finite retry policy: while that action can run,
+the queued planner remains live; once it exhausts, discovery fails the
+selection and retains the action for the control room. Preparing and running
+attempts remain bounded by their leases and run timeout.
 
 `failed` is final for that exact selection. Its pins cannot be selected again:
 the same work-item version, context version, source revision, planner profile

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from contextlib import closing
+from datetime import datetime, timedelta
 from unittest import mock
 
 from magic_glass_box.db import (
@@ -202,6 +203,90 @@ class PlanningAdvanceFailureTests(PlanningExecutionFixture):
         self.assertEqual(self.database.enqueue_supervisor_actions(), [])
         self.assertEqual(self.current(selected)["version"], 2)
         self.assertEqual(len(self.planning_actions(selected["id"])), 1)
+
+    def test_exhausted_planner_launch_fails_the_bound_selection(self) -> None:
+        selected = self.select()
+        PlanningDirector(ControlPlane(self.database)).advance(
+            selected["id"], expected_version=selected["version"]
+        )
+        bound = self.current(selected)
+        [run] = bound["runs"]
+        self.assertEqual(run["state"], "queued")
+
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+        launch = next(
+            action
+            for action in self.database.list_supervisor_actions()
+            if action["kind"] == "run.execute" and action["run_id"] == run["run_id"]
+        )
+        launch_clock = datetime.fromisoformat(launch["available_at"])
+        for attempt, seconds in enumerate((0, 5, 35, 335), start=1):
+            now = (launch_clock + timedelta(seconds=seconds)).isoformat(
+                timespec="microseconds"
+            )
+            with mock.patch.object(self.database, "now", return_value=now):
+                while True:
+                    claimed = self.database.claim_supervisor_action(
+                        owner_id="failing-launch-supervisor", lease_seconds=60
+                    )
+                    self.assertIsNotNone(claimed)
+                    if claimed["id"] == launch["id"]:
+                        break
+                    self.database.complete_supervisor_action(
+                        claimed["id"],
+                        owner_id="failing-launch-supervisor",
+                        expected_version=claimed["version"],
+                    )
+                launch = self.database.fail_supervisor_action(
+                    claimed["id"],
+                    owner_id="failing-launch-supervisor",
+                    expected_version=claimed["version"],
+                    error_code="StorageError",
+                    retryable=True,
+                )
+            self.assertEqual(launch["attempt_count"], attempt)
+        exhausted = launch
+        self.assertEqual(exhausted["state"], "exhausted")
+
+        after_retry_window = (launch_clock + timedelta(seconds=336)).isoformat(
+            timespec="microseconds"
+        )
+        with mock.patch.object(self.database, "now", return_value=after_retry_window):
+            self.database.enqueue_supervisor_actions(max_candidates=160)
+
+        failed = self.current(bound)
+        self.assertEqual(
+            (failed["state"], failed["version"]),
+            ("failed", bound["version"] + 1),
+        )
+        self.assertEqual(
+            failed["events"][-1]["metadata"],
+            {
+                "reason": "planner run launch supervisor action was exhausted",
+                "run_id": run["run_id"],
+                "action_id": exhausted["id"],
+                "error_code": "StorageError",
+            },
+        )
+        self.assertEqual(failed["events"][-1]["actor_run_id"], run["run_id"])
+
+    def test_non_exhausted_planner_launch_keeps_the_selection_in_flight(self) -> None:
+        selected = self.select()
+        PlanningDirector(ControlPlane(self.database)).advance(
+            selected["id"], expected_version=selected["version"]
+        )
+        bound = self.current(selected)
+        [run] = bound["runs"]
+
+        self.database.enqueue_supervisor_actions(max_candidates=160)
+
+        launch = next(
+            action
+            for action in self.database.list_supervisor_actions()
+            if action["kind"] == "run.execute" and action["run_id"] == run["run_id"]
+        )
+        self.assertEqual(launch["state"], "pending")
+        self.assertEqual(self.current(bound), bound)
 
     def test_planning_action_abandoned_four_times_fails_the_selection(self) -> None:
         selected = self.select()
