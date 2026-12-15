@@ -2,19 +2,28 @@ from __future__ import annotations
 
 import json
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from magic_glass_box.domain import (
     AgentProfileSpec,
     GatewayCapability,
     HandoffEnvelope,
+    HandoffWorkState,
     InteractionKind,
     InteractionState,
     NetworkMode,
     ProjectContext,
+    ProviderGrantSpec,
     RunState,
     SupervisionPolicy,
     ValidationError,
+    WorkAssignmentSpec,
+    WorkItemContext,
+    WorkItemEnvelope,
+    WorkLogEntry,
+    WorkLogKind,
+    WorkMemoryCheckpoint,
     WorkspaceMode,
     canonical_json,
     content_sha256,
@@ -608,6 +617,129 @@ class AgentProfileTests(unittest.TestCase):
                 self.assertRaisesRegex(ValidationError, message),
             ):
                 AgentProfileSpec.from_mapping(value)
+
+
+class WorkEnvelopeBoundaryTests(unittest.TestCase):
+    def test_work_item_construction_revalidates_typed_context(self) -> None:
+        note = WorkItemContext("note", "Preserve the public contract")
+        item = WorkItemEnvelope(
+            1,
+            "manual",
+            "example",
+            "2026-10-10T00:00:00Z",
+            "Title",
+            "Brief",
+            context=(note,),
+        )
+        self.assertEqual(WorkItemEnvelope.from_mapping(item.to_dict()), item)
+        criteria = ["test"]
+        frozen = replace(item, acceptance_criteria=criteria)
+        criteria.clear()
+        self.assertEqual(frozen.acceptance_criteria, ("test",))
+        for edits in (
+            {"schema_version": True},
+            {"source": "?"},
+            {"context": [{}]},
+            {"context": (note, note)},
+            {"context": [note] * 129},
+        ):
+            with self.subTest(edits=edits), self.assertRaises(ValidationError):
+                replace(item, **edits)
+
+    def test_aggregate_utf8_limits_apply_even_when_individual_fields_fit(self) -> None:
+        for record, field, count, size in (
+            (
+                WorkItemEnvelope(
+                    1, "manual", "case", "2026-10-10T00:00:00Z", "Title", "Brief"
+                ),
+                "acceptance_criteria",
+                64,
+                4096,
+            ),
+            (
+                WorkAssignmentSpec(1, "Task", "Verify output"),
+                "acceptance_checks",
+                8,
+                2048,
+            ),
+            (
+                HandoffEnvelope(1, HandoffWorkState.IN_PROGRESS, "Working"),
+                "decisions",
+                12,
+                2048,
+            ),
+            (WorkMemoryCheckpoint(1, "Progress"), "decisions", 12, 2048),
+        ):
+            with self.subTest(record=type(record).__name__):
+                parse = type(record).from_mapping
+                data = record.to_dict()
+                entries = [f"{i:04d}" + "é" * ((size - 4) // 2) for i in range(count)]
+                self.assertEqual(
+                    parse(data | {field: entries[:-1]}).to_dict()[field], entries[:-1]
+                )
+                with self.assertRaisesRegex(ValidationError, "content exceeds"):
+                    parse(data | {field: entries})
+
+    def test_memory_and_handoffs_reject_invalid_artifacts_and_duplicate_references(
+        self,
+    ) -> None:
+        entry = WorkLogEntry(1, WorkLogKind.PROGRESS, "Working")
+        checkpoint = WorkMemoryCheckpoint(1, "Progress")
+        handoff = HandoffEnvelope(1, HandoffWorkState.IN_PROGRESS, "Working")
+        for record, limit in ((entry, 32), (checkpoint, 32), (handoff, 64)):
+            with self.subTest(record=type(record).__name__):
+                parse = type(record).from_mapping
+                data = record.to_dict()
+                artifacts = [
+                    {"path": f"evidence/{i}", "description": "Report"}
+                    for i in range(limit)
+                ]
+                self.assertEqual(
+                    len(parse(dict(data, artifacts=artifacts)).artifacts), limit
+                )
+                for invalid in (
+                    [None],
+                    [{}],
+                    [artifacts[0] | {"extra": "x"}],
+                    artifacts[:1] * 2,
+                    artifacts + [{"path": "extra", "description": "Report"}],
+                ):
+                    with (
+                        self.subTest(count=len(invalid)),
+                        self.assertRaisesRegex(ValidationError, "artifacts"),
+                    ):
+                        parse(dict(data, artifacts=invalid))
+        missing = entry.to_dict()
+        missing.pop("related_interaction_ids")
+        with self.assertRaisesRegex(ValidationError, "missing"):
+            WorkLogEntry.from_mapping(missing)
+        ids = [f"int_{i:032x}" for i in range(33)]
+        for invalid_ids in (ids, ids[:1] * 2):
+            with self.assertRaisesRegex(ValidationError, "related_interaction_ids"):
+                WorkLogEntry.from_mapping(
+                    dict(entry.to_dict(), related_interaction_ids=invalid_ids)
+                )
+        with self.assertRaisesRegex(ValidationError, "pending_interaction_ids"):
+            HandoffEnvelope.from_mapping(
+                dict(handoff.to_dict(), pending_interaction_ids=ids[:17])
+            )
+
+    def test_wire_contracts_require_objects(self) -> None:
+        for model in (
+            ProjectContext,
+            WorkAssignmentSpec,
+            WorkLogEntry,
+            WorkMemoryCheckpoint,
+            HandoffEnvelope,
+            SupervisionPolicy,
+            AgentProfileSpec,
+            ProviderGrantSpec,
+        ):
+            with (
+                self.subTest(model=model.__name__),
+                self.assertRaisesRegex(ValidationError, "object"),
+            ):
+                model.from_mapping([])
 
 
 class HandoffEnvelopeTests(unittest.TestCase):

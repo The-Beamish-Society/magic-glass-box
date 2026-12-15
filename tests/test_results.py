@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import tempfile
@@ -38,6 +39,179 @@ class WorkspaceResultStoreTests(unittest.TestCase):
         script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         script.chmod(0o755)
         self.results = WorkspaceResultStore(self.root / "results")
+
+    def test_result_boundary_manifest_only_encodes_replayable_changes(self) -> None:
+        state = FileState("file", 0o644, 0, hashlib.sha256(b"").hexdigest())
+        change = ResultChange("a", "added", None, state)
+        other = replace(change, path="b")
+        manifest = ResultManifest(1, ATTEMPT_ID, COMMIT, (change, other))
+        wire = manifest.to_dict()
+        self.assertEqual(ResultManifest.from_mapping(wire), manifest)
+        for edits in (
+            {"schema_version": True},
+            {"source_revision": "HEAD"},
+            {"attempt_id": "foreign"},
+            {"changes": {}},
+            {"changes": [{}]},
+            {"changes": [change.to_dict()] * 2},
+            {"changes": [other.to_dict(), change.to_dict()]},
+            {"unknown": None},
+        ):
+            with self.subTest(edits=edits), self.assertRaises(ResultError):
+                ResultManifest.from_mapping(wire | edits)
+        for after in (
+            [],
+            state.to_dict() | {"mode": 0o600},
+            state.to_dict() | {"size": True},
+            state.to_dict() | {"target": "file"},
+            {"kind": "symlink", "target": "../escape"},
+        ):
+            with self.subTest(after=after), self.assertRaises(ResultError):
+                ResultChange.from_mapping(change.to_dict() | {"after": after})
+        with self.assertRaisesRegex(ResultError, "kind"):
+            FileState("directory")
+        with self.assertRaisesRegex(ResultError, "symlink"):
+            FileState("symlink", size=1, target="file")
+        for bound, exact in (
+            ("MAX_RESULT_PATHS", 2),
+            ("MAX_MANIFEST_BYTES", len(manifest.canonical.encode())),
+        ):
+            with (
+                self.subTest(bound=bound),
+                mock.patch.object(results_module, bound, exact),
+            ):
+                self.assertEqual(ResultManifest.from_mapping(wire), manifest)
+            with (
+                mock.patch.object(results_module, bound, exact - 1),
+                self.assertRaises(ResultError),
+            ):
+                ResultManifest.from_mapping(wire)
+
+    def test_result_boundary_supported_baselines_preserve_pinned_data(self) -> None:
+        self.results.ensure_root()
+        path = self.results._stage_path(ATTEMPT_ID)
+        v1 = dict(
+            schema_version=1, attempt_id=ATTEMPT_ID, source_revision=COMMIT, files={}
+        )
+        v2 = dict(v1, schema_version=2, ignore_files={".gitignore": "YQo="})
+        v3 = dict(v2, schema_version=3, gitlinks=["submodule"])
+        rules = {".gitignore": b"a\n"}
+        for baseline, ignores, links in (
+            (v1, {}, ()),
+            (v2, rules, ()),
+            (v3, rules, ("submodule",)),
+        ):
+            path.write_text(json.dumps(baseline), encoding="utf-8")
+            self.assertEqual(
+                self.results._load_baseline(ATTEMPT_ID), (COMMIT, {}, ignores, links)
+            )
+
+        state = FileState(
+            "file", 0o644, results_module.MAX_SNAPSHOT_BYTES + 1, "a" * 64
+        ).to_dict()
+        link = {"kind": "symlink", "target": "target"}
+        for invalid in (
+            dict(v1, schema_version=True),
+            dict(v1, gitlinks=[]),
+            dict(v1, attempt_id="att_" + "2" * 32),
+            dict(v1, source_revision="HEAD"),
+            dict(v1, files=[]),
+            dict(v1, files={"b": link, "a": link}),
+            dict(v1, files={"huge": state}),
+            dict(v2, ignore_files=[]),
+            dict(v2, ignore_files={"other": ""}),
+            dict(v2, ignore_files={".gitignore": "!"}),
+            dict(v2, ignore_files={"b/.gitignore": "", ".gitignore": ""}),
+            dict(v3, gitlinks="submodule"),
+            dict(v3, gitlinks=["dup", "dup"]),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ResultError):
+                path.write_text(json.dumps(invalid), encoding="utf-8")
+                self.results._load_baseline(ATTEMPT_ID)
+        path.write_text(json.dumps(v2), encoding="utf-8")
+        with (
+            mock.patch.object(results_module, "MAX_PINNED_IGNORE_BYTES", 1),
+            self.assertRaises(ResultError),
+        ):
+            self.results._load_baseline(ATTEMPT_ID)
+        for malformed in (b"", b"[]", b"\xff", b'{"files":{},"files":{}}'):
+            path.write_bytes(malformed)
+            with (
+                self.subTest(raw=malformed),
+                self.assertRaisesRegex(ResultError, "baseline"),
+            ):
+                self.results._load_baseline(ATTEMPT_ID)
+
+    def test_result_boundary_store_and_workspace_must_be_private_real_directories(
+        self,
+    ) -> None:
+        root = self.results.ensure_root()
+        for options in (
+            {"max_changed_bytes": 0},
+            {"max_paths": 0},
+            {"git_binary": Path("git")},
+        ):
+            with self.subTest(options=options), self.assertRaises(ResultError):
+                WorkspaceResultStore(root, **options)
+        for directory in (root, root / ".staging"):
+            directory.chmod(0o750)
+            with self.assertRaisesRegex(ResultError, "0700"):
+                self.results.ensure_root()
+            directory.chmod(0o700)
+        alias = self.root / "alias"
+        alias.symlink_to(self.workspace, target_is_directory=True)
+        with self.assertRaisesRegex(ResultError, "private directory"):
+            WorkspaceResultStore(alias).ensure_root()
+        for attempt, workspace, commit in (
+            ("bad", self.workspace, COMMIT),
+            (ATTEMPT_ID, alias, COMMIT),
+            (ATTEMPT_ID, self.workspace, "HEAD"),
+        ):
+            with (
+                self.subTest(attempt=attempt, workspace=workspace, commit=commit),
+                self.assertRaises(ResultError),
+            ):
+                self.results.stage(attempt, workspace, commit)
+        self.assertEqual(list((root / ".staging").iterdir()), [])
+        (root / ".staging").rmdir()
+        (root / ".staging").symlink_to(self.workspace, target_is_directory=True)
+        with self.assertRaisesRegex(ResultError, "private directory"):
+            self.results.ensure_root()
+
+    def test_result_boundary_reopen_binds_identity_content_and_current_limits(
+        self,
+    ) -> None:
+        self.results.stage(ATTEMPT_ID, self.workspace, COMMIT)
+        (self.workspace / "new").write_bytes(b"new")
+        (self.workspace / "delete.txt").unlink()
+        captured = self.results.capture(ATTEMPT_ID, self.workspace)
+        manifest = captured.manifest
+        digest = hashlib.sha256(b"new").hexdigest()
+        self.assertEqual(
+            self.results.load_bundle(ATTEMPT_ID, expected_digest=manifest.digest),
+            (manifest, {digest: b"new"}),
+        )
+        for expected in ("bad", "f" * 64):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaisesRegex(ResultError, "digest"),
+            ):
+                self.results.load_bundle(ATTEMPT_ID, expected_digest=expected)
+        for options in ({"max_paths": 1}, {"max_changed_bytes": 2}):
+            with self.subTest(options=options), self.assertRaises(ResultError):
+                WorkspaceResultStore(self.results.root, **options).load_bundle(
+                    ATTEMPT_ID
+                )
+        path = captured.directory / "manifest.json"
+        path.write_text(
+            replace(manifest, attempt_id="att_" + "2" * 32).canonical, encoding="utf-8"
+        )
+        with self.assertRaisesRegex(ResultError, "another attempt"):
+            self.results.load_bundle(ATTEMPT_ID)
+        path.write_text(manifest.canonical, encoding="utf-8")
+        (captured.directory / "blobs" / digest).unlink()
+        with self.assertRaisesRegex(ResultError, "blob set"):
+            self.results.load_bundle(ATTEMPT_ID)
 
     def test_capture_is_bounded_content_addressed_and_idempotent(self) -> None:
         self.results.stage(ATTEMPT_ID, self.workspace, COMMIT)

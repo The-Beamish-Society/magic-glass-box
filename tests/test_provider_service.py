@@ -8,21 +8,24 @@ from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
-from magic_glass_box.db import ConflictError, Database
+from magic_glass_box.db import ConflictError, Database, NotFoundError
 from magic_glass_box.domain import (
     AgentProfileSpec,
     GatewayCapability,
     InteractionKind,
     ProjectContext,
     RunState,
+    ValidationError,
     WorkItemEnvelope,
     canonical_json,
 )
 from magic_glass_box.inference import (
+    InferenceBudgetPolicy,
     InferenceConnectorSpec,
     InferenceGrantSpec,
     InferenceInvocationRequest,
     InferenceInvocationResponse,
+    InferenceUsage,
 )
 from magic_glass_box.krab import KrabIdentity
 from magic_glass_box.provider import (
@@ -35,6 +38,7 @@ from magic_glass_box.service import (
     ControlPlane,
     _ProviderDispatchLeaseMonitor,
 )
+from tests.test_inference_connectors import budget_mapping
 
 
 def policy() -> InferenceGrantSpec:
@@ -224,6 +228,193 @@ class ProviderServiceTests(unittest.TestCase):
             )
             run = self.database.get_run(str(run["id"]))
         return run
+
+    def test_dispatch_boundary_rechecks_pins_and_run_state_before_leasing(self):
+        queued = self.create_run(running=False)["id"]
+        running = self.create_run()["id"]
+        db = self.database
+
+        def reserve(run=running, name="example-main", grant=self.grant["id"]):
+            return db.reserve_provider_dispatch(
+                run, name, expected_grant_id=grant, lease_seconds=10
+            )
+
+        for arguments, error in (
+            ({"run": "invalid"}, ValidationError),
+            ({"grant": "bad"}, ValidationError),
+            ({"name": "missing"}, NotFoundError),
+            ({"run": queued}, ConflictError),
+        ):
+            with self.subTest(arguments=arguments), self.assertRaises(error):
+                reserve(**arguments)
+        # An unrelated grant must fail the authority check before the INSERT.
+        with self.assertRaisesRegex(ConflictError, "grant is unavailable"):
+            reserve(grant="pgr_" + "f" * 32)
+        for lookup in (
+            db.get_run_provider_grant,
+            db.get_run_provider_invocation_allowance,
+        ):
+            with self.assertRaises(NotFoundError):
+                lookup(running, "absent")
+        for history in (db.list_run_provider_grants, db.list_provider_invocations):
+            with self.assertRaises(NotFoundError):
+                history("run_" + "0" * 32)
+        with self.assertRaises(ValidationError):
+            db.list_provider_invocations(running, limit=0)
+        slot = reserve()
+        self.assertIsNotNone(slot)
+        with self.assertRaises(ValidationError):
+            db.release_provider_dispatch("invalid")
+        for key, seconds in (("invalid", 10), (slot["id"], True), (slot["id"], 301)):
+            with self.assertRaises(ValidationError):
+                db.renew_provider_dispatch(key, lease_seconds=seconds)
+        self.assertTrue(db.release_provider_dispatch(slot["id"]))
+        self.control.revoke_provider_grant(
+            "example-main", expected_version=1, revoked_by_handle="operator"
+        )
+        with self.assertRaises(ConflictError):
+            reserve()
+
+    def test_dispatch_boundary_rejects_bad_invocations_without_spending_an_allowance(
+        self,
+    ):
+        db = self.database
+        run = self.create_run()["id"]
+        connector = self.grant["connector"]
+        budget = InferenceBudgetPolicy.from_mapping(budget_mapping())
+        base = dict(
+            run_id=run,
+            provider_grant_id=self.grant["id"],
+            started_at=db.now(),
+            request_bytes=0,
+            response_bytes=0,
+            http_status=None,
+            error_code=None,
+            outcome="dispatching",
+        )
+        pending = dict(
+            base,
+            dispatch_kind="connector",
+            inference_connector_id=connector["id"],
+            policy_sha256=self.grant["content_sha256"],
+            deadline=db.now(),
+            **{
+                key: connector[key]
+                for key in (
+                    "connector_protocol_version",
+                    "deployment_sha256",
+                    "route",
+                    "credential_scope_sha256",
+                    "provider",
+                    "protocol",
+                    "model",
+                )
+            },
+        )
+        direct = dict(base, outcome="succeeded", http_status=200)
+        for override in (
+            {"outcome": "unknown"},
+            {"dispatch_kind": "proxy"},
+            {"request_bytes": -1},
+            {"response_bytes": True},
+            {"http_status": 600},
+            {"request_bytes": 1},
+            {"outcome": "succeeded"},
+            {"outcome": "failed"},
+            {"invocation_id": "bad"},
+            {"inference_connector_id": "bad"},
+            {"connector_protocol_version": 3},
+            {"policy_sha256": "x"},
+            {"model": "   "},
+            {"budget": {}},
+            {"budget": budget},
+            {"connector_protocol_version": 2},
+        ):
+            with self.subTest(change=override), self.assertRaises(ValidationError):
+                db.record_provider_invocation(**(pending | override))
+        for extra in ({"budget": budget}, {"route": "private"}):
+            with self.assertRaises(ValidationError):
+                db.record_provider_invocation(**(direct | extra))
+        for mismatch in (
+            direct,
+            dict(pending, model="another"),
+            dict(pending, provider_grant_id="pgr_" + "e" * 32),
+        ):
+            with self.assertRaises(ConflictError):
+                db.record_provider_invocation(**mismatch)
+
+        def count():
+            return db.get_run_provider_invocation_allowance(run, "example-main")[
+                "invocation_count"
+            ]
+
+        self.assertEqual(count(), 0)
+        self.assertEqual(db.list_provider_invocations(run), [])
+        invocation = db.record_provider_invocation(**pending)
+        self.assertEqual(invocation["outcome"], "dispatching")
+        self.assertEqual(count(), 1)
+
+    def test_dispatch_boundary_finalizes_once_and_only_with_consistent_accounting(self):
+        db = self.database
+        run = self.create_run()["id"]
+        # Capture the legitimate dispatch record and hold it before settlement.
+        with mock.patch.object(db, "finalize_provider_invocation") as finalize:
+            self.control.invoke_provider(
+                run, grant_name="example-main", request={"input": "hello"}
+            )
+            finalize.assert_called_once()
+        (pending,) = db.list_provider_invocations(run)
+        self.assertEqual(pending["outcome"], "dispatching")
+        usage = InferenceUsage.from_mapping(
+            dict(
+                input_tokens=10,
+                cached_input_tokens=0,
+                output_tokens=1,
+                reasoning_output_tokens=0,
+            )
+        )
+        success = dict(
+            invocation_id=pending["id"],
+            outcome="succeeded",
+            request_bytes=17,
+            response_bytes=37,
+            http_status=200,
+            error_code=None,
+        )
+        for override in (
+            {"invocation_id": "invalid"},
+            {"outcome": "dispatching"},
+            {"response_bytes": -1},
+            {"http_status": True},
+            {"http_status": 503},
+            {"outcome": "failed"},
+            {"usage": {}},
+            {"usage": usage},
+            {"usage": usage, "release_budget": True},
+            {
+                "outcome": "failed",
+                "usage": usage,
+                "http_status": 500,
+                "error_code": "failed",
+            },
+            {"release_budget": 1},
+            {"recovery_category": "quota_exhausted"},
+            {"recovery_category": "rate_limited", "retry_after_seconds": 10},
+            {"recovery_category": "unknown", "retry_after_seconds": 10},
+            {"recovery_category": "rate_limited", "retry_after_seconds": -1},
+        ):
+            with self.subTest(change=override), self.assertRaises(ValidationError):
+                db.finalize_provider_invocation(**(success | override))
+        with self.assertRaises(NotFoundError):
+            db.finalize_provider_invocation(
+                **dict(success, invocation_id="pinv_" + "f" * 32)
+            )
+        self.assertEqual(db.list_provider_invocations(run), [pending])
+        final = db.finalize_provider_invocation(**success)
+        self.assertEqual(final["outcome"], "succeeded")
+        with self.assertRaisesRegex(ConflictError, "already final"):
+            db.finalize_provider_invocation(**success)
+        self.assertEqual(len(db.list_provider_invocations(run)), 1)
 
     def test_add_and_invoke_use_connector_and_audit_only_metadata(self) -> None:
         self.assertNotIn("credential_ref", self.grant)

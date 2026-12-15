@@ -808,6 +808,172 @@ class RunAttemptTests(unittest.TestCase):
         )
         return run, running
 
+    def test_attempt_boundary_invalid_directed_bindings_cannot_create_a_run(
+        self,
+    ) -> None:
+        base = dict(
+            project_key="box-project",
+            profile_name="Worker",
+            work_item_id=self.work_item["id"],
+            requested_by=self.user["id"],
+            source_revision="a" * 40,
+        )
+        workflow = dict(
+            workflow_execution_id="unknown", workflow_round=0, workflow_role="producer"
+        )
+        discovery = dict(
+            discovery_execution_id="unknown", discovery_role="investigator"
+        )
+        advisory = dict(
+            advisory_execution_id="unknown",
+            advisory_stage="triangulate",
+            advisory_role="coordinator",
+        )
+        for binding, message in (
+            (dict(workflow_role="producer"), "incomplete"),
+            (dict(workflow, workflow_round=True), "workflow_round"),
+            (dict(workflow, workflow_role="coordinator"), "workflow_role"),
+            (discovery | workflow, "both"),
+            (dict(discovery, gate_policy_id="unknown"), "integration gate"),
+            (dict(discovery, discovery_role="producer"), "discovery_role"),
+            (dict(supervision_policy={}), "SupervisionPolicy"),
+        ):
+            with (
+                self.subTest(binding=binding),
+                self.assertRaisesRegex(ValidationError, message),
+            ):
+                self.database.create_run(**base, **binding)
+        for binding in (workflow, discovery, advisory, dict(gate_policy_id="unknown")):
+            with (
+                self.subTest(binding=binding),
+                self.assertRaisesRegex(NotFoundError, "not found"),
+            ):
+                self.database.create_run(**base, **binding)
+        self.assertEqual(self.database.create_run(**base)["state"], "queued")
+
+    def test_attempt_boundary_admission_and_start_require_current_versions(
+        self,
+    ) -> None:
+        run = self.create_run()
+        begin = dict(
+            run_id=run["id"],
+            owner_id=OWNER_ID,
+            runtime_adapter="docker",
+            expected_run_version=1,
+        )
+        for changes, error in (
+            (dict(expected_run_version=True), ValidationError),
+            (dict(lease_seconds=0), ValidationError),
+            (dict(run_id="missing"), NotFoundError),
+            (dict(expected_run_version=2), ConcurrentUpdateError),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(error):
+                self.database.begin_run_attempt(**(begin | changes))
+        preparing = self.database.begin_run_attempt(**begin)
+        self.assertEqual(preparing["sequence"], 1)
+        with self.assertRaisesRegex(ConflictError, "not queued"):
+            self.database.begin_run_attempt(
+                **dict(begin, expected_run_version=preparing["run_version"])
+            )
+        start = dict(
+            attempt_id=preparing["id"],
+            owner_id=OWNER_ID,
+            expected_attempt_version=preparing["version"],
+            expected_run_version=preparing["run_version"],
+            source_revision="a" * 40,
+            container_id="b" * 64,
+            container_name="mgb-test",
+            image_id=IMAGE_ID,
+        )
+        for field in ("expected_run_version", "expected_attempt_version"):
+            with self.subTest(field=field), self.assertRaises(ConcurrentUpdateError):
+                self.database.start_run_attempt(**(start | {field: 99}))
+        running = self.database.start_run_attempt(**start)
+        with self.assertRaisesRegex(ConflictError, "not preparing"):
+            self.database.start_run_attempt(
+                **dict(
+                    start,
+                    expected_attempt_version=running["version"],
+                    expected_run_version=running["run_version"],
+                )
+            )
+        finish = dict(
+            attempt_id=running["id"],
+            owner_id=OWNER_ID,
+            expected_attempt_version=running["version"],
+            exit_code=0,
+            image_id=IMAGE_ID,
+        )
+        with self.assertRaises(ConcurrentUpdateError):
+            self.database.complete_run_attempt(
+                **dict(finish, expected_attempt_version=preparing["version"])
+            )
+        with self.assertRaisesRegex(ConflictError, "image identity"):
+            self.database.complete_run_attempt(
+                **dict(finish, image_id="sha256:" + "d" * 64)
+            )
+        self.assertEqual(self.database.get_run_attempt(running["id"]), running)
+
+    def test_attempt_boundary_operator_cancellation_wins_cleanup_failure(self) -> None:
+        run, running = self.running_attempt()
+        cancel = dict(
+            run_id=run["id"],
+            expected_run_version=running["run_version"],
+            requested_by=self.user["id"],
+            reason="stop this run",
+        )
+        for changes, error in (
+            (dict(expected_run_version=True), ValidationError),
+            (dict(requested_by="missing"), NotFoundError),
+            (dict(run_id="missing"), NotFoundError),
+            (dict(expected_run_version=1), ConcurrentUpdateError),
+        ):
+            with self.subTest(changes=changes), self.assertRaises(error):
+                self.database.request_run_cancellation(**(cancel | changes))
+        requested = self.database.request_run_cancellation(**cancel)
+        self.assertEqual(requested["state"], "running")
+        with self.assertRaisesRegex(ConflictError, "already requested"):
+            self.database.request_run_cancellation(
+                **dict(cancel, expected_run_version=requested["version"])
+            )
+        fail = dict(
+            attempt_id=running["id"],
+            owner_id=OWNER_ID,
+            expected_attempt_version=running["version"],
+            reason="worker exited during cleanup",
+            interrupted=True,
+        )
+        with self.assertRaises(ConcurrentUpdateError):
+            self.database.fail_run_attempt(**dict(fail, expected_attempt_version=1))
+        stopped = self.database.fail_run_attempt(**fail)
+        self.assertEqual(
+            (stopped["state"], stopped["run_state"]), ("cancelled", "cancelled")
+        )
+        self.assertIsNone(stopped["failure_class"])
+        terminal = self.database.get_run(run["id"])
+        self.assertEqual(
+            terminal["events"][-1]["metadata"],
+            {"reason": cancel["reason"], "requested_by": self.user["id"]},
+        )
+        with self.assertRaisesRegex(ConflictError, "already terminal"):
+            self.database.request_run_cancellation(
+                **dict(cancel, expected_run_version=terminal["version"])
+            )
+        with self.assertRaisesRegex(ConflictError, "not active"):
+            self.database.fail_run_attempt(
+                **dict(fail, expected_attempt_version=stopped["version"])
+            )
+        for operation in (
+            self.database.renew_run_attempt_lease,
+            self.database.claim_expired_run_attempt,
+        ):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaises(NotFoundError):
+                    operation("missing", owner_id=OWNER_ID)
+                with self.assertRaisesRegex(ConflictError, "not active"):
+                    operation(stopped["id"], owner_id=OWNER_ID)
+        self.assertEqual(self.database.get_run(run["id"]), terminal)
+
     def test_generic_run_transition_cannot_bypass_active_attempt_authority(
         self,
     ) -> None:

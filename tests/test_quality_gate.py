@@ -646,6 +646,11 @@ class MutationScoreGateTests(unittest.TestCase):
                 "CI": "true",
                 "GITHUB_ACTIONS": "true",
                 "GITHUB_JOB": "quality",
+                "GITHUB_WORKFLOW": "quality",
+                "GITHUB_EVENT_NAME": "pull_request",
+                "GITHUB_REF": "refs/pull/123/merge",
+                "RUNNER_OS": "Linux",
+                "RUNNER_ARCH": "X64",
                 "MGB_REQUIRED_JOB_RESULTS": json.dumps(
                     {name: {"result": result} for name, result in results.items()}
                 ),
