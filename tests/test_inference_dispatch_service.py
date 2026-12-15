@@ -711,6 +711,8 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             {"run": 9_972, "grant": 99_944, "project": 99_944},
         )
         self.assertTrue(budget["reconciled"])
+        # The database path can legitimately start with /private/tmp on macOS.
+        self.assertEqual(snapshot["snapshot"].pop("database"), str(self.database.path))
         self.assertNotIn("private", canonical_json(snapshot))
 
     def test_budget_snapshot_aggregates_invocations_in_sql(self) -> None:

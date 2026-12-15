@@ -1121,9 +1121,9 @@ class DockerCLI:
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, effective_timeout)
                 returncode = process.wait(timeout=remaining)
-            except BaseException as error:
+            except BaseException as exc:
                 self._stop_process(process)
-                if isinstance(error, subprocess.TimeoutExpired):
+                if isinstance(exc, subprocess.TimeoutExpired):
                     raise ExecutionError("Docker command timed out") from None
                 raise
             finally:
@@ -1566,9 +1566,9 @@ class DockerCLI:
                 if line:
                     raise ExecutionError("gateway request relay frame is truncated")
                 returncode = process.wait(timeout=1)
-            except BaseException as error:
+            except BaseException as exc:
                 self._stop_process(process)
-                if isinstance(error, subprocess.TimeoutExpired):
+                if isinstance(exc, subprocess.TimeoutExpired):
                     raise ExecutionError(
                         "Docker gateway request relay timed out"
                     ) from None

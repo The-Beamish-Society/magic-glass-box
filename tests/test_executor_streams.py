@@ -202,9 +202,28 @@ class MailboxRelayTests(unittest.TestCase):
             self.assertEqual(self.ready.read_bytes(), b"")
             self.assertEqual(self.request.read_bytes(), b"")
 
-    def test_relay_timeout_after_both_streams_close_is_an_execution_error(self):
-        with self.assertRaisesRegex(ExecutionError, "timed out"):
-            self.relay("import os, time\nos.close(1)\nos.close(2)\ntime.sleep(3)")
+    def test_relay_timeout_and_bad_frame_reap_the_child_before_raising(self):
+        for action, reason in (
+            ("os.close(1); os.close(2)", "timed out"),
+            (r"os.write(1, b'!\n')", "frame is invalid"),
+        ):
+            # Keep a real child alive beyond the error. Check before Popen's
+            # context manager reaps it, including when cleanup is mutated away.
+            code = f"import os, time\n{action}\ntime.sleep(3)"
+            with (
+                self.subTest(reason=reason),
+                subprocess.Popen(  # noqa: S603 - isolated interpreter, fixed code
+                    [sys.executable, *child(code)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    start_new_session=True,
+                ) as process,
+                patch.object(executor.subprocess, "Popen", return_value=process),
+            ):
+                with self.assertRaisesRegex(ExecutionError, reason):
+                    self.cli.relay_gateway_requests("a" * 64, self.mailbox, self.stop)
+                self.assertIsNotNone(process.returncode)
 
     def test_stop_and_daemon_failure_are_distinct(self):
         with self.assertRaisesRegex(ExecutionError, "relay failed: offline"):

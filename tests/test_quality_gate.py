@@ -200,7 +200,32 @@ def assert_required_quality_aggregator(workflow: str) -> str:
     ):
         raise AssertionError(failure)
     script = aggregate["steps"][0].get("run", "")
-    if not script.strip():
+    # The only shell command is the literal Python heredoc. An environment-
+    # dependent early exit must fail even if its variable is absent locally.
+    lines = script.splitlines()
+    if (
+        not lines
+        or lines[0] != "python3 - <<'PY'"
+        or lines[-1] != "PY"
+        or lines.count("PY") != 1
+    ):
+        raise AssertionError(failure)
+    body = ast.parse("\n".join(lines[1:-1]))
+    # The reviewed Python program reads exactly one input from the runner.
+    os_refs = [
+        node
+        for node in ast.walk(body)
+        if isinstance(node, ast.Name) and node.id == "os"
+    ]
+    if len(os_refs) != 1 or not any(
+        isinstance(node, ast.Subscript)
+        and isinstance(node.value, ast.Attribute)
+        and node.value.value is os_refs[0]
+        and node.value.attr == "environ"
+        and isinstance(node.slice, ast.Constant)
+        and node.slice.value == "MGB_REQUIRED_JOB_RESULTS"
+        for node in ast.walk(body)
+    ):
         raise AssertionError(failure)
     return script
 
@@ -714,6 +739,14 @@ class MutationScoreGateTests(unittest.TestCase):
         ):
             reject(f"- name: {label}", f"- if: {guard}\n        name: {label}")
 
+        command = "          python3 - <<'PY'"
+        reject(command, '          [ -n "$GITHUB_RUN_ID" ] && exit 0\n' + command)
+        reject(command, command.replace("'PY'", "PY"))
+        reject("          PY\n", "          PY\n          exit 0\n")
+        reject(
+            "          import os",
+            "          import os\n          if os.getenv('GITHUB_SHA'): exit(0)",
+        )
         reject(make, make + " || true")
         reject(make, "        run: |\n          echo 'run: make quality PYTHON=python'")
         reject("  pull_request:", "  # pull_request:")
