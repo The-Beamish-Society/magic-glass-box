@@ -19,6 +19,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check_mutation_score.py"
 MAKEFILE = ROOT / "Makefile"
@@ -114,83 +116,103 @@ MUTMUT_OUTCOME_BY_EXIT_CODE = {
 }
 
 
-def quality_workflow_jobs(workflow: str) -> dict[str, str]:
-    jobs_document = workflow.split("\njobs:\n", maxsplit=1)
-    if len(jobs_document) != 2:
-        raise AssertionError("quality workflow must define jobs")
-    matches = list(
-        re.finditer(r"(?m)^  (?P<name>[A-Za-z0-9_-]+):\s*$", jobs_document[1])
-    )
-    return {
-        match.group("name"): jobs_document[1][
-            match.start() : (
-                matches[index + 1].start()
-                if index + 1 < len(matches)
-                else len(jobs_document[1])
+class WorkflowLoader(yaml.BaseLoader):
+    """Read mappings, lists and text only. Keep 'on' and expressions literal."""
+
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        mapping = super().construct_mapping(node, deep=deep)
+        if len(mapping) != len(node.value):
+            raise AssertionError(
+                "required jobs must propagate every failure: duplicate YAML key"
             )
-        ]
-        for index, match in enumerate(matches)
-    }
+        return mapping
 
 
-def assert_required_quality_aggregator(workflow: str) -> None:
-    """Require one fail-closed check that depends on every other CI job."""
+def assert_required_quality_aggregator(workflow: str) -> str:
+    """Check the reviewed execution path and return its actual aggregate script."""
 
-    jobs = quality_workflow_jobs(workflow)
-    if "quality" not in jobs or len(jobs) < 2:
+    loader = WorkflowLoader(workflow)
+    try:
+        document = loader.get_single_data()
+    finally:
+        loader.dispose()
+
+    jobs = document.get("jobs", {})
+    if not {"quality", "checks"} <= set(jobs):
         raise AssertionError("quality must be a dedicated aggregate job")
     aggregate = jobs["quality"]
-    if "if: ${{ always() }}" not in aggregate:
+    if aggregate.get("if") != "${{ always() }}":
         raise AssertionError("quality aggregate must run after every dependency result")
-    needs_match = re.search(
-        r"(?m)^    needs:\s*$\n(?P<items>(?:^      - [A-Za-z0-9_-]+\s*$\n?)+)",
-        aggregate,
-    )
-    if needs_match is None:
-        raise AssertionError("quality aggregate must list its required jobs")
-    dependencies = set(
-        re.findall(r"(?m)^      - ([A-Za-z0-9_-]+)\s*$", needs_match.group("items"))
-    )
-    if dependencies != set(jobs) - {"quality"}:
+    needs = aggregate.get("needs")
+    if not isinstance(needs, list) or set(needs) != set(jobs) - {"quality"}:
         raise AssertionError("quality aggregate must depend on every other job")
+
+    # This is a contract for this repository's jobs, not an expression evaluator.
+    # Any new condition, shell, environment or default needs explicit review.
+    failure = "required jobs must propagate every failure"
+    if (
+        document.get("on") != {"pull_request": "", "push": {"branches": ["main"]}}
+        or document.get("permissions") != {"contents": "read"}
+        or set(document) - {"name", "on", "permissions", "concurrency", "jobs"}
+    ):
+        raise AssertionError(failure)
     for name, job in jobs.items():
-        if re.search(r"(?im)^\s+continue-on-error:\s*true(?:\s+#.*)?\s*$", job):
-            raise AssertionError(f"required job {name} must propagate every failure")
-        if re.search(
-            r"(?im)^\s+if:\s*(?:false|\$\{\{\s*false\s*\}\})"
-            r"(?:\s+#.*)?\s*$",
-            job,
-        ):
-            raise AssertionError(f"required job {name} must propagate every failure")
-    if not re.search(
-        r"(?m)^\s+run:\s*make quality PYTHON=python(?:\s+#.*)?$", jobs["checks"]
+        allowed = {"name", "runs-on", "timeout-minutes", "steps"}
+        if name == "quality":
+            allowed.update({"if", "needs", "env"})
+        if set(job) - allowed or job.get("name", name) != name:
+            raise AssertionError(failure)
+        for step in job["steps"]:
+            step_keys = {"name", "uses", "with"} if "uses" in step else {"name", "run"}
+            if name == "quality":
+                step_keys = {"name", "shell", "run"}
+            if set(step) - step_keys:
+                raise AssertionError(failure)
+
+    steps = jobs["checks"]["steps"]
+    if len(steps) != 4:
+        raise AssertionError(failure)
+    checkout, setup, install, make = steps
+    if (
+        not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout.get("uses", ""))
+        or "with" in checkout
+        or not re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", setup.get("uses", ""))
+        or setup.get("with")
+        != {
+            "python-version": "3.11",
+            "cache": "pip",
+            "cache-dependency-path": "requirements-development.lock",
+        }
+        or install.get("run")
+        != "python -m pip install --require-hashes -r requirements-development.lock"
+        or make.get("run") != "make quality PYTHON=python"
     ):
-        raise AssertionError("required job checks must propagate every failure")
-    for required in (
-        "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}",
-        '!= "success"',
-        "raise SystemExit(1)",
+        raise AssertionError(failure)
+
+    if (
+        aggregate.get("env") != {"MGB_REQUIRED_JOB_RESULTS": "${{ toJSON(needs) }}"}
+        or len(aggregate["steps"]) != 1
+        or aggregate["steps"][0].get("shell") != "bash"
     ):
-        if required not in aggregate:
-            raise AssertionError(f"quality aggregate is missing {required}")
+        raise AssertionError(failure)
+    script = aggregate["steps"][0].get("run", "")
+    if not script.strip():
+        raise AssertionError(failure)
+    return script
 
 
-def quality_aggregator_script(workflow: str) -> str:
-    aggregate = quality_workflow_jobs(workflow)["quality"]
-    marker = "        run: |\n"
-    if marker not in aggregate:
-        raise AssertionError("quality aggregate must have an executable run step")
-    script_lines: list[str] = []
-    for line in aggregate.split(marker, maxsplit=1)[1].splitlines():
-        if line.startswith("          "):
-            script_lines.append(line[10:])
-        elif not line:
-            script_lines.append("")
-        else:
-            break
-    if not script_lines:
-        raise AssertionError("quality aggregate run step must not be empty")
-    return "\n".join(script_lines) + "\n"
+def read_m20b_mutation_attestations(directory: Path) -> dict[int, dict[str, object]]:
+    parsed = {}
+    for path in directory.glob("m20b-pinned-planner-execution-v*.json"):
+        match = re.fullmatch(
+            r"m20b-pinned-planner-execution-v([1-9][0-9]*)\.json", path.name
+        )
+        if match is None:
+            raise AssertionError(f"invalid M20B attestation filename: {path.name}")
+        parsed[int(match.group(1))] = json.loads(path.read_text(encoding="utf-8"))
+    if not parsed:
+        raise AssertionError("no tracked M20B mutation attestations found")
+    return parsed
 
 
 def assert_m20b_mutation_attestations(
@@ -209,7 +231,10 @@ def assert_m20b_mutation_attestations(
     ):
         raise AssertionError("M20B mutation attestations must be contiguous")
     for left, right in zip(versions, versions[1:], strict=False):
-        if attestations[left].get("superseded_by_version") != right:
+        if "next_campaign_pending" in attestations[left]:
+            raise AssertionError("only the latest M20B evidence may be pending")
+        link = attestations[left].get("superseded_by_version")
+        if type(link) is not int or link != right:
             raise AssertionError("M20B mutation evidence chain is broken")
 
     latest_version = versions[-1]
@@ -228,12 +253,17 @@ def assert_m20b_mutation_attestations(
             raise AssertionError("unsatisfied M20B evidence must name invalidation")
 
     successor = latest.get("superseded_by_version")
-    pending = latest.get("next_campaign_pending") is True
-    if successor is not None:
-        if successor != latest_version + 1 or not pending or satisfied_versions:
+    pending = latest.get("next_campaign_pending")
+    if "superseded_by_version" in latest:
+        if (
+            type(successor) is not int
+            or successor != latest_version + 1
+            or pending is not True
+            or satisfied_versions
+        ):
             raise AssertionError("pending M20B evidence must name its next version")
         return
-    if pending or satisfied_versions != [latest_version]:
+    if "next_campaign_pending" in latest or satisfied_versions != [latest_version]:
         raise AssertionError("the latest M20B mutation evidence must be current")
     if latest_gate.get("status") != "satisfied_by_exact_head_campaign":
         raise AssertionError("current M20B evidence must satisfy the exact-head gate")
@@ -247,30 +277,34 @@ def assert_m20b_mutation_attestations(
     inputs = latest.get("campaign_inputs")
     if not isinstance(inputs, dict):
         raise AssertionError("current M20B evidence must describe its inputs")
-    if inputs.get("file_count") != current_input_count:
+    count = inputs.get("file_count")
+    if type(count) is not int or count != current_input_count:
         raise AssertionError("current M20B evidence input count is stale")
     if inputs.get("record_sha256") != current_input_sha256:
         raise AssertionError("current M20B evidence input digest is stale")
-    if inputs.get("changed_from_campaign_commit") != 0:
+    changed = inputs.get("changed_from_campaign_commit")
+    if type(changed) is not int or changed != 0:
         raise AssertionError("current M20B evidence has changed inputs")
-    if inputs.get("missing_from_campaign_commit") != 0:
+    missing = inputs.get("missing_from_campaign_commit")
+    if type(missing) is not int or missing != 0:
         raise AssertionError("current M20B evidence has missing inputs")
 
     timing = latest.get("campaign_timing")
-    if not isinstance(timing, dict) or timing.get("exit_code") != 0:
+    exit_code = timing.get("exit_code") if isinstance(timing, dict) else None
+    if type(exit_code) is not int or exit_code != 0:
         raise AssertionError("current M20B campaign must exit successfully")
     result = latest.get("result")
     if not isinstance(result, dict):
         raise AssertionError("current M20B evidence must contain results")
     counts = [result.get(name) for name in ("killed", "survived", "other_outcomes")]
-    if not all(isinstance(value, int) and value >= 0 for value in counts):
+    if not all(type(value) is int and value >= 0 for value in counts):
         raise AssertionError("current M20B outcome counts must be non-negative")
     killed, survived, other = counts
     total = result.get("total")
-    if not isinstance(total, int) or total <= 0 or total != killed + survived + other:
+    if type(total) is not int or total <= 0 or total != killed + survived + other:
         raise AssertionError("current M20B outcome totals are inconsistent")
     generated = result.get("generated")
-    if not isinstance(generated, int) or generated < total:
+    if type(generated) is not int or generated < total:
         raise AssertionError("current M20B generated count is inconsistent")
     if other != 0:
         raise AssertionError("current M20B campaign has incomplete outcomes")
@@ -278,11 +312,10 @@ def assert_m20b_mutation_attestations(
     required = result.get("required_percent")
     if score != f"{100 * killed / total:.2f}":
         raise AssertionError("current M20B mutation score is inconsistent")
-    try:
-        passes_floor = float(score) >= float(required)
-    except (TypeError, ValueError) as error:
-        raise AssertionError("current M20B mutation floor is invalid") from error
-    if not passes_floor:
+    # The campaign cannot set its own policy. Compare the unrounded ratio.
+    if required != "80.00":
+        raise AssertionError("current M20B mutation floor is invalid")
+    if 100 * killed < 80 * total:
         raise AssertionError("current M20B mutation score is below its floor")
     for field in (
         "campaign_log_sha256",
@@ -553,16 +586,23 @@ class MutationScoreGateTests(unittest.TestCase):
         self,
     ) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-
-        self.assertIn("pull_request:", workflow)
-        self.assertIn("branches:\n      - main", workflow)
-        self.assertIn("permissions:\n  contents: read", workflow)
-        self.assertIn("cache-dependency-path: requirements-development.lock", workflow)
-        self.assertIn(
-            "python -m pip install --require-hashes -r requirements-development.lock",
-            workflow,
-        )
-        self.assertIn("make quality PYTHON=python", workflow)
+        for original, replacement in (
+            ("--require-hashes ", ""),
+            (
+                "cache-dependency-path: requirements-development.lock",
+                "cache-dependency-path: other",
+            ),
+            ("contents: read", "contents: write"),
+            ("- main", "- other"),
+            ("make quality PYTHON=python", "make lint PYTHON=python"),
+        ):
+            with self.subTest(original=original):
+                changed = workflow.replace(original, replacement)
+                self.assertNotEqual(changed, workflow)
+                with self.assertRaisesRegex(
+                    AssertionError, "must propagate every failure"
+                ):
+                    assert_required_quality_aggregator(changed)
 
     def test_github_quality_workflow_has_one_fail_closed_required_check(
         self,
@@ -590,7 +630,7 @@ class MutationScoreGateTests(unittest.TestCase):
         self,
     ) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        script = quality_aggregator_script(workflow)
+        script = assert_required_quality_aggregator(workflow)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash)
 
@@ -611,42 +651,85 @@ class MutationScoreGateTests(unittest.TestCase):
                 timeout=30,
             )
 
-        self.assertEqual(run({"checks": "success"}).returncode, 0)
-        for result in ("failure", "skipped", "cancelled"):
-            with self.subTest(result=result):
-                failed = run({"checks": result})
-                self.assertEqual(failed.returncode, 1)
-                self.assertIn("checks", failed.stdout)
-                self.assertIn(result, failed.stdout)
+        for other_jobs in ({}, {"another": "success"}):
+            self.assertEqual(run({**other_jobs, "checks": "success"}).returncode, 0)
+            for result in ("failure", "skipped", "cancelled"):
+                with self.subTest(result=result, other_jobs=other_jobs):
+                    failed = run({**other_jobs, "checks": result})
+                    self.assertEqual(failed.returncode, 1)
+                    self.assertIn("checks", failed.stdout)
+                    self.assertIn(result, failed.stdout)
 
     def test_github_required_jobs_cannot_mask_step_failures(self) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        masked_workflows = {
-            "aggregate continue-on-error": workflow.replace(
-                "        shell: bash",
-                "        continue-on-error: true\n        shell: bash",
-            ),
-            "commented continue-on-error": workflow.replace(
-                "        run: make quality PYTHON=python",
-                "        continue-on-error: true  # keep going\n"
-                "        run: make quality PYTHON=python",
-            ),
-            "disabled aggregate step": workflow.replace(
-                "        shell: bash",
-                "        if: false\n        shell: bash",
-            ),
-            "masked make command": workflow.replace(
-                "        run: make quality PYTHON=python",
-                "        run: make quality PYTHON=python || true",
-            ),
-        }
+        make = "        run: make quality PYTHON=python"
+        aggregate = "        shell: bash"
+        checks = "    name: checks"
+        results = "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}"
 
-        for name, masked in masked_workflows.items():
-            with (
-                self.subTest(name=name),
-                self.assertRaisesRegex(AssertionError, "must propagate every failure"),
-            ):
-                assert_required_quality_aggregator(masked)
+        def reject(original: str, replacement: str) -> None:
+            with self.subTest(original=original, replacement=replacement):
+                self.assertEqual(workflow.count(original), 1)
+                with self.assertRaisesRegex(
+                    AssertionError, "must propagate every failure"
+                ):
+                    assert_required_quality_aggregator(
+                        workflow.replace(original, replacement)
+                    )
+
+        for directive in (
+            "continue-on-error: true  # keep going",
+            "continue-on-error: ${{ true }}",
+            "continue-on-error: 'true'",
+            "if: ${{ !cancelled() && false }}",
+            "shell: bash -c 'exit 0' {0}",
+            "env: {MAKEFLAGS: -n}",
+            "run: exit 0",  # duplicate key
+        ):
+            reject(make, f"        {directive}\n{make}")
+        for directive in (
+            "continue-on-error: true",
+            "if: false",
+            "if: ${{ always() && false }}",
+            "env: {MGB_REQUIRED_JOB_RESULTS: '{}'}",
+        ):
+            reject(aggregate, f"        {directive}\n{aggregate}")
+        for label, guard in (
+            ("Enforce formatting", "${{ false }}"),
+            ("Require every CI", "false"),
+        ):
+            reject(f"- name: {label}", f"- if: {guard}\n        name: {label}")
+
+        reject(make, make + " || true")
+        reject(make, "        run: |\n          echo 'run: make quality PYTHON=python'")
+        reject("  pull_request:", "  # pull_request:")
+        reject("    name: quality", "    name: optional")
+        reject(results, "MGB_REQUIRED_JOB_RESULTS: '{}' # " + results)
+        reject(checks, checks + "\n    continue-on-error: ${{ true }}")
+        reject(checks, checks + "\n    if: ${{ false }}")
+        reject("jobs:", "defaults:\n  run:\n    shell: bash -c 'exit 0' {0}\njobs:")
+        reject(
+            checks,
+            checks + "\n    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}",
+        )
+        reject(aggregate, aggregate + " -c 'exit 0' {0}")
+        reject(
+            "        run: python -m pip",
+            "        if: false\n        run: python -m pip",
+        )
+
+    def test_github_quality_accepts_equivalent_yaml(self) -> None:
+        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
+        equivalent = workflow.replace("needs:\n      - checks", "needs: [checks]")
+        equivalent = equivalent.replace(
+            "run: make quality PYTHON=python",
+            "run: 'make quality PYTHON=python' # required",
+        )
+        self.assertNotEqual(equivalent, workflow)
+        self.assertEqual(
+            assert_required_quality_aggregator(equivalent),
+            assert_required_quality_aggregator(workflow),
+        )
 
     def test_mutation_attestation_contract_rejects_invalid_evidence(self) -> None:
         attestations: dict[int, dict[str, object]] = {
@@ -685,76 +768,160 @@ class MutationScoreGateTests(unittest.TestCase):
                 },
             },
         }
-        current = attestations[max(attestations)]
-        current_count = current["campaign_inputs"]["file_count"]
-        current_sha256 = current["campaign_inputs"]["record_sha256"]
 
-        assert_m20b_mutation_attestations(
-            attestations,
-            current_input_count=current_count,
-            current_input_sha256=current_sha256,
+        def verify(chain: dict[int, dict[str, object]]) -> None:
+            assert_m20b_mutation_attestations(
+                chain, current_input_count=3, current_input_sha256="b" * 64
+            )
+
+        previous, current = attestations[1], attestations[2]
+        verify(attestations)  # Exactly 80% must pass.
+        pending = {**previous, "next_campaign_pending": True}
+        verify({1: pending})
+        invalid_chains = (
+            ("empty", {}, "must not be empty"),
+            ("missing first", {2: current}, "contiguous"),
+            (
+                "gap",
+                {1: {**previous, "superseded_by_version": 3}, 3: current},
+                "contiguous",
+            ),
+            (
+                "broken link",
+                {1: {**previous, "superseded_by_version": 3}, 2: current},
+                "chain is broken",
+            ),
+            ("missing latest", {1: previous}, "must name its next version"),
+            ("pending predecessor", {1: pending, 2: current}, "only the latest"),
+            (
+                "wrong successor",
+                {1: {**pending, "superseded_by_version": 3}},
+                "must name its next version",
+            ),
+            (
+                "still satisfied",
+                {1: {**pending, "roadmap_gate": current["roadmap_gate"]}},
+                "must name its next version",
+            ),
+            (
+                "two satisfied",
+                {1: {**current, "superseded_by_version": 2}, 2: current},
+                "must be current",
+            ),
+            (
+                "missing invalidation",
+                {1: {**previous, "roadmap_gate": {"satisfied": False}}, 2: current},
+                "must name invalidation",
+            ),
         )
+        for name, chain, reason in invalid_chains:
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(AssertionError, reason),
+            ):
+                verify(chain)
 
-        def changed(mutator: object) -> dict[int, dict[str, object]]:
-            candidate = json.loads(json.dumps(attestations))
-            mutator(candidate[max(candidate)])
-            return {int(version): value for version, value in candidate.items()}
+        # Keep the other counts and percentages consistent when probing a
+        # single rule. A failure on an unrelated earlier check proves nothing.
+        invalid_fields = (
+            (None, {"campaign_commit": "g" * 40}, "exact commit"),
+            (None, {"campaign_log_sha256": "g" * 64}, "invalid campaign_log"),
+            (
+                None,
+                {"artifact_inventory_sha256": "e" * 63},
+                "invalid artifact_inventory",
+            ),
+            (None, {"next_campaign_pending": True}, "must be current"),
+            ("roadmap_gate", {"status": "pending"}, "exact-head gate"),
+            ("roadmap_gate", {"satisfied": 1}, "must state satisfaction"),
+            ("campaign_inputs", {"file_count": 2}, "count is stale"),
+            ("campaign_inputs", {"file_count": 3.0}, "count is stale"),
+            (
+                "campaign_inputs",
+                {"missing_from_campaign_commit": False},
+                "missing inputs",
+            ),
+            (
+                "campaign_inputs",
+                {"changed_from_campaign_commit": False},
+                "changed inputs",
+            ),
+            ("campaign_inputs", {"record_sha256": "0" * 64}, "digest is stale"),
+            ("campaign_inputs", {"changed_from_campaign_commit": 1}, "changed inputs"),
+            ("campaign_inputs", {"missing_from_campaign_commit": 1}, "missing inputs"),
+            ("campaign_timing", {"exit_code": 1}, "exit successfully"),
+            ("campaign_timing", {"exit_code": False}, "exit successfully"),
+            ("result", {"stats_sha256": "x" * 64}, "statistics digest"),
+            ("result", {"total": 11}, "totals are inconsistent"),
+            ("result", {"generated": 9}, "generated count"),
+            ("result", {"other_outcomes": False}, "outcome counts"),
+            ("result", {"killed": -1, "survived": 11}, "outcome counts"),
+            ("result", {"survived": 1, "other_outcomes": 1}, "incomplete outcomes"),
+            ("result", {"score_percent": "99.00"}, "score is inconsistent"),
+            ("result", {"required_percent": "60.00"}, "floor is invalid"),
+            (
+                "result",
+                {"killed": 7, "survived": 3, "score_percent": "70.00"},
+                "below its floor",
+            ),
+            (
+                "result",
+                {
+                    "generated": 11896,
+                    "total": 6194,
+                    "killed": 4400,
+                    "survived": 1794,
+                    "score_percent": "71.04",
+                    "required_percent": "60.00",
+                },
+                "floor is invalid",
+            ),
+            (
+                "result",
+                {
+                    "generated": 100000,
+                    "total": 100000,
+                    "killed": 79999,
+                    "survived": 20001,
+                    "score_percent": "80.00",
+                },
+                "below its floor",
+            ),
+        )
+        for section, change, reason in invalid_fields:
+            with self.subTest(section=section, change=change):
+                candidate = current.copy()
+                if section is None:
+                    candidate.update(change)
+                else:
+                    candidate[section] = {**current[section], **change}
+                with self.assertRaisesRegex(AssertionError, reason):
+                    verify({1: previous, 2: candidate})
 
-        invalid = {
-            "input count": changed(
-                lambda item: item["campaign_inputs"].__setitem__(
-                    "file_count", current_count - 1
-                )
-            ),
-            "input digest": changed(
-                lambda item: item["campaign_inputs"].__setitem__(
-                    "record_sha256", "0" * 64
-                )
-            ),
-            "failed campaign": changed(
-                lambda item: item["campaign_timing"].__setitem__("exit_code", 1)
-            ),
-            "inconsistent totals": changed(
-                lambda item: item["result"].__setitem__("killed", 4529)
-            ),
-            "below floor": changed(
-                lambda item: item["result"].update(
-                    killed=4000,
-                    survived=2194,
-                    score_percent="64.58",
-                )
-            ),
-            "missing current attestation": {
-                version: value
-                for version, value in attestations.items()
-                if version != max(attestations)
-            },
-        }
+    def test_missing_or_empty_mutation_directory_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            for path in (directory, directory / "absent"):
+                with (
+                    self.subTest(path=path),
+                    self.assertRaisesRegex(AssertionError, "no tracked M20B"),
+                ):
+                    read_m20b_mutation_attestations(path)
 
-        for name, candidate in invalid.items():
-            with self.subTest(name=name), self.assertRaises(AssertionError):
-                assert_m20b_mutation_attestations(
-                    candidate,
-                    current_input_count=current_count,
-                    current_input_sha256=current_sha256,
-                )
-
+    @unittest.skipIf(
+        ROOT.name == "mutants"
+        and not (ROOT / ".git").exists()
+        and (
+            (ROOT / "mgb-campaign-inputs.json").is_file()
+            or (ROOT.parent / "tests" / "test_quality_gate.py").is_file()
+        ),
+        "Mutmut runs a copy of the tests outside the checkout evidence boundary",
+    )
     def test_satisfied_mutation_attestation_must_match_current_inputs(self) -> None:
-        attestations = sorted(
-            M20B_MUTATION_ATTESTATIONS.glob("m20b-pinned-planner-execution-v*.json")
-        )
-        if not attestations:
-            self.skipTest("tracked attestations are outside Mutmut campaign inputs")
+        parsed = read_m20b_mutation_attestations(M20B_MUTATION_ATTESTATIONS)
         inputs = tracked_mutation_campaign_inputs()
         self.assertIn("pyproject.toml", inputs)
         self.assertIn("uv.lock", inputs)
-        parsed: dict[int, dict[str, object]] = {}
-        for path in attestations:
-            match = re.fullmatch(
-                r"m20b-pinned-planner-execution-v([1-9][0-9]*)\.json", path.name
-            )
-            self.assertIsNotNone(match)
-            parsed[int(match.group(1))] = json.loads(path.read_text(encoding="utf-8"))
         assert_m20b_mutation_attestations(
             parsed,
             current_input_count=len(inputs),

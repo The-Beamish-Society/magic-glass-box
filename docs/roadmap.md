@@ -4120,6 +4120,16 @@ a complete synthetic evidence chain. A focused run from a generated workspace
 with no `attestations/` directory proves that boundary before the exact-head v3
 campaign is restarted.
 
+The fresh v3 campaign at `723d4796` killed 5,529 of 6,194 selected mutants
+(89.26%). The other 665 survived, and there were no abnormal outcomes.
+Independent review at `14955751` found that the workflow tests missed YAML
+guards and shell overrides, and that the evidence verifier accepted a weakened
+floor or a missing evidence directory. The focused repair checks the parsed
+workflow and the actual aggregate script, enforces the unrounded 80% floor,
+and checks the evidence chain even in a depth-one checkout. These changes
+invalidate v3 for the new inputs. Independent Gates 4 and 5 review precedes a
+fresh v4 campaign. The M20B mutation gate remains pending.
+
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,
 but selection is only an admission fact: it does not authorize implementation.

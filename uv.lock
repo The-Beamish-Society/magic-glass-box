@@ -739,6 +739,8 @@ development = [
     { name = "pip-audit" },
     { name = "pyjwt", extra = ["crypto"] },
     { name = "pytest" },
+    { name = "pyyaml", marker = "python_full_version != '3.13.*'" },
+    { name = "pyyaml-ft", marker = "python_full_version == '3.13.*'" },
     { name = "rfc3339-validator" },
     { name = "ruff" },
 ]
@@ -755,6 +757,8 @@ requires-dist = [
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'development'", specifier = ">=2.10,<3" },
     { name = "pyjwt", extras = ["crypto"], marker = "extra == 'openai-connector'", specifier = ">=2.10,<3" },
     { name = "pytest", marker = "extra == 'development'", specifier = ">=9.0.3,<10" },
+    { name = "pyyaml", marker = "python_full_version != '3.13.*' and extra == 'development'", specifier = ">=6,<7" },
+    { name = "pyyaml-ft", marker = "python_full_version == '3.13.*' and extra == 'development'", specifier = ">=8,<9" },
     { name = "rfc3339-validator", marker = "extra == 'development'", specifier = ">=0.1.4,<0.2" },
     { name = "ruff", marker = "extra == 'development'" },
 ]

@@ -24,8 +24,15 @@ Attestation versions form an explicit chain. An invalidated latest version may
 point to the next required version and mark that campaign pending. Once the
 campaign finishes, the successor must either satisfy the exact current input
 digest, successful exit, internally consistent result, and configured floor,
-or remain visibly unsatisfied. Removing a current version must break the chain
-rather than silently falling back to older evidence.
+or remain visibly unsatisfied. The M20B verifier requires the declared floor
+to be 80.00% and checks the unrounded ratio of killed to selected mutants.
+A pending successor preserves the historical result without certifying the
+current tree. Remove the pending marker when recording that successor.
+
+A checkout must contain the chain. Removing its latest version or its entire
+directory fails verification. Only the generated Mutmut workspace omits the
+checkout integration check. Its tests still validate synthetic current and
+pending chains, including incorrect counts, digests and scores.
 
 The retained detailed artifacts may remain in the operator's gitignored
 `docs/internal/` archive. Their digests, counts, command, source commit, and
