@@ -4111,6 +4111,15 @@ failing it before the original query was restored. Because these tests and
 documents are campaign inputs, attestation v3 remains pending until a fresh
 exact-head campaign measures the final remediation commit.
 
+The first v3 launch at `cba716b6` stopped in Mutmut's baseline test run before
+testing a mutant, so it produced no mutation result and earns no attestation.
+The new contract test had built its corruption cases from the repository's
+tracked attestations, which are deliberately outside Mutmut's copied input
+boundary and therefore absent from the generated workspace. The test now uses
+a complete synthetic evidence chain. A focused run from a generated workspace
+with no `attestations/` directory proves that boundary before the exact-head v3
+campaign is restarted.
+
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,
 but selection is only an admission fact: it does not authorize implementation.

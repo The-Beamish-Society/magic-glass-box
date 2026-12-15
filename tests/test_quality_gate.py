@@ -649,25 +649,51 @@ class MutationScoreGateTests(unittest.TestCase):
                 assert_required_quality_aggregator(masked)
 
     def test_mutation_attestation_contract_rejects_invalid_evidence(self) -> None:
-        paths = sorted(
-            M20B_MUTATION_ATTESTATIONS.glob("m20b-pinned-planner-execution-v*.json")
-        )
-        attestations = {
-            int(path.stem.rsplit("-v", maxsplit=1)[1]): json.loads(
-                path.read_text(encoding="utf-8")
-            )
-            for path in paths
+        attestations: dict[int, dict[str, object]] = {
+            1: {
+                "roadmap_gate": {
+                    "satisfied": False,
+                    "status": "invalidated_by_later_campaign_input_changes",
+                },
+                "superseded_by_version": 2,
+            },
+            2: {
+                "campaign_commit": "a" * 40,
+                "campaign_inputs": {
+                    "file_count": 3,
+                    "record_sha256": "b" * 64,
+                    "changed_from_campaign_commit": 0,
+                    "missing_from_campaign_commit": 0,
+                },
+                "campaign_timing": {"exit_code": 0},
+                "result": {
+                    "generated": 11,
+                    "killed": 8,
+                    "survived": 2,
+                    "total": 10,
+                    "score_percent": "80.00",
+                    "required_percent": "80.00",
+                    "other_outcomes": 0,
+                    "stats_sha256": "c" * 64,
+                },
+                "campaign_log_sha256": "d" * 64,
+                "artifact_inventory_sha256": "e" * 64,
+                "roadmap_gate": {
+                    "statement_at_campaign_commit": "test fixture",
+                    "satisfied": True,
+                    "status": "satisfied_by_exact_head_campaign",
+                },
+            },
         }
         current = attestations[max(attestations)]
-        current["roadmap_gate"] = {
-            "statement_at_campaign_commit": "test fixture",
-            "satisfied": True,
-            "status": "satisfied_by_exact_head_campaign",
-        }
-        current.pop("superseded_by_version", None)
-        current.pop("next_campaign_pending", None)
         current_count = current["campaign_inputs"]["file_count"]
         current_sha256 = current["campaign_inputs"]["record_sha256"]
+
+        assert_m20b_mutation_attestations(
+            attestations,
+            current_input_count=current_count,
+            current_input_sha256=current_sha256,
+        )
 
         def changed(mutator: object) -> dict[int, dict[str, object]]:
             candidate = json.loads(json.dumps(attestations))
