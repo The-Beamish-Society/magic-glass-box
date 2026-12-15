@@ -1,0 +1,42 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20b-pinned-planner-execution",
+  "campaign_commit": "723d47966c93645fc5b6aee7a870cc0e59d39d7e",
+  "command": "make PYTHON=/home/mike/mgb-m20b-ea25d4a-venv/bin/python WORK_PLANNING_EXECUTION_MUTATION_WORKERS=12 mutation-work-planning-execution",
+  "campaign_timing": {
+    "started_at": "2026-12-15T02:17:58Z",
+    "ended_at": "2026-12-15T12:39:09Z",
+    "wall_clock_seconds": 37271,
+    "exit_code": 0
+  },
+  "campaign_inputs": {
+    "file_count": 406,
+    "record_sha256": "3af58ead522d3fa309b38e636dd925fbec5158fec58ca212722b509cea5aab67",
+    "changed_from_campaign_commit": 0,
+    "missing_from_campaign_commit": 0
+  },
+  "result": {
+    "generated": 11896,
+    "killed": 5529,
+    "survived": 665,
+    "total": 6194,
+    "score_percent": "89.26",
+    "required_percent": "80.00",
+    "other_outcomes": 0,
+    "stats_sha256": "0613838bd80d71cefc36e2c3a280b4ae7b2f6e37ed1551429aaa2199398cb961"
+  },
+  "campaign_log_sha256": "0e54c5208ddda5877091377c357b8de2b19ecf77eb157d5106df9b7a764ac09a",
+  "artifact_inventory_sha256": "95a34782ca4c26ff42f3b07ff42cec8c8a469e2f6414f8453dfb9fe63bd0811a",
+  "artifact_location": "docs/internal/m20b-mutmut-results/723d479/",
+  "artifact_location_status": "operator-retained and gitignored",
+  "roadmap_gate": {
+    "statement_at_campaign_commit": "Attestation v3 remains pending until a fresh exact-head campaign measures the final remediation commit.",
+    "satisfied": true,
+    "status": "satisfied_by_exact_head_campaign"
+  },
+  "input_boundary": {
+    "definition": "Mutmut 3.8.1 source_paths and also_copy, including the implicit pyproject.toml and uv.lock inputs.",
+    "statement": "All 406 recorded input hashes match the campaign commit. The attestation files are outside the measured input set."
+  }
+}
