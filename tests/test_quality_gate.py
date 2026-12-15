@@ -19,7 +19,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import yaml
+# LibCST and our development lock select PyYAML-ft on Python 3.13.
+try:
+    import yaml_ft as yaml
+except ModuleNotFoundError:
+    import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECKER = ROOT / "scripts" / "check_mutation_score.py"
@@ -636,7 +640,12 @@ class MutationScoreGateTests(unittest.TestCase):
 
         def run(results: dict[str, str]) -> subprocess.CompletedProcess[str]:
             environment = {
-                **os.environ,
+                # This script runs in the aggregate job, even when the caller
+                # of the test is the upstream checks job.
+                "PATH": os.environ["PATH"],
+                "CI": "true",
+                "GITHUB_ACTIONS": "true",
+                "GITHUB_JOB": "quality",
                 "MGB_REQUIRED_JOB_RESULTS": json.dumps(
                     {name: {"result": result} for name, result in results.items()}
                 ),
@@ -791,6 +800,11 @@ class MutationScoreGateTests(unittest.TestCase):
                 {1: {**previous, "superseded_by_version": 3}, 2: current},
                 "chain is broken",
             ),
+            (
+                "noninteger link",
+                {1: {**previous, "superseded_by_version": 2.0}, 2: current},
+                "chain is broken",
+            ),
             ("missing latest", {1: previous}, "must name its next version"),
             ("pending predecessor", {1: pending, 2: current}, "only the latest"),
             (
@@ -833,8 +847,11 @@ class MutationScoreGateTests(unittest.TestCase):
             ),
             (None, {"next_campaign_pending": True}, "must be current"),
             ("roadmap_gate", {"status": "pending"}, "exact-head gate"),
+            ("roadmap_gate", {"status": "unexpected"}, "exact-head gate"),
+            ("roadmap_gate", {"status": None}, "exact-head gate"),
             ("roadmap_gate", {"satisfied": 1}, "must state satisfaction"),
             ("campaign_inputs", {"file_count": 2}, "count is stale"),
+            ("campaign_inputs", {"file_count": 4}, "count is stale"),
             ("campaign_inputs", {"file_count": 3.0}, "count is stale"),
             (
                 "campaign_inputs",
@@ -847,11 +864,16 @@ class MutationScoreGateTests(unittest.TestCase):
                 "changed inputs",
             ),
             ("campaign_inputs", {"record_sha256": "0" * 64}, "digest is stale"),
+            ("campaign_inputs", {"changed_from_campaign_commit": -1}, "changed inputs"),
             ("campaign_inputs", {"changed_from_campaign_commit": 1}, "changed inputs"),
+            ("campaign_inputs", {"missing_from_campaign_commit": -1}, "missing inputs"),
             ("campaign_inputs", {"missing_from_campaign_commit": 1}, "missing inputs"),
+            ("campaign_timing", {"exit_code": -1}, "exit successfully"),
             ("campaign_timing", {"exit_code": 1}, "exit successfully"),
             ("campaign_timing", {"exit_code": False}, "exit successfully"),
             ("result", {"stats_sha256": "x" * 64}, "statistics digest"),
+            ("result", {"total": 9}, "totals are inconsistent"),
+            ("result", {"total": 10.0}, "totals are inconsistent"),
             ("result", {"total": 11}, "totals are inconsistent"),
             ("result", {"generated": 9}, "generated count"),
             ("result", {"other_outcomes": False}, "outcome counts"),
