@@ -4584,6 +4584,17 @@ safety case, kill switch, and local containment harness with no live-target
 agent—not an adversarial fleet. The complete boundary and deletion rule remain
 in [the-furies.md](the-furies.md).
 
+## Unscheduled design note on workflow analytics
+
+[Workflow analytics](workflow-analytics.md) asks what a work item consumed,
+where the effort went, and what the team learned or delivered. A high token
+count per changed line should invite a look at the decisions, tests, and
+review findings behind the change. It carries no judgment about productivity.
+
+When current work already touches these records, keep the links between usage,
+workflow stages, and evidence intact. This adds no milestone, dependency,
+telemetry requirement, or exit criterion.
+
 ## Continuous gates
 
 Every milestone retains the existing RED-first workflow, happy-path and
