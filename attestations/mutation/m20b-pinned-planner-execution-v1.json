@@ -20,12 +20,16 @@
   "campaign_log_sha256": "06944252ecc974dadd795d85122a176b1549835f6055d423e36e13167721dcfb",
   "artifact_location": "docs/internal/m20b-mutmut-results/afda9e2/",
   "artifact_location_status": "operator-retained and gitignored",
+  "superseded_by_version": 2,
   "roadmap_gate": {
     "statement_at_campaign_commit": "The M20B mutation gate must be rerun at the accepted commit.",
-    "satisfied": true
+    "satisfied_at_campaign_commit": true,
+    "satisfied": false,
+    "status": "invalidated_by_later_campaign_input_changes",
+    "invalidated_by_commit": "f9c0afd74bcc3cfea71624b374602b6f797e037a"
   },
   "input_boundary": {
     "definition": "tool.mutmut source_paths plus also_copy in pyproject.toml",
-    "statement": "This attestation is outside the declared campaign input set. The accepted tracked campaign inputs remain byte-identical to campaign_commit."
+    "statement": "This attestation is outside the declared campaign input set. Its result describes campaign_commit only and does not certify a later head after any copied input changes."
   }
 }

@@ -573,6 +573,56 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             supervision_policy=supervision_policy,
         )
 
+    def test_budget_settlement_requires_a_known_outcome_before_releasing(self):
+        run = self.create_budgeted_run()
+        db = self.database
+        with mock.patch.object(db, "finalize_provider_invocation") as finalize:
+            self.control.invoke_provider(
+                run["id"], grant_name="budget-main", request={"input": "test"}
+            )
+            finalize.assert_called_once()
+        (pending,) = db.list_provider_invocations(run["id"])
+        self.assertEqual(pending["outcome"], "dispatching")
+        denied = dict(
+            outcome="denied",
+            request_bytes=0,
+            response_bytes=0,
+            http_status=None,
+            error_code="unavailable",
+            release_budget=True,
+        )
+        for update, reason in (
+            ({"outcome": "ambiguous"}, "ambiguous"),
+            (
+                {
+                    "outcome": "succeeded",
+                    "http_status": 200,
+                    "error_code": None,
+                    "release_budget": False,
+                },
+                "requires usage",
+            ),
+            (
+                {
+                    "outcome": "succeeded",
+                    "http_status": 200,
+                    "error_code": None,
+                    "usage": InferenceUsage(1, 0, 1, 0),
+                },
+                "reported usage",
+            ),
+        ):
+            with (
+                self.subTest(reason=reason),
+                self.assertRaisesRegex(ValidationError, reason),
+            ):
+                db.finalize_provider_invocation(pending["id"], **(denied | update))
+        self.assertEqual(db.list_provider_invocations(run["id"]), [pending])
+        final = db.finalize_provider_invocation(pending["id"], **denied)
+        self.assertEqual(final["accounting_status"], "released")
+        self.assertEqual(final["accounted_microusd"], 0)
+        self.assertEqual(final["outcome"], "denied")
+
     def test_budget_reservation_blocks_concurrent_overspend_then_reconciles(
         self,
     ) -> None:
@@ -661,6 +711,8 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             {"run": 9_972, "grant": 99_944, "project": 99_944},
         )
         self.assertTrue(budget["reconciled"])
+        # The database path can legitimately start with /private/tmp on macOS.
+        self.assertEqual(snapshot["snapshot"].pop("database"), str(self.database.path))
         self.assertNotIn("private", canonical_json(snapshot))
 
     def test_budget_snapshot_aggregates_invocations_in_sql(self) -> None:

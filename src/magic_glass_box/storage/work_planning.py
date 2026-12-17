@@ -1749,16 +1749,56 @@ class WorkPlanningStorage:
     def _fail_planning_selections_with_exhausted_actions(
         self, connection: sqlite3.Connection, *, limit: int, now: str
     ) -> None:
-        """End selections that only their exhausted advance action could move.
+        """End selections that only an exhausted supervisor action could move.
 
-        An exhausted action is never retried and is never replaced for the same
-        selection version. A selection is left alone while something else can
-        still move it: its latest bound planner run is live, so the planner can
-        submit or the run can end, or the run that wrote its refinement or
-        current plan succeeded and that record waits on a person. Every other
-        in-flight selection needs a step only the director takes, and would
-        stay in flight with a next action nobody can take.
+        An exhausted action is never retried or replaced for the same subject
+        version. A queued planner run whose exact launch action exhausted can
+        never become an authoring attempt, so its selection fails here. Other
+        live planner states can still submit or end. Once no live planner can
+        move a selection, an exhausted planning action also fails every step
+        only the director could take. The combined sweep remains bounded by
+        ``limit``.
         """
+
+        launch_stranded = connection.execute(
+            "SELECT selection.id, selection.version, selection.state, "
+            "run.id AS run_id, action.id AS action_id, "
+            "action.last_error_code "
+            "FROM work_planning_selections selection "
+            "JOIN work_planning_run_bindings binding "
+            "ON binding.selection_id = selection.id "
+            "AND binding.plan_sequence = ("
+            "SELECT MAX(latest.plan_sequence) "
+            "FROM work_planning_run_bindings latest "
+            "WHERE latest.selection_id = selection.id) "
+            "JOIN runs run ON run.id = binding.run_id AND run.state = 'queued' "
+            "JOIN supervisor_actions action "
+            "ON action.kind = 'run.execute' "
+            "AND action.subject_id = run.id "
+            "AND action.subject_version = run.version "
+            "AND action.state = 'exhausted' "
+            "WHERE selection.state IN "
+            "('selected', 'needs_refinement', 'ready', 'planned', "
+            "'changes_requested') "
+            "ORDER BY selection.updated_at, selection.id LIMIT ?",
+            (limit,),
+        ).fetchall()
+        for selection in launch_stranded:
+            self._planning_record_failure(
+                connection,
+                selection,
+                metadata={
+                    "reason": "planner run launch supervisor action was exhausted",
+                    "run_id": selection["run_id"],
+                    "action_id": selection["action_id"],
+                    "error_code": selection["last_error_code"],
+                },
+                actor_run_id=selection["run_id"],
+                now=now,
+            )
+        remaining = limit - len(launch_stranded)
+        if remaining == 0:
+            return
 
         stranded = connection.execute(
             "SELECT selection.id, selection.version, selection.state, "
@@ -1794,7 +1834,7 @@ class WorkPlanningStorage:
             "FROM work_plans newest WHERE newest.selection_id = selection.id) "
             "AND author.state = 'succeeded')) "
             "ORDER BY selection.updated_at, selection.id LIMIT ?",
-            (limit,),
+            (remaining,),
         ).fetchall()
         for selection in stranded:
             self._planning_record_failure(

@@ -3962,9 +3962,9 @@ behaviour that no test would notice breaking. The fix round closed them:
 
 The first candidate did not meet the sad-path half of the checkpoint rule
 above: most of these refusals worked but had no test. Tests added for behaviour
-that already worked could not be watched failing first, so they were proven by
-fault injection instead: the guards they protect were removed one at a time and
-the tests failed.
+that already worked are characterization and mutation-regression tests. Fault
+injection showed that they detect removal of the guards, but it does not make
+their history RED-first, and they are not counted as RED-first evidence.
 
 The second round found five places where those fixes were wrong or incomplete,
 and closed them:
@@ -4010,9 +4010,12 @@ profile schema 57 could hold, and the documents and the test say what happens
 to it. The test of a migrated refinement or plan whose run did not succeed now
 ends that run as cancelled as well as failed.
 
-On 2026-12-13 the operator accepted, for M20B, that the planning director's
-wait on its planner run has no deadline of its own. `docs/supervision.md`
-describes the wait and how a person ends it.
+The closing review found that the accepted unbounded wait still violated the
+control plane's global bounded-progress rule. The remediation uses the existing
+finite `run.execute` retry policy as the boundary: a queued planner run remains
+live while its exact launch action can run, and an exhausted launch fails the
+bound selection with durable evidence. A parent-failing test captured the
+stranded selection before that behavior was implemented.
 
 The first attempt at the mutation campaign on the reviewed head stopped before
 testing a mutant. A mutation-harness test called the runner without arguments,
@@ -4024,8 +4027,8 @@ The campaign's worker count is a make variable,
 
 The same fifth round added the bound planner run that is cancelled after it
 submitted its refinement or plan, for the director and for the
-exhausted-action rule. The selection already failed in both cases; no test
-showed it.
+exhausted-action rule. The selection already failed in both cases; these are
+characterization tests added after the behavior, not RED-first tests.
 
 Selection remains an admission fact: revoking a selector's planning authority
 afterwards does not stop read-only planning already admitted. A failed
@@ -4063,6 +4066,70 @@ tests now run that path, the exit-code table, and the resume command against a
 real Mutmut campaign. The internal-audit fixes to responsibility labelling and
 resolved-ruling immutability were each observed failing before their focused
 tests passed.
+
+The closing Five Gates daemon run on `b49677f9` confirmed the authority,
+correctness, and bounded-recovery fixes at level 5 and closed the unbounded
+planner-launch and missing attempt-provenance findings. It also established
+that the first tracked mutation attestation was not current-head evidence:
+`f9c0afd` changed the copied roadmap immediately after the campaign at
+`afda9e2`, and later remediation changed six more copied inputs. Attestation v1
+is therefore retained only as a historical result, marks the current roadmap
+gate unsatisfied, and may not certify M20B. A repository test now refuses any
+attestation that claims satisfaction while a tracked campaign input differs
+from its campaign commit.
+
+The same daemon round supplied seven surviving fault injections. Executing the
+inline CI aggregate now proves that `failure`, `skipped`, and `cancelled` job
+results all exit nonzero, while the workflow contract rejects a required job
+that masks a step with `continue-on-error`. Planning-supervision tests now pin
+the newest correction binding, the exact run version, the launch sweep's
+per-discovery limit, and the shared launch/advance sweep budget. Each supplied
+mutant was replayed independently and killed. These tests and this roadmap are
+campaign inputs, so an exact-head mutation campaign remains required after the
+closing remediation is committed; only a new attestation outside the input set
+may satisfy the gate.
+
+That exact campaign ran at `362c0902` with 12 workers from a clean Forge clone:
+5,529 of 6,194 selected mutants were killed (89.26%), all 665 other selected
+mutants survived, every abnormal outcome count was zero, and the process exited
+0. All 406 recorded inputs matched the commit. Attestation v2 recorded the
+result, but the next independent Gate 4/5 pass correctly found that the
+repository verifier depended on unavailable shallow-checkout history, omitted
+Mutmut's implicit `pyproject.toml` and `uv.lock` inputs, and checked neither
+campaign success nor result consistency. It also supplied four more CI-masking
+faults and one partially consumed discovery-budget fault. V2 is retained but
+invalidated by this remediation and points visibly to pending v3.
+
+The closing verifier now reconstructs the current tracked campaign record in a
+depth-one checkout, validates the attestation chain, exact input count and
+digest, successful campaign exit, outcome arithmetic, zero incomplete
+outcomes, and the 80% floor. Required-job checks reject failure masking on
+either job, inline comments on `continue-on-error: true`, a disabled aggregate
+step, and shell-neutralized `make quality`. The planning regression spends one
+of two discovery slots on an exhausted launch and proves that only one of two
+exhausted advances may consume the remainder; reviewer mutant L13 was observed
+failing it before the original query was restored. Because these tests and
+documents are campaign inputs, attestation v3 remains pending until a fresh
+exact-head campaign measures the final remediation commit.
+
+The first v3 launch at `cba716b6` stopped in Mutmut's baseline test run before
+testing a mutant, so it produced no mutation result and earns no attestation.
+The new contract test had built its corruption cases from the repository's
+tracked attestations, which are deliberately outside Mutmut's copied input
+boundary and therefore absent from the generated workspace. The test now uses
+a complete synthetic evidence chain. A focused run from a generated workspace
+with no `attestations/` directory proves that boundary before the exact-head v3
+campaign is restarted.
+
+The fresh v3 campaign at `723d4796` killed 5,529 of 6,194 selected mutants
+(89.26%). The other 665 survived, and there were no abnormal outcomes.
+Independent review at `14955751` found that the workflow tests missed YAML
+guards and shell overrides, and that the evidence verifier accepted a weakened
+floor or a missing evidence directory. The focused repair checks the parsed
+workflow and the actual aggregate script, enforces the unrounded 80% floor,
+and checks the evidence chain even in a depth-one checkout. These changes
+invalidate v3 for the new inputs. Independent Gates 4 and 5 review precedes a
+fresh v4 campaign. The M20B mutation gate remains pending.
 
 Extend the fixed implementation prescription with an explicit pre-build
 boundary. An authorized human or agent may select a work item for consideration,

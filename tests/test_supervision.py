@@ -15,8 +15,10 @@ from magic_glass_box.db import (
     SCHEMA,
     SCHEMA_VERSION,
     SUPERVISION_SCHEMA,
+    ConcurrentUpdateError,
     ConflictError,
     Database,
+    NotFoundError,
     StorageError,
 )
 from magic_glass_box.domain import (
@@ -828,7 +830,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
                     lease_seconds=10,
                 )
 
-    def test_claimed_escalation_lease_can_be_renewed_by_its_owner(self) -> None:
+    def create_claimed_escalation(self):
         start = datetime(2027, 1, 1, tzinfo=UTC)
         with mock.patch.object(
             self.database, "now", return_value=start.isoformat(timespec="microseconds")
@@ -869,6 +871,139 @@ class SupervisionDatabaseTests(unittest.TestCase):
             )
 
         self.assertIsNotNone(claimed)
+        return claimed, due
+
+    def test_supervision_boundary_only_current_owner_can_release_an_action(
+        self,
+    ) -> None:
+        db = self.database
+        now = datetime(2027, 1, 1, tzinfo=UTC)
+        future = (now + timedelta(minutes=10)).isoformat()
+        with mock.patch.object(db, "now", return_value=now.isoformat()):
+            self.create_run(self.automatic_policy())
+            db.enqueue_supervisor_actions()
+            with self.assertRaisesRegex(ValidationError, "lease_seconds"):
+                db.claim_supervisor_action(owner_id="alice", lease_seconds=True)
+            claim = db.claim_supervisor_action(owner_id="alice")
+            version = claim["version"]
+            args = dict(owner_id="alice", expected_version=version)
+            with self.assertRaises(NotFoundError):
+                db.get_supervisor_action("missing")
+            for operation, extra in (
+                (db.renew_supervisor_action_lease, {}),
+                (db.complete_supervisor_action, {}),
+                (db.defer_supervisor_action, {"available_at": future}),
+            ):
+                with self.subTest(operation=operation.__name__):
+                    with self.assertRaises(NotFoundError):
+                        operation("missing", **args, **extra)
+                    with self.assertRaises(ConcurrentUpdateError):
+                        operation(
+                            claim["id"],
+                            owner_id="alice",
+                            expected_version=version + 1,
+                            **extra,
+                        )
+                    with self.assertRaisesRegex(ConflictError, "not owned"):
+                        operation(
+                            claim["id"],
+                            owner_id="bob",
+                            expected_version=version,
+                            **extra,
+                        )
+            with self.assertRaisesRegex(ValidationError, "expected_version"):
+                db.complete_supervisor_action(
+                    claim["id"], owner_id="alice", expected_version=True
+                )
+            with self.assertRaisesRegex(ValidationError, "machine code"):
+                db.fail_supervisor_action(
+                    claim["id"], **args, error_code="error detail", retryable=True
+                )
+            for when, error in (
+                (None, StorageError),
+                ("2027-01-01", StorageError),
+                (now.isoformat(), ValidationError),
+            ):
+                with self.subTest(when=when), self.assertRaises(error):
+                    db.defer_supervisor_action(claim["id"], **args, available_at=when)
+            self.assertEqual(db.get_supervisor_action(claim["id"]), claim)
+            deferred = db.defer_supervisor_action(
+                claim["id"], **args, available_at=future
+            )
+            self.assertEqual(
+                (
+                    deferred["state"],
+                    deferred["attempt_count"],
+                    deferred["available_at"],
+                ),
+                ("pending", 0, future),
+            )
+            self.assertIsNone(db.claim_supervisor_action(owner_id="bob"))
+
+    def test_supervision_boundary_failed_reminder_exhausts_the_pinned_schedule(
+        self,
+    ) -> None:
+        db = self.database
+        claim, due = self.create_claimed_escalation()
+        original_id = claim["id"]
+        args = dict(owner_id="supervisor-one", expected_version=claim["version"])
+        with self.assertRaises(NotFoundError):
+            db.get_supervisor_escalation("missing")
+        with self.assertRaisesRegex(ValidationError, "krab_event_seq"):
+            db.complete_supervisor_escalation(original_id, **args, krab_event_seq=True)
+        for operation, extra in (
+            (db.renew_supervisor_escalation_lease, {}),
+            (db.complete_supervisor_escalation, {"krab_event_seq": 9}),
+        ):
+            with self.subTest(operation=operation.__name__):
+                with self.assertRaises(NotFoundError):
+                    operation("missing", **args, **extra)
+                with self.assertRaises(ConcurrentUpdateError):
+                    operation(
+                        original_id,
+                        owner_id="supervisor-one",
+                        expected_version=claim["version"] + 1,
+                        **extra,
+                    )
+                with self.assertRaisesRegex(ConflictError, "not owned"):
+                    operation(
+                        original_id,
+                        owner_id="other",
+                        expected_version=claim["version"],
+                        **extra,
+                    )
+        self.assertEqual(db.get_supervisor_escalation(original_id), claim)
+        for count, delay in enumerate((5, 30, None), start=1):
+            self.assertEqual(
+                (claim["id"], claim["attempt_count"]), (original_id, count)
+            )
+            with mock.patch.object(
+                db, "now", return_value=due.isoformat(timespec="microseconds")
+            ):
+                failed = db.fail_supervisor_escalation(
+                    original_id,
+                    owner_id="supervisor-one",
+                    expected_version=claim["version"],
+                    error_code="KrabUnavailable",
+                )
+                self.assertIsNone(
+                    db.claim_supervisor_escalation(owner_id="supervisor-one")
+                )
+            if delay is None:
+                self.assertEqual(failed["state"], "exhausted")
+                self.assertEqual(failed["last_error_code"], "KrabUnavailable")
+                self.assertIsNone(failed["krab_event_seq"])
+                break
+            due += timedelta(seconds=delay)
+            self.assertEqual(failed["state"], "pending")
+            self.assertEqual(
+                failed["available_at"], due.isoformat(timespec="microseconds")
+            )
+            with mock.patch.object(db, "now", return_value=failed["available_at"]):
+                claim = db.claim_supervisor_escalation(owner_id="supervisor-one")
+
+    def test_claimed_escalation_lease_can_be_renewed_by_its_owner(self) -> None:
+        claimed, due = self.create_claimed_escalation()
         heartbeat = due + timedelta(seconds=5)
         with mock.patch.object(
             self.database,

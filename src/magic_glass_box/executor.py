@@ -959,8 +959,17 @@ class DockerCLI:
 
     @staticmethod
     def _stop_process(process: subprocess.Popen[bytes]) -> None:
-        with suppress(ProcessLookupError):
+        try:
             os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except PermissionError:
+            # The group can disappear before its leader is waitable on macOS.
+            # Reap it within the usual bound. Keep EPERM if it is still live.
+            with suppress(subprocess.TimeoutExpired):
+                process.wait(timeout=1)
+                return
+            raise
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=1)
 
@@ -1112,8 +1121,10 @@ class DockerCLI:
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(command, effective_timeout)
                 returncode = process.wait(timeout=remaining)
-            except BaseException:
+            except BaseException as exc:
                 self._stop_process(process)
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    raise ExecutionError("Docker command timed out") from None
                 raise
             finally:
                 for stream in (process.stdout, process.stderr):
@@ -1555,8 +1566,12 @@ class DockerCLI:
                 if line:
                     raise ExecutionError("gateway request relay frame is truncated")
                 returncode = process.wait(timeout=1)
-            except BaseException:
+            except BaseException as exc:
                 self._stop_process(process)
+                if isinstance(exc, subprocess.TimeoutExpired):
+                    raise ExecutionError(
+                        "Docker gateway request relay timed out"
+                    ) from None
                 raise
             finally:
                 for stream in (process.stdout, process.stderr):

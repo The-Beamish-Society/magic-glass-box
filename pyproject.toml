@@ -20,6 +20,8 @@ development = [
     "pip-audit==2.10.1",
     "PyJWT[crypto]>=2.10,<3",
     "pytest>=9.0.3,<10",
+    "PyYAML>=6,<7; python_version != '3.13'",
+    "PyYAML-ft>=8,<9; python_version == '3.13'",
     "rfc3339-validator>=0.1.4,<0.2",
     "ruff",
 ]

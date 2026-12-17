@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+import magic_glass_box.worker_transport as worker_api
 from magic_glass_box.gateway import (
     GATEWAY_RESPONSE_NAME,
     GATEWAY_RESPONSE_READY_NAME,
@@ -1222,6 +1223,294 @@ class ProviderHTTPTransportTests(unittest.TestCase):
                 )
                 with self.assertRaisesRegex(WorkerTransportError, "invalid response"):
                     transport.invoke("/v1/responses", request)
+
+
+class WorkerBoundaryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+
+    def test_only_live_processes_owned_by_the_worker_are_stopped(self) -> None:
+        for name in ("self", "١٢", str(os.getpid())):
+            (self.root / name).mkdir()
+        worker = 501
+        for pid, state, uids in (
+            (700002, "S", "0 0 501 0"),
+            (700001, "R", "501 501 501 501"),
+            (700003, "Z", "501 501 501 501"),
+            (700004, "R", "502 502 502 502"),
+        ):
+            entry = self.root / str(pid)
+            entry.mkdir()
+            (entry / "status").write_text(
+                f"State:\t{state}\nUid:\t{uids}\n", encoding="utf-8"
+            )
+        self.assertEqual(
+            worker_api._worker_process_ids(worker, proc_root=self.root),
+            (700001, 700002),
+        )
+        with self.assertRaisesRegex(WorkerTransportError, "identity"):
+            worker_api._worker_process_ids(0, proc_root=self.root)
+        status = self.root / "700001" / "status"
+        status.write_text("State: R\nUid: 501\n", encoding="utf-8")
+        with self.assertRaisesRegex(WorkerTransportError, "invalid"):
+            worker_api._worker_process_ids(worker, proc_root=self.root)
+        status.unlink()
+        with self.assertRaisesRegex(WorkerTransportError, "status"):
+            worker_api._worker_process_ids(worker, proc_root=self.root)
+        vanished = status.parent
+        vanished.rmdir()
+        with mock.patch.object(Path, "iterdir", return_value=iter([vanished])):
+            self.assertEqual(
+                worker_api._worker_process_ids(worker, proc_root=self.root), ()
+            )
+
+    def test_relay_deduplicates_commits_until_status_is_written(self) -> None:
+        output = io.BytesIO()
+        frames = iter([None, b"a", b"a", None, b"b"])
+
+        def next_frame(*, gateway_root: Path) -> bytes | None:
+            self.assertEqual(gateway_root, self.root)
+            value = next(frames)
+            if value == b"b":
+                (self.root / worker_api.WORKER_STORAGE_STATUS_NAME).touch()
+            return value
+
+        with mock.patch.object(
+            worker_api, "_read_worker_gateway_commit", side_effect=next_frame
+        ):
+            worker_api._relay_worker_gateway_requests(
+                output, control_root=self.root, gateway_root=self.root
+            )
+        self.assertEqual(output.getvalue(), b"YQ==\nYg==\n")
+
+    def test_marker_identity_and_oversized_request_never_publish(self) -> None:
+        marker = worker_api._Marker(1, 2, "a" * 64)
+        self.assertEqual(worker_api._Marker.decode(marker.encode()), marker)
+        for edits in ({"unknown": 1}, {"sequence": True}, {"size": 0}, {"sha256": "?"}):
+            raw = json.dumps(json.loads(marker.encode()) | edits).encode()
+            with (
+                self.subTest(edits=edits),
+                self.assertRaisesRegex(WorkerTransportError, "marker"),
+            ):
+                worker_api._Marker.decode(raw)
+
+        with self.assertRaisesRegex(WorkerTransportError, "owner"):
+            FileGatewayClient(self.root, response_owner_uid=True)
+        with self.assertRaisesRegex(WorkerTransportError, "shape"):
+            FileGatewayClient(self.root)
+        for name in worker_api.GATEWAY_FILE_NAMES:
+            (self.root / name).touch()
+        client = FileGatewayClient(self.root)
+        with (
+            mock.patch.object(worker_api, "MAX_GATEWAY_REQUEST_BYTES", 64),
+            self.assertRaisesRegex(WorkerTransportError, "size"),
+        ):
+            client.exchange("provider.invoke", {"value": "x" * 64})
+        self.assertTrue(all(p.stat().st_size == 0 for p in self.root.iterdir()))
+        alias = self.root / "alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(WorkerTransportError, "unsafe"):
+            FileGatewayClient(alias)
+        alias.unlink()
+        alias.hardlink_to(self.root / GATEWAY_RESPONSE_NAME)
+        with self.assertRaisesRegex(WorkerTransportError, "unsafe file"):
+            worker_api._read_file(alias, 32)
+
+    def test_split_delivery_enforces_permissions_lengths_and_ownership(self) -> None:
+        directory = self.root / "delivery"
+        path = directory / GATEWAY_RESPONSE_NAME
+        uid = os.getuid()
+        with self.assertRaises(FileNotFoundError):
+            worker_api._read_delivery_file(path, 3, owner_uid=uid)
+        marker = worker_api._Marker(1, 3, hashlib.sha256(b"abc").hexdigest())
+        frame = encode_gateway_delivery(b"abc", marker.encode())
+        with self.assertRaisesRegex(WorkerTransportError, "owner"):
+            _install_gateway_delivery(frame, directory=directory, owner_uid=-1)
+        _install_gateway_delivery(frame, directory=directory, owner_uid=uid)
+        self.assertEqual(worker_api._read_delivery_file(path, 3, owner_uid=uid), b"abc")
+        with self.assertRaisesRegex(WorkerTransportError, "size"):
+            worker_api._read_delivery_file(path, 2, owner_uid=uid)
+        with self.assertRaisesRegex(WorkerTransportError, "size"):
+            worker_api._read_file(path, 2)
+        _install_gateway_delivery(frame, directory=directory, owner_uid=uid)
+        path.chmod(0o600)
+        with self.assertRaisesRegex(WorkerTransportError, "unsafe"):
+            worker_api._read_delivery_file(path, 3, owner_uid=uid)
+        with self.assertRaisesRegex(WorkerTransportError, "unsafe"):
+            _install_gateway_delivery(frame, directory=directory, owner_uid=uid)
+        directory.chmod(0o700)
+        with self.assertRaisesRegex(WorkerTransportError, "unsafe"):
+            _install_gateway_delivery(frame, directory=directory, owner_uid=uid)
+
+    def test_committed_responses_must_match_the_request(self) -> None:
+        for name in worker_api.GATEWAY_FILE_NAMES:
+            (self.root / name).touch()
+        client = FileGatewayClient(self.root)
+        for fields in (
+            {"request_id": "foreign", "ok": True},
+            {"pending": True, "heartbeat": 1},
+        ):
+            raw = json.dumps({"version": 1, "request_id": "mine", **fields}).encode()
+            marker = worker_api._Marker(1, len(raw), hashlib.sha256(raw).hexdigest())
+            (self.root / GATEWAY_RESPONSE_NAME).write_bytes(raw)
+            (self.root / GATEWAY_RESPONSE_READY_NAME).write_bytes(marker.encode())
+            with (
+                self.subTest(fields=fields),
+                self.assertRaisesRegex(WorkerTransportError, "invalid response"),
+            ):
+                client._wait_response(1, "mine", 0.2, allow_progress=False)
+
+    def test_malformed_provider_outcomes_do_not_authorize_a_retry(self) -> None:
+        for edits in (
+            {"ok": 1},
+            {"ok": False, "error": None},
+            {
+                "ok": False,
+                "error": {"code": "rate_limited", "retry_after_seconds": True},
+            },
+            {
+                "ok": False,
+                "error": {"code": "rate_limited", "retry_after_seconds": 0},
+            },
+            {"field_provenance": [{}]},
+            {"result": []},
+        ):
+            gateway = RecordingGateway("openai-responses")
+            gateway.response.update(edits)
+            transport = ProviderHTTPTransport(
+                gateway, dialect="openai-responses", grant="provider-main"
+            )
+            with self.subTest(edits=edits):
+                for _ in range(2):
+                    with self.assertRaises(worker_api.ProviderAmbiguousTransportError):
+                        transport.invoke(
+                            "/v1/responses", b'{"model":"x","stream":true}'
+                        )
+                self.assertEqual(len(gateway.calls), 1)
+
+    def test_worker_command_forwards_argv_and_exit_status(self) -> None:
+        with mock.patch.object(
+            worker_api, "_supervise_worker_storage", return_value=19
+        ) as supervise:
+            self.assertEqual(
+                main(
+                    [
+                        "storage-supervise",
+                        "--uid",
+                        "501",
+                        "--gid",
+                        "502",
+                        "--",
+                        "cmd",
+                        "-v",
+                    ]
+                ),
+                19,
+            )
+            supervise.assert_called_once_with(["cmd", "-v"], uid=501, gid=502)
+        with mock.patch.object(worker_api, "_serve", return_value=17) as serve:
+            self.assertEqual(
+                main(
+                    [
+                        "serve",
+                        "--dialect",
+                        "openai-responses",
+                        "--grant",
+                        "g",
+                        "--",
+                        "cmd",
+                    ]
+                ),
+                17,
+            )
+            serve.assert_called_once_with("openai-responses", "g", ["cmd"])
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(main(["storage-supervise", "--uid", "1", "--gid", "2"]), 2)
+            self.assertEqual(main(["call", "provider.invoke", "[]"]), 2)
+            self.assertEqual(main(["call", "provider.invoke", '{"n":1e999}']), 2)
+        self.assertIn("command is missing", errors.getvalue())
+        self.assertIn("must be an object", errors.getvalue())
+
+    def test_worker_storage_cli_reports_measured_limits_and_exit(self) -> None:
+        limits = ["--max-bytes", "256", "--max-inodes", "16"]
+        input_stream = io.TextIOWrapper(io.BytesIO())
+        with (
+            mock.patch.object(worker_api.sys, "stdin", input_stream),
+            mock.patch.object(
+                worker_api, "_seed_worker_storage", return_value={"bytes": 50}
+            ) as seed,
+            mock.patch.object(
+                worker_api,
+                "_worker_storage_enforcement_evidence",
+                return_value={"verified": True},
+            ) as evidence,
+            mock.patch.object(worker_api, "_await_worker_storage", return_value=42),
+            mock.patch.object(worker_api, "_finish_worker_storage") as finish,
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            self.assertEqual(
+                main(
+                    [
+                        "storage-seed",
+                        *limits,
+                        "--uid",
+                        "501",
+                        "--gid",
+                        "502",
+                        "--gateway-mailbox",
+                        "--gateway-max-bytes",
+                        "32",
+                        "--gateway-max-inodes",
+                        "4",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(main(["storage-await"]), 0)
+            self.assertEqual(main(["storage-finish"]), 0)
+        gateway = Path(worker_api.CONTAINER_GATEWAY_ROOT)
+        seed.assert_called_once_with(
+            input_stream.buffer,
+            max_bytes=256,
+            max_inodes=16,
+            uid=501,
+            gid=502,
+            workspace_writable=False,
+            gateway_root=gateway,
+        )
+        evidence.assert_called_once_with(
+            gateway_root=gateway,
+            workspace_bytes=256,
+            workspace_inodes=16,
+            gateway_bytes=32,
+            gateway_inodes=4,
+        )
+        self.assertEqual(
+            [json.loads(line) for line in output.getvalue().splitlines()],
+            [
+                {"measurement": {"bytes": 50}, "enforcement": {"verified": True}},
+                {"exit_code": 42},
+            ],
+        )
+        finish.assert_called_once_with()
+        with (
+            contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO())) as stream,
+            mock.patch.object(worker_api, "_export_worker_storage") as export,
+            mock.patch.object(worker_api, "_relay_worker_gateway_requests") as relay,
+        ):
+            self.assertEqual(main(["storage-export", *limits]), 0)
+            self.assertEqual(main(["mailbox-request-relay"]), 0)
+            export.assert_called_once_with(stream.buffer, max_bytes=256, max_inodes=16)
+            relay.assert_called_once_with(stream.buffer)
+        with (
+            mock.patch.object(worker_api.sys, "stdin", input_stream),
+            mock.patch.object(worker_api.os, "geteuid", return_value=0),
+            contextlib.redirect_stderr(io.StringIO()) as errors,
+        ):
+            self.assertEqual(main(["mailbox-deliver"]), 2)
+            self.assertIn("frame is invalid", errors.getvalue())
 
 
 class WorkerTransportCLITests(unittest.TestCase):

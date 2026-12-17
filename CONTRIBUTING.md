@@ -14,6 +14,19 @@ A test that passes before the behavior change does not establish the RED step.
 Bug fixes start with a reproducer. Test-only, documentation, and mechanical
 changes should still be verified in proportion to their risk.
 
+An independent review can expose a missing assertion for behavior that the
+candidate already implements correctly. That is a test-only evidence repair,
+not permission to perturb correct production code so the parent becomes red.
+Before accepting such a regression, replay the reviewer's concrete fault or an
+equivalent narrowly scoped mutation and observe the new test fail for that
+reason, then restore the candidate and observe it pass. Record the fault and
+both outcomes. This fault-injection RED rule does not apply when production
+behavior changes: those changes still require a failing reproducer first.
+
+The [M20B maintainer ruling](attestations/mutation/m20b-pinned-planner-execution-v4-review.md)
+accepts missing RED evidence only for the original seven characterization
+tests named in G4-20. It grants no exception for future changes.
+
 ## Quality gates
 
 Create the development environment once, then use the Makefile entry points:

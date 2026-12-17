@@ -454,6 +454,238 @@ class KrabClientTests(unittest.TestCase):
         self.assertEqual(connection.factory_args, ("127.0.0.1", 8765, 40.0))
         self.assertTrue(connection.closed)
 
+    def test_protocol_boundary_inbox_request_and_cursor_bounds(self):
+        project = "box-project"
+        client, connection = client_for(FakeResponse(200, inbox_response([])))
+        for options in (
+            {"unread": 1},
+            {"after": True},
+            {"after": -1},
+            {"limit": 0},
+            {"limit": 101},
+            {"wait": 31},
+        ):
+            with self.subTest(options=options), self.assertRaises(KrabError):
+                client.inbox(project, **options)
+        self.assertFalse(connection.requests)
+        events = [inbox_event(7), inbox_event(8)]
+        page = inbox_response(events, after=6)
+        client, _ = client_for(FakeResponse(200, page))
+        self.assertEqual(client.inbox(project, after=6, limit=2).next_cursor, 8)
+        for change in (
+            {"project_key": "other"},
+            {"after": 5},
+            {"unread": True},
+            {"next_cursor": 9},
+            {"capacity_warnings": [], "capacity_warnings_truncated": 1},
+        ):
+            bad = copy.deepcopy(page)
+            bad["trusted_metadata"].update(change)
+            client, _ = client_for(FakeResponse(200, bad))
+            with self.subTest(change=change), self.assertRaises(KrabError):
+                client.inbox(project, after=6, limit=2)
+        empty_note = inbox_event(kind="status.changed")
+        empty_note["untrusted_text"]["note"] = ""
+        for batch in (
+            events + [inbox_event(9)],
+            events[::-1],
+            [inbox_event(6)],
+            [inbox_event(kind="unexpected")],
+            [empty_note],
+        ):
+            client, _ = client_for(FakeResponse(200, inbox_response(batch, after=6)))
+            with self.subTest(batch=batch), self.assertRaises(KrabError):
+                client.inbox(project, after=6, limit=2)
+
+    def test_protocol_boundary_receipts_echo_the_exact_subject(self):
+        key = "mgb.receipt:1234"
+        project = "box-project"
+        other = "ses_" + "9" * 32
+        when = "2026-10-09T12:00:00Z"
+        for status, call, metadata, changes in (
+            (
+                200,
+                lambda c: c.close_session(project, SESSION_ID, idempotency_key=key),
+                dict(
+                    project_key=project,
+                    session_id=SESSION_ID,
+                    closed_at=when,
+                    state="closed",
+                ),
+                dict(project_key="other", session_id=other, state="active"),
+            ),
+            (
+                200,
+                lambda c: c.ack_inbox(project, through=7, idempotency_key=key),
+                dict(project_key=project, acked_through=7, updated_at=when),
+                dict(project_key="other", acked_through=8),
+            ),
+            (
+                202,
+                lambda c: c.remind_session_item(
+                    project, SESSION_ID, ITEM_ID, idempotency_key=key
+                ),
+                reminder_response()["trusted_metadata"],
+                dict(kind="item.created", project_key="other", session_id=other),
+            ),
+        ):
+
+            def invoke(value, call=call, status=status):
+                client, _ = client_for(
+                    FakeResponse(status, {"trusted_metadata": value})
+                )
+                return call(client)
+
+            self.assertIsNotNone(invoke(metadata))
+            for field, bad in changes.items():
+                with (
+                    self.subTest(field=field, metadata=metadata),
+                    self.assertRaises(KrabError),
+                ):
+                    invoke({**metadata, field: bad})
+
+    def test_protocol_boundary_session_lifecycle_and_membership(self):
+        when = "2026-10-09T12:00:00Z"
+
+        def sessions(state, closed):
+            item = session_response()
+            item["trusted_metadata"].update(state=state, closed_at=closed)
+            client, _ = client_for(FakeResponse(200, {"sessions": [item]}))
+            return client.sessions("box-project")
+
+        self.assertEqual(sessions("closed", when)[0].closed_at, when)
+        for state, closed in (("closed", None), ("active", when), ("parked", None)):
+            with self.subTest(state=state), self.assertRaises(KrabError):
+                sessions(state, closed)
+        client, _ = client_for(FakeResponse(200, {"sessions": {}}))
+        with self.assertRaisesRegex(KrabError, "session list"):
+            client.sessions("box-project")
+        participants = session_response(created=True)["trusted_metadata"][
+            "participants"
+        ]
+        for invalid in ([], participants[::-1], participants * 2, participants[1:]):
+            created = session_response(created=True)
+            created["trusted_metadata"]["participants"] = invalid
+            client, _ = client_for(FakeResponse(201, created))
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(KrabError, "participants"),
+            ):
+                client.create_session(
+                    "box-project",
+                    label="Room",
+                    participant_handles=("agent_two",),
+                    idempotency_key="mgb.session:1234",
+                )
+
+    def test_protocol_boundary_claim_list_cannot_mix_projects_or_repeat_claims(self):
+        for fault in ("project", "kind", "duplicate"):
+            payload = work_claim_response()
+            if fault == "project":
+                payload["claims"][0]["trusted_metadata"]["project_key"] = "other"
+            elif fault == "kind":
+                payload["trusted_metadata"]["kind"] = "pull_request"
+            else:
+                payload["claims"] *= 2
+                payload["trusted_metadata"]["count"] = 2
+            client, _ = client_for(FakeResponse(200, payload))
+            with self.subTest(fault=fault), self.assertRaises(KrabError):
+                client.work_claims("box-project", kind="issue")
+
+    def test_protocol_boundary_review_binds_claim_round_event_and_participants(self):
+        options = dict(
+            kind="issue",
+            session_id=SESSION_ID,
+            idempotency_key="mgb.review:1234",
+            body="Review evidence",
+        )
+        other = {"user_id": "usr_" + "9" * 32, "handle": "agent_nine"}
+        for section, field, value, reason in (
+            ("claim", "status", "active", "status"),
+            ("claim", "version", 5, "version"),
+            ("claim", "review_round", 2, "round"),
+            ("notification", "event_seq", 8, "event"),
+            ("notification", "completion_policy", "workflow", "receipt"),
+            ("notification", "work_claim", None, "claim link"),
+            ("notification", "creator", other, "creator"),
+            ("notification", "recipient", other, "recipient"),
+        ):
+            payload = work_claim_review_response()
+            payload[section]["trusted_metadata"][field] = value
+            client, _ = client_for(FakeResponse(200, payload))
+            with self.subTest(field=field), self.assertRaisesRegex(KrabError, reason):
+                client.submit_work_claim(
+                    "box-project",
+                    CLAIM_ID,
+                    recipient_handle="agent_one",
+                    expected_version=3,
+                    **options,
+                )
+        verdict = work_claim_review_response("approved")
+        verdict["notification"]["trusted_metadata"]["recipient"] = other
+        client, _ = client_for(FakeResponse(200, verdict))
+        with self.assertRaisesRegex(KrabError, "assignee"):
+            client.review_work_claim(
+                "box-project",
+                CLAIM_ID,
+                action="approved",
+                expected_version=4,
+                **options,
+            )
+
+    def test_protocol_boundary_status_change_confirms_transition_and_version(self):
+        options = dict(
+            status="open.under_review",
+            expected_version=1,
+            note=None,
+            idempotency_key="mgb.status:1234",
+        )
+        for status, version in (("open.pending", 2), ("open.under_review", 3)):
+            item = session_item_response(created=True)
+            item["trusted_metadata"].update(status=status, version=version)
+            client, _ = client_for(FakeResponse(200, item))
+            with (
+                self.subTest(status=status),
+                self.assertRaisesRegex(KrabError, "status response"),
+            ):
+                client.change_session_item_status(
+                    "box-project", SESSION_ID, ITEM_ID, **options
+                )
+        client, connection = client_for(FakeResponse(200, {}))
+        with self.assertRaisesRegex(KrabError, "note"):
+            client.change_session_item_status(
+                "box-project", SESSION_ID, ITEM_ID, **dict(options, note="")
+            )
+        common = dict(
+            recipient_handle="agent_one",
+            title="Title",
+            idempotency_key="mgb.request:1234",
+        )
+        for invalid in (dict(body=""), dict(body="text", completion_policy="other")):
+            with self.assertRaises(KrabError):
+                client.create_session_item(
+                    "box-project", SESSION_ID, **common, **invalid
+                )
+        claim = dict(
+            session_id=SESSION_ID,
+            kind="issue",
+            body="",
+            idempotency_key="mgb.claim:1234",
+        )
+        with self.assertRaises(KrabError):
+            client.submit_work_claim(
+                "box-project",
+                CLAIM_ID,
+                expected_version=3,
+                recipient_handle="agent_one",
+                **claim,
+            )
+        with self.assertRaises(KrabError):
+            client.review_work_claim(
+                "box-project", CLAIM_ID, expected_version=4, action="approved", **claim
+            )
+        self.assertFalse(connection.requests)
+
     def test_sessions_are_typed_and_mutations_are_idempotent(self) -> None:
         listed_client, listed_connection = client_for(
             FakeResponse(200, {"sessions": [session_response()]})
