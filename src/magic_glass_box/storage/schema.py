@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 58
+SCHEMA_VERSION = 59
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8025,7 +8025,30 @@ SCHEMA_V54 = SCHEMA_V53 + KRAB_SCHEMA_CONTRACT_SCHEMA
 SCHEMA_V55 = SCHEMA_V54 + WORKER_STORAGE_SCHEMA
 SCHEMA_V56 = SCHEMA_V55 + KRAB_SCHEMA_CONTRACT_V9_SCHEMA
 SCHEMA_V57 = SCHEMA_V56 + WORK_PLANNING_SCHEMA
-SCHEMA = SCHEMA_V57 + WORK_PLANNING_EXECUTION_SCHEMA
+SCHEMA_V58 = SCHEMA_V57 + WORK_PLANNING_EXECUTION_SCHEMA
+
+WORKFLOW_PLAN_BINDING_SCHEMA = """
+CREATE TABLE workflow_plan_bindings (
+    workflow_execution_id TEXT PRIMARY KEY,
+    disposition_id TEXT NOT NULL,
+    selection_version INTEGER NOT NULL CHECK (selection_version >= 1),
+    FOREIGN KEY (workflow_execution_id)
+        REFERENCES workflow_executions(id) ON DELETE RESTRICT,
+    FOREIGN KEY (disposition_id)
+        REFERENCES work_plan_dispositions(id) ON DELETE RESTRICT
+) STRICT;
+CREATE TRIGGER workflow_plan_binding_immutable_update
+BEFORE UPDATE ON workflow_plan_bindings
+BEGIN
+    SELECT RAISE(ABORT, 'workflow plan bindings are immutable');
+END;
+CREATE TRIGGER workflow_plan_binding_immutable_delete
+BEFORE DELETE ON workflow_plan_bindings
+BEGIN
+    SELECT RAISE(ABORT, 'workflow plan bindings cannot be deleted');
+END;
+"""
+SCHEMA = SCHEMA_V58 + WORKFLOW_PLAN_BINDING_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8084,4 +8107,5 @@ MIGRATIONS = {
     55: KRAB_SCHEMA_CONTRACT_V9_SCHEMA,
     56: WORK_PLANNING_SCHEMA,
     57: WORK_PLANNING_EXECUTION_SCHEMA,
+    58: WORKFLOW_PLAN_BINDING_SCHEMA,
 }

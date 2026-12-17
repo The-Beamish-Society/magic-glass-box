@@ -47,6 +47,7 @@ from magic_glass_box.workflows import (
     WorkflowConfigurationSpec,
 )
 from tests.test_service_sidecars import sidecar_spec
+from tests.workflow_plan_helpers import approve_implementation
 
 
 def gate_round_cause() -> WorkflowRoundCause:
@@ -1360,6 +1361,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         idempotency_key: str,
         requested_by: str | None = None,
     ) -> dict[str, object]:
+        approve_implementation(self.database, work_item, "a" * 40)
         return self.database.start_workflow_execution(
             project_key="policy-project",
             configuration_name="default",
@@ -1856,6 +1858,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             "idempotency_key": "pre-policy-replay",
             "requested_by": self.user["id"],
         }
+        approve_implementation(self.database, work_item, "a" * 40)
         original = self.database.start_workflow_execution(**request)
         self.activate()
 
@@ -2812,9 +2815,9 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
                 run_id=foreign_run["id"],
             )
 
-    def test_failure_ruling_continue_atomically_creates_one_bounded_successor(
+    def open_producer_failure_ruling(
         self,
-    ) -> None:
+    ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
         self.activate()
         work_item = self.create_work_item("failure-ruling-successor")
         execution = self.start_activated(
@@ -2851,6 +2854,30 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             run_id=original["id"],
         )
 
+        return execution, original, ruling
+
+    def test_failure_ruling_cannot_retry_after_plan_inputs_change(self) -> None:
+        execution, original, ruling = self.open_producer_failure_ruling()
+        self.database.add_project_context(
+            "policy-project",
+            ProjectContext.from_mapping({"purpose": "New project requirements"}),
+            self.user["id"],
+        )
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.resolve_workflow_ruling(
+                ruling["id"],
+                expected_version=ruling["version"],
+                decision="continue",
+                resolved_by=self.user["id"],
+            )
+        self.assertEqual(self.database.get_workflow_ruling(ruling["id"]), ruling)
+        generations = self.database.list_workflow_runs(execution["id"])
+        self.assertEqual([run["id"] for run in generations], [original["id"]])
+
+    def test_failure_ruling_continue_atomically_creates_one_bounded_successor(
+        self,
+    ) -> None:
+        execution, original, ruling = self.open_producer_failure_ruling()
         resolved = self.database.resolve_workflow_ruling(
             ruling["id"],
             expected_version=ruling["version"],
@@ -3058,6 +3085,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_pre_policy_run_does_not_acquire_manual_wake_authority(self) -> None:
         work_item = self.create_work_item("pre-policy-wake")
+        approve_implementation(self.database, work_item, "a" * 40)
         execution = self.database.start_workflow_execution(
             project_key="policy-project",
             configuration_name="default",
@@ -3247,6 +3275,21 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             expected_version=first_wake["version"],
             acknowledged_by=self.user["id"],
         )
+        second_item = self.database.import_work_item(
+            project_key="second-policy-project",
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": "manual",
+                    "external_id": "global-concurrency-second",
+                    "source_updated_at": "2026-11-02T12:00:00Z",
+                    "title": "Exercise the second activation",
+                    "brief": "Prove the host ceiling crosses project boundaries.",
+                }
+            ),
+            imported_by=self.user["id"],
+        )
+        approve_implementation(self.database, second_item, "a" * 40)
         self.database.begin_run_attempt(
             first_run["id"],
             runtime_adapter="docker",
@@ -3294,20 +3337,6 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
                 expected_run_version=legacy_run["version"],
             )
 
-        second_item = self.database.import_work_item(
-            project_key="second-policy-project",
-            envelope=WorkItemEnvelope.from_mapping(
-                {
-                    "schema_version": 1,
-                    "source": "manual",
-                    "external_id": "global-concurrency-second",
-                    "source_updated_at": "2026-11-02T12:00:00Z",
-                    "title": "Exercise the second activation",
-                    "brief": "Prove the host ceiling crosses project boundaries.",
-                }
-            ),
-            imported_by=self.user["id"],
-        )
         second_execution = self.database.start_workflow_execution(
             project_key="second-policy-project",
             configuration_name="default",

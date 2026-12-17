@@ -65,6 +65,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .workflow_plans import bind_approved_plan, workflow_plan_binding
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
@@ -1218,6 +1219,7 @@ class WorkflowStorage:
                             now,
                         ),
                     )
+                    plan_binding = bind_approved_plan(connection, execution_id)
                     connection.execute(
                         "INSERT INTO workflow_execution_events "
                         "(execution_id, sequence, kind, from_state, to_state, actor, "
@@ -1227,9 +1229,10 @@ class WorkflowStorage:
                             execution_id,
                             requested_by,
                             canonical_json(
-                                {}
+                                {"plan_binding": plan_binding}
                                 if activation is None
                                 else {
+                                    "plan_binding": plan_binding,
                                     "workflow_activation_version_id": activation[
                                         "workflow_activation_version_id"
                                     ],
@@ -1451,6 +1454,7 @@ class WorkflowStorage:
             "completion": completion,
             "closeout": closeout,
             "scope_binding": scope_binding,
+            "plan_binding": workflow_plan_binding(connection, execution_id),
             "portable_policy": portable_policy,
             "responsibility": self._workflow_responsibility(connection, execution_id),
         }
@@ -2324,7 +2328,12 @@ class WorkflowStorage:
             "WHERE c.execution_id = ?",
             (execution_id,),
         ).fetchone()
-        return None if row is None else dict(row)
+        if row is None:
+            return None
+        return {
+            **dict(row),
+            "plan_binding": workflow_plan_binding(connection, execution_id),
+        }
 
     @staticmethod
     def _workflow_closeout_declaration_row(
@@ -2505,6 +2514,7 @@ class WorkflowStorage:
             raise StorageError("stored workflow closeout proof digest does not match")
         return {
             **declaration,
+            "plan_binding": proof.get("plan_binding"),
             "proof_id": proof_row["id"],
             "proof_sha256": proof_row["content_sha256"],
             "status": proof["status"],
@@ -4347,6 +4357,7 @@ class WorkflowStorage:
             "schema_version": 1,
             "workflow_execution_id": execution_id,
             "declaration_id": declaration["id"],
+            "plan_binding": workflow_plan_binding(connection, execution_id),
             "workflow_activation_version_id": declaration[
                 "workflow_activation_version_id"
             ],
@@ -4628,6 +4639,7 @@ class WorkflowStorage:
                 ).rowcount
                 if changed != 1:
                     raise ConcurrentUpdateError("workflow work thread changed")
+                plan_binding = workflow_plan_binding(connection, execution_id)
                 thread_sequence = connection.execute(
                     "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence "
                     "FROM work_thread_events WHERE work_thread_id = ?",
@@ -4647,6 +4659,7 @@ class WorkflowStorage:
                                 "outcome_entry_id": outcome_entry_id,
                                 "landing_receipt_id": source["receipt_id"],
                                 "workflow_execution_id": execution_id,
+                                "plan_binding": plan_binding,
                             }
                         ),
                         now,
@@ -4679,6 +4692,7 @@ class WorkflowStorage:
                         source["requested_by"],
                         canonical_json(
                             {
+                                "plan_binding": plan_binding,
                                 "from_stage": "completion",
                                 "to_stage": "completion",
                                 "from_correction_round": source["correction_round"],

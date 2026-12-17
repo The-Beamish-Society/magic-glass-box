@@ -30,6 +30,7 @@ from ..gates import (
 from ..krab import IDEMPOTENCY_KEY_RE
 from ..reviewer_measurement import ReviewerMeasurement
 from .errors import ConflictError, NotFoundError, StorageError
+from .workflow_plans import candidate_plan_column, candidate_plan_fields
 
 
 class GateStorage:
@@ -92,6 +93,8 @@ class GateStorage:
                 "created_by",
                 "created_at",
             )
+        ) + candidate_plan_column(
+            f"{alias or 'integration_gate_policies'}.candidate_id"
         )
 
     @staticmethod
@@ -123,6 +126,7 @@ class GateStorage:
         if any(row[field] != value for field, value in expected.items()):
             raise StorageError("stored gate policy columns do not match its manifest")
         return {
+            **candidate_plan_fields(row),
             "id": row["id"],
             **expected,
             "manifest": manifest.to_dict(),
@@ -158,6 +162,8 @@ class GateStorage:
                 "recorded_by",
                 "created_at",
             )
+        ) + candidate_plan_column(
+            f"{alias or 'integration_gate_evidence'}.candidate_id"
         )
 
     @staticmethod
@@ -200,6 +206,7 @@ class GateStorage:
         if any(row[field] != value for field, value in expected.items()):
             raise StorageError("stored gate evidence columns do not match its manifest")
         return {
+            **candidate_plan_fields(row),
             "id": row["id"],
             **expected,
             "sequence": row["sequence"],
@@ -232,6 +239,8 @@ class GateStorage:
                 "recorded_by",
                 "created_at",
             )
+        ) + candidate_plan_column(
+            f"{alias or 'integration_maintainer_reviews'}.candidate_id"
         )
 
     @classmethod
@@ -260,6 +269,7 @@ class GateStorage:
                 "stored maintainer review columns do not match its manifest"
             )
         return {
+            **candidate_plan_fields(row),
             "id": row["id"],
             **expected,
             "sequence": row["sequence"],

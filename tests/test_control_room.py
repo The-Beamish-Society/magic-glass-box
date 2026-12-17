@@ -47,6 +47,7 @@ from magic_glass_box.results import ResultManifest
 from magic_glass_box.service import ControlPlane
 from magic_glass_box.workflow_rounds import WorkflowRoundCause
 from magic_glass_box.workflows import WorkflowConfigurationSpec
+from tests.workflow_plan_helpers import approve_implementation
 
 
 class FakeResolver:
@@ -2897,6 +2898,7 @@ class ControlRoomTests(unittest.TestCase):
             reviewer_profile_name="Read-only Reviewer",
             created_by=self.user["id"],
         )
+        approve_implementation(self.database, self.item, "a" * 40)
         execution = self.database.start_workflow_execution(
             project_key="box-project",
             configuration_name="default",

@@ -98,6 +98,7 @@ from tests.test_jira_provider import (
 from tests.test_jira_provider import (
     sidecar_spec as jira_sidecar_spec,
 )
+from tests.workflow_plan_helpers import approve_implementation
 
 GIT_FIXTURE_TIMEOUT_SECONDS = 30
 
@@ -264,6 +265,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             reviewer_profile_name="Reviewer",
             created_by=self.user["id"],
         )
+        approve_implementation(self.database, self.work_item, self.base)
         self.execution = self.database.start_workflow_execution(
             project_key="workflow-project",
             configuration_name="default",
@@ -346,6 +348,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             reviewer_profile_name="Reviewer",
             created_by=self.user["id"],
         )
+        approve_implementation(self.database, item, self.base, configuration_name)
         return self.database.start_workflow_execution(
             project_key="workflow-project",
             configuration_name=configuration_name,
@@ -625,6 +628,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         )
         completed = self.database.get_discovery_execution(discovery["id"])
+        approve_implementation(self.database, item, self.base)
         return self.database.start_workflow_execution(
             project_key="workflow-project",
             configuration_name="default",
@@ -1634,6 +1638,7 @@ class WorkflowDirectorTests(unittest.TestCase):
                 )
 
         self.validation_executor = Executor()
+        approve_implementation(self.database, item, self.base, configuration["name"])
         execution = self.database.start_workflow_execution(
             project_key="workflow-project",
             configuration_name=configuration["name"],
@@ -1836,6 +1841,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             ),
             imported_by=self.user["id"],
         )
+        approve_implementation(self.database, item, base, configuration["name"])
         execution = self.database.start_workflow_execution(
             project_key="imitation-krab",
             configuration_name=configuration["name"],
@@ -3558,6 +3564,50 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(finished["closeout"]["open_obligation_count"], 0)
         self.assertEqual(finished["responsibility"]["status"], "terminal")
 
+        # After the work thread has closed, the original approval remains
+        # traceable without consulting the current selection or a transcript.
+        reopened = Database(self.database.path)
+        binding = completion["plan_binding"]
+        self.assertIsNotNone(binding)
+        policy_id = finished["completion"]["policy_id"]
+        candidate_id = finished["completion"]["candidate_id"]
+        evidence = reopened.list_gate_evidence(policy_id)
+        self.assertEqual(
+            {row["kind"] for row in evidence},
+            {"independent_review", "local_validation"},
+        )
+        reviewer = reopened.find_workflow_run(finished["id"], 0, "reviewer")
+        assignment = reopened.get_run_execution(reviewer["id"])["workflow_assignment"]
+        self.assertEqual(assignment["plan_binding"], binding)
+        self.assertEqual(
+            assignment["approved_plan"],
+            reopened.get_work_planning_selection(binding["selection_id"])[
+                "current_plan"
+            ]["plan"],
+        )
+        records = {
+            "candidate": reopened.get_candidate(candidate_id),
+            "policy": reopened.get_gate_policy(policy_id),
+            **{row["id"]: row for row in evidence},
+            **{row["id"]: row for row in reopened.list_maintainer_reviews(policy_id)},
+            "completion": finished["completion"],
+            "closeout": finished["closeout"],
+            "last_event": finished["events"][-1]["metadata"],
+            "thread": reopened.get_work_item(finished["work_item_id"])["work_thread"][
+                "events"
+            ][-1]["metadata"],
+        }
+        for name, record in records.items():
+            with self.subTest(name=name):
+                self.assertEqual(record.get("plan_binding"), binding)
+        with reopened.connect() as connection:
+            proof = connection.execute(
+                "SELECT proof_json FROM workflow_closeout_proofs WHERE "
+                "workflow_execution_id = ?",
+                (finished["id"],),
+            ).fetchone()
+        self.assertEqual(json.loads(proof["proof_json"]).get("plan_binding"), binding)
+
     def test_closeout_rejects_provider_metadata_drift_without_partial_completion(
         self,
     ) -> None:
@@ -4202,6 +4252,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             finished["completion"],
             {
                 "execution_id": finished["id"],
+                "plan_binding": finished["plan_binding"],
                 "queue_item_id": enqueued["landing"]["queue_item_id"],
                 "receipt_id": recorded["receipt"]["id"],
                 "outcome_entry_id": finished["events"][-1]["metadata"][
@@ -4231,6 +4282,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             from_round=0,
             to_round=0,
             metadata={
+                "plan_binding": finished["plan_binding"],
                 "candidate_id": gate["candidate_id"],
                 "policy_id": gate["policy_id"],
                 "queue_item_id": enqueued["landing"]["queue_item_id"],
@@ -4252,6 +4304,7 @@ class WorkflowDirectorTests(unittest.TestCase):
                     "outcome_entry_id": finished["completion"]["outcome_entry_id"],
                     "landing_receipt_id": recorded["receipt"]["id"],
                     "workflow_execution_id": finished["id"],
+                    "plan_binding": finished["plan_binding"],
                 },
                 "created_at": finished["completion"]["created_at"],
             },
@@ -4760,6 +4813,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             reviewer_profile_name="Reviewer",
             created_by=self.user["id"],
         )
+        approve_implementation(self.database, imported, self.base, "m14-mixed-provider")
         execution = self.database.start_workflow_execution(
             project_key="workflow-project",
             configuration_name="m14-mixed-provider",
@@ -6295,6 +6349,20 @@ class WorkflowDirectorTests(unittest.TestCase):
                 policy_id=policy["id"],
             )
 
+        # The director creates a reviewer on the next tick. The producer
+        # cannot change underneath the gate during this window.
+        finished = self.database.get_run(producer["id"])
+        with self.assertRaisesRegex(ConflictError, "already has a gate"):
+            self.database.retry_run(
+                producer["id"],
+                expected_run_version=finished["version"],
+                requested_by=self.user["id"],
+            )
+        self.assertEqual(
+            self.database.find_workflow_run(self.execution["id"], 0, "producer")["id"],
+            producer["id"],
+        )
+
         foreign = self.start_execution(
             configuration_name="foreign-gate",
             external_id="workflow-director-foreign-gate",
@@ -6700,6 +6768,76 @@ class WorkflowDirectorTests(unittest.TestCase):
                     ],
                     [(expected_kind, gate["policy_id"], reviewer["id"])],
                 )
+
+    def test_correction_cannot_reuse_an_earlier_rounds_source_or_producer(self) -> None:
+        execution = self.execution
+        causes = []
+        for before, after in (("base\n", "first\n"), ("first\n", "second\n")):
+            review, gate, reviewer = self.drive_build_to_review(
+                execution, before=before, after=after
+            )
+            policy = self.database.get_gate_policy(gate["policy_id"])
+            self.assertEqual(policy["plan_binding"], self.execution["plan_binding"])
+            self.finish_run(
+                reviewer,
+                source_revision=policy["head_revision"],
+                before=after,
+                after=after,
+                review_outcome="changes_requested",
+            )
+            self.assertTrue(
+                self.director().advance(
+                    review["id"], expected_version=review["version"]
+                )
+            )
+            execution = self.database.get_workflow_execution(review["id"])
+            causes.append(execution["events"][-1]["metadata"]["round_cause"])
+
+        self.assertEqual(execution["correction_round"], 2)
+        original = self.database.find_workflow_run(execution["id"], 0, "producer")
+        with (
+            self.subTest(path="retry"),
+            self.assertRaisesRegex(ConflictError, "correction round changed"),
+        ):
+            self.database.retry_run(
+                original["id"],
+                expected_run_version=original["version"],
+                requested_by=self.user["id"],
+            )
+        with (
+            self.subTest(path="review"),
+            self.assertRaisesRegex(ConflictError, "current workflow gate"),
+        ):
+            self.database.create_run(
+                project_key=execution["project_key"],
+                profile_name="Reviewer",
+                work_item_id=execution["work_item_id"],
+                requested_by=self.user["id"],
+                workflow_execution_id=execution["id"],
+                workflow_round=2,
+                workflow_role="reviewer",
+                gate_policy_id=causes[0]["policy_id"],
+            )
+        stale = causes[0]
+        with (
+            self.subTest(path="correction"),
+            self.assertRaisesRegex(ConflictError, "previous workflow gate"),
+        ):
+            self.database.create_run(
+                project_key=execution["project_key"],
+                profile_name="Producer",
+                work_item_id=execution["work_item_id"],
+                requested_by=self.user["id"],
+                workflow_execution_id=execution["id"],
+                workflow_round=2,
+                workflow_role="producer",
+                change_policy_id=stale["policy_id"],
+                change_review_evidence_id=stale["review_evidence_id"],
+                change_review_entry_id=stale["review_entry_id"],
+            )
+        self.assertIsNone(
+            self.database.find_workflow_run(execution["id"], 2, "producer")
+        )
 
     def test_maintainer_changes_create_a_provenance_bound_correction(self) -> None:
         review, gate, reviewer = self.drive_build_to_review(

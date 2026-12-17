@@ -48,6 +48,7 @@ from magic_glass_box.workflows import (
     WorkflowTemplateDefinition,
 )
 from tests.schema_helpers import downgrade_workflow_policy_activation
+from tests.workflow_plan_helpers import approve_implementation
 
 
 class WorkflowConfigurationSpecTests(unittest.TestCase):
@@ -794,6 +795,7 @@ class WorkflowStorageTests(unittest.TestCase):
             control.list_workflow_configurations(project_key="workflow-project"),
             [second],
         )
+        approve_implementation(self.database, self.work_item, "a" * 40, "service")
         execution = control.start_workflow_execution(
             project_key="workflow-project",
             configuration_name="service",
@@ -824,6 +826,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_execution_pins_exact_inputs_and_start_is_idempotent(self) -> None:
         configuration = self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         repeated = self.start()
 
@@ -868,6 +871,7 @@ class WorkflowStorageTests(unittest.TestCase):
                 "completion",
                 "closeout",
                 "scope_binding",
+                "plan_binding",
                 "portable_policy",
                 "responsibility",
             },
@@ -941,12 +945,12 @@ class WorkflowStorageTests(unittest.TestCase):
                     "to_state": "active",
                     "actor": "operator",
                     "created_at": execution["created_at"],
-                    "metadata": {},
+                    "metadata": {"plan_binding": execution["plan_binding"]},
                 }
             ],
         )
         self.assertEqual(execution["rulings"], [])
-        self.assertEqual(self.database.status()["counts"]["runs"], 0)
+        self.assertEqual(self.database.list_workflow_runs(execution["id"]), [])
 
         restarted = Database(self.database.path)
         restarted.initialize()
@@ -969,6 +973,7 @@ class WorkflowStorageTests(unittest.TestCase):
             ):
                 self.start(**kwargs)
 
+        approve_implementation(self.database, self.work_item, "a" * 40)
         first = self.start()
         with self.assertRaisesRegex(ConflictError, "active workflow"):
             self.start(idempotency_key="start-workflow-2")
@@ -1128,6 +1133,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_start_rejects_reused_key_with_different_authority(self) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
 
         with self.assertRaisesRegex(ConflictError, "idempotency key"):
@@ -1152,6 +1158,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self,
     ) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
 
         self.assertEqual(self.database.list_workflow_executions(), [execution])
@@ -1170,6 +1177,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_revision_does_not_rewrite_an_existing_execution(self) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         revised_profile = self.database.add_agent_profile_version(
             name="Producer",
@@ -1208,6 +1216,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_cancel_is_optimistic_audited_and_terminal(self) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
 
         with self.assertRaises(ConcurrentUpdateError):
@@ -1243,6 +1252,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_cancel_requires_the_unactivated_workflow_requester(self) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         outsider = self.database.create_user("workflow-outsider", "Workflow Outsider")
 
@@ -1320,6 +1330,7 @@ class WorkflowStorageTests(unittest.TestCase):
             exit_code=0,
             image_id=running["image_id"],
         )
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start(thread_version=memory["version"])
 
         with self.assertRaisesRegex(ConflictError, "active workflow"):
@@ -1389,6 +1400,7 @@ class WorkflowStorageTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             self.database.start_workflow_execution(**invalid_key)
 
+        approve_implementation(self.database, self.work_item, "a" * 64)
         execution = self.database.start_workflow_execution(
             source_revision="a" * 64, **common
         )
@@ -1423,6 +1435,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_definition_configuration_versions_and_events_are_immutable(self) -> None:
         configuration = self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         connection = self.database.connect()
         self.addCleanup(connection.close)
@@ -1463,6 +1476,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self,
     ) -> None:
         configuration = self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         expected_configuration = dict(configuration)
 
@@ -1894,6 +1908,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self,
     ) -> None:
         self.create_configuration()
+        approve_implementation(self.database, self.work_item, "a" * 40)
         execution = self.start()
         ruling = self.database.open_workflow_ruling(
             execution["id"],

@@ -1,7 +1,6 @@
 # Bounded workflow templates
 
-**Status: M12A-M12C and M13A-M13D complete; M18 portable-policy delivery
-implemented through schema v51 with external-review remediation in progress**
+**M20C introduces implementation admission and plan provenance in schema 59.**
 
 Magic Glass Box already has the durable primitives needed to build, review,
 correct, approve, and land an exact candidate. The first Imitation Krab beta
@@ -33,6 +32,42 @@ creates a new version; an active or historical execution never changes under
 it. A configuration can reduce authority but cannot add credentials, network,
 filesystem access, provider grants, capabilities, or limits absent from project
 and profile policy.
+
+## Implementation admission
+
+Before starting `implementation-v1`, select the work item, complete the
+readiness assessment and planning run, and have a project disposition owner
+approve the exact current plan digest. Selection, a Discovery GO ruling, a
+work-log entry or a request for changes cannot supply that approval.
+Planning is a separate prescription. The workflow start operation never
+creates, edits or approves a plan.
+
+Start resolves the disposition and records an immutable `workflow_plan_bindings`
+row in the same transaction as the execution and its first event. The work
+item version, thread generation, project context, source revision and
+implementation configuration must match. The configuration pins the producer
+environment and role versions. Both artifact authors must have succeeded,
+including on older records where the readiness and plan runs could differ.
+A replay with the original idempotency key returns the original execution.
+
+MGB checks the bound selection again when queuing a producer, replacing it,
+admitting an attempt and starting its container. The same checks apply to
+manual transitions. Changes to material inputs, a superseding selection,
+an inactive role or cancellation stop new producer work. A retry must keep
+the configured profile and stay in the current build round. A correction
+uses the immediately preceding candidate as its source while retaining the
+original plan. An unrelated work-log append does not change that plan.
+If pins have changed, cancel the stale execution and start a new one after
+replanning. Migration preserves earlier workflows without inferring approval
+from another record. An unbound historical workflow cannot launch a producer.
+
+The producer and reviewer see the same bounded plan through
+[`run.describe`](agent-gateway.md). Candidate, policy, review and validation
+records resolve `plan_binding` through the producing run. This keeps the
+original artifact digests intact. Closeout proofs and completion events
+retain that identity after the thread closes. Standalone runs have no such
+workflow authority. Independent review, validation, maintainer decisions
+and landing permissions still apply separately.
 
 ## Portable policy and project activation
 

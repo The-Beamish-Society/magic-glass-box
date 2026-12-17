@@ -9,7 +9,6 @@ from pathlib import Path
 
 from magic_glass_box.db import Database, NotFoundError
 from magic_glass_box.gates import MaintainerReviewRequest
-from magic_glass_box.service import ControlPlane
 from scripts.check_live_imitation_krab_workflow import (
     ACKNOWLEDGEMENT_FLAG,
     GITHUB_MAPPING_NAME,
@@ -38,6 +37,7 @@ from scripts.check_live_imitation_krab_workflow import (
     _write_workflow_connector_config,
     parse_args,
 )
+from tests.workflow_plan_helpers import PlannedFixtureControlPlane
 
 
 def _load_review(
@@ -113,7 +113,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
 
             execution, connector, profiles = _prepare_control_plane(
                 control,
@@ -128,6 +128,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
                 budget_ceiling_microusd=3_200_000,
             )
 
+            self.assertIsNotNone(execution["plan_binding"])
             self.assertEqual(execution["stage"], "build")
             self.assertEqual(execution["source_revision"], "d" * 40)
             self.assertEqual(execution["spec"]["landing_mode"], "provider")
@@ -498,7 +499,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
             _prepare_control_plane(
                 control,
                 repository=root / "source",
@@ -541,7 +542,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
             _prepare_control_plane(
                 control,
                 repository=root / "source",
@@ -607,7 +608,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
             _prepare_control_plane(
                 control,
                 repository=root / "source",
@@ -650,7 +651,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
             _prepare_control_plane(
                 control,
                 repository=root / "source",
@@ -706,7 +707,7 @@ class LiveImitationKrabWorkflowContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = Database(root / "control-plane.db")
-            control = ControlPlane(database)
+            control = PlannedFixtureControlPlane(database)
             _prepare_control_plane(
                 control,
                 repository=root / "source",

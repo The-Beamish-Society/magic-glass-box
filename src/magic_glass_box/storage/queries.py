@@ -18,6 +18,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .workflow_plans import workflow_plan_binding
 
 MAX_REVIEW_CHANGE_SET_ENTRIES = 64
 
@@ -307,7 +308,16 @@ class QueryStorage:
         if workflow_execution_id is None:
             result["workflow_assignment"] = None
         else:
+            binding = workflow_plan_binding(connection, workflow_execution_id)
+            approved_plan = None
+            if binding is not None:
+                plan = connection.execute(
+                    "SELECT * FROM work_plans WHERE id = ?", (binding["plan_id"],)
+                ).fetchone()
+                approved_plan = self._planning_plan_record(plan)["plan"]
             result["workflow_assignment"] = {
+                "plan_binding": binding,
+                "approved_plan": approved_plan,
                 "execution_id": workflow_execution_id,
                 "correction_round": workflow_round,
                 "role": workflow_role,

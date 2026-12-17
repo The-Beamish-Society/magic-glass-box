@@ -30,6 +30,7 @@ from scripts.check_live_m18 import (
     _usage_totals,
     _wake_evidence,
 )
+from tests.workflow_plan_helpers import PlannedFixtureControlPlane
 
 
 class LiveM18ContractTests(unittest.TestCase):
@@ -672,7 +673,7 @@ class LiveM18ContractTests(unittest.TestCase):
         for target in targets.values():
             target.mkdir()
         database = live_m18.Database(state / "control-plane.db")
-        control = live_m18.ControlPlane(database)
+        control = PlannedFixtureControlPlane(database)
         specs = _github_specs(
             state_root=state,
             account="psyberone",
@@ -731,6 +732,7 @@ class LiveM18ContractTests(unittest.TestCase):
         for project_key, execution_id in executions.items():
             activation = database.get_workflow_activation(project_key)
             execution = database.get_workflow_execution(execution_id)
+            self.assertIsNotNone(execution["plan_binding"])
             self.assertEqual(activation["version"], 2)
             self.assertEqual(
                 activation["availability"],

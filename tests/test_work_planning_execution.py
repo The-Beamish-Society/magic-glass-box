@@ -1146,7 +1146,7 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
         reconstructed = migrated.get_work_planning_selection(selection_id)
 
         self.assertEqual(status["schema_version"], SCHEMA_VERSION)
-        self.assertEqual(SCHEMA_VERSION, 58)
+        self.assertEqual(SCHEMA_VERSION, 59)
         self.assertEqual(reconstructed["state"], "approved")
         self.assertEqual(reconstructed["idempotency_key"], "legacy-selection")
         self.assertEqual(reconstructed["readiness"]["verdict"], "work_ready")

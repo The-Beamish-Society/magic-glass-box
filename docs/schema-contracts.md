@@ -522,6 +522,21 @@ limit can still be refused.
 `tests/test_work_planning_schemas.py` puts each shared rule to both validators
 and holds each of these runtime-only guards in a test of its own.
 
+Control-plane schema v59 adds `workflow_plan_bindings` for
+[M20C implementation admission](workflow-templates.md#implementation-admission).
+Each new execution pins one approved disposition and the selection version
+seen at start. The disposition identifies the immutable plan revision and
+readiness assessment. The binding cannot be updated or deleted. Migration
+creates an empty table, preserving older executions and their audit records
+without attributing a later approval to them. Those executions remain
+readable and cannot admit a new producer.
+
+Workflow and assignment reads expose `plan_binding` or null. Candidate and
+gate records include the same identity when their producer has a binding.
+This projection leaves the stored candidate and evidence digests unchanged.
+New closeout proofs include the binding in the hashed document. Existing
+proofs are verified against their original bytes.
+
 M18 external-review remediation R4 publishes
 `state-backup-manifest-v1.schema.json`. The manifest inventories one coherent
 SQLite online snapshot and the retained-result set referenced by that exact

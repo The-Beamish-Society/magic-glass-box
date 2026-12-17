@@ -8,6 +8,7 @@ from ..candidates import CandidateError, CandidateManifest
 from ..domain import AttemptState, ProjectContext, ValidationError, require_string
 from ..results import ResultError, ResultManifest
 from .errors import ConflictError, NotFoundError, StorageError
+from .workflow_plans import candidate_plan_column, candidate_plan_fields
 
 
 class CandidateStorage:
@@ -35,7 +36,7 @@ class CandidateStorage:
                 "created_by",
                 "created_at",
             )
-        )
+        ) + candidate_plan_column(f"{alias or 'integration_candidates'}.id")
 
     @staticmethod
     def _candidate_record(row: sqlite3.Row) -> dict[str, Any]:
@@ -44,6 +45,7 @@ class CandidateStorage:
         except (CandidateError, TypeError, json.JSONDecodeError) as exc:
             raise StorageError("stored candidate manifest is invalid") from exc
         return {
+            **candidate_plan_fields(row),
             "id": row["id"],
             "attempt_result_id": row["attempt_result_id"],
             "schema_version": row["schema_version"],

@@ -350,14 +350,19 @@ durable state without an external cron. See
 [docs/supervision.md](docs/supervision.md) for policy, privacy, retry, and
 leader-safety semantics.
 
-The bounded implementation workflow saves an exact role/policy configuration
-and starts its durable prescription ledger:
+The bounded implementation workflow needs a saved role configuration and a
+[current, human-approved work plan](docs/workflow-templates.md#implementation-admission).
+Create the configuration first. Select, plan and approve the exact inputs
+before running `workflow start`. Selection and human disposition currently
+use the internal storage API. Operator commands and control-room controls
+are planned for M20D.
 
 ```console
 PYTHONPATH=src python3.11 -m magic_glass_box \
   workflow config-create default --project box-project \
   --producer Producer --reviewer Reviewer \
   --spec examples/workflow-configuration.json --created-by operator
+# After planning and human disposition for these exact pins
 PYTHONPATH=src python3.11 -m magic_glass_box \
   workflow start default --project box-project --work-item wki_<id> \
   --source-revision <full-object-id> \
@@ -884,6 +889,11 @@ PYTHONPATH=src python3.11 scripts/check_live_imitation_krab_beta.py \
 The connector turn limit is process-wide across all seats. If that sidecar
 exits after candidate creation, rerun against the existing state with
 `--resume-review-run run_<failed-review>`; the producer is not repeated.
+
+**Historical proof.** The M13, M18 and Imitation Krab workflow harnesses
+predate plan admission. They cannot start a fresh implementation on schema
+59 without an approved plan. Use the original checkpoint for reproducing
+those proofs. M20D will exercise the new path.
 
 The explicitly opted-in M13 proof drives Discovery, one
 Discovery-scoped implementation and exact-head review, and the seven-run

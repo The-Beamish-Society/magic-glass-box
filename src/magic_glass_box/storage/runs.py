@@ -26,6 +26,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .workflow_plans import require_producer_launch, require_producer_plan
 
 
 class RunStorage:
@@ -282,6 +283,9 @@ class RunStorage:
                             raise ConflictError(
                                 "initial workflow producer cannot bind a gate policy"
                             )
+                        require_producer_plan(
+                            connection, workflow_execution_id, workflow_round
+                        )
                         if workflow_round > 0 and change_policy_id is None:
                             raise ConflictError(
                                 "workflow correction requires changes-requested "
@@ -291,6 +295,26 @@ class RunStorage:
                         raise ConflictError(
                             "workflow reviewer requires an exact gate policy"
                         )
+                    # Review the candidate from this round. Corrections must
+                    # use the immediately preceding round of this execution.
+                    if gate_policy_id is not None or change_policy_id is not None:
+                        correcting = workflow_role == "producer"
+                        gate_round = (
+                            workflow_round - 1 if correcting else workflow_round
+                        )
+                        gate = connection.execute(
+                            "SELECT policy_id FROM workflow_gate_bindings "
+                            "WHERE execution_id = ? AND correction_round = ?",
+                            (workflow_execution_id, gate_round),
+                        ).fetchone()
+                        if gate is None or gate["policy_id"] != (
+                            change_policy_id if correcting else gate_policy_id
+                        ):
+                            raise ConflictError(
+                                "correction requires the previous workflow gate"
+                                if correcting
+                                else "review requires the current workflow gate"
+                            )
                 discovery = None
                 if discovery_execution_id is not None:
                     discovery = connection.execute(
@@ -1162,6 +1186,8 @@ class RunStorage:
             raise ConflictError("workflow failure ruling run is not current")
         if source["state"] != "failed":
             raise ConflictError("workflow failure retry requires a failed run")
+        if role == "producer":
+            require_producer_plan(connection, execution_id, correction_round)
         if source["failure_class"] not in {"agent_failure", "gateway_timeout"}:
             if source["failure_class"] == "provider_ambiguous":
                 raise ConflictError(
@@ -1550,6 +1576,24 @@ class RunStorage:
                     "WHERE run_id = ?",
                     (run_id,),
                 ).fetchone()
+                if (
+                    workflow_binding is not None
+                    and workflow_binding["role"] == "producer"
+                ):
+                    require_producer_plan(
+                        connection,
+                        workflow_binding["execution_id"],
+                        workflow_binding["correction_round"],
+                    )
+                    if connection.execute(
+                        "SELECT 1 FROM workflow_gate_bindings "
+                        "WHERE execution_id = ? AND correction_round = ?",
+                        (
+                            workflow_binding["execution_id"],
+                            workflow_binding["correction_round"],
+                        ),
+                    ).fetchone():
+                        raise ConflictError("workflow round already has a gate")
                 if planning_binding is not None:
                     raise ConflictError(
                         "work-planning runs cannot be replaced directly"
@@ -1574,6 +1618,11 @@ class RunStorage:
                 ):
                     raise ConflictError(
                         "activated workflow replacement requires a workflow ruling"
+                    )
+
+                if workflow_binding is not None and replacement_kind == "reassign":
+                    raise ConflictError(
+                        "workflow role profile is pinned by configuration"
                     )
 
                 review_target = connection.execute(
@@ -2189,6 +2238,8 @@ class RunStorage:
                     raise ConflictError(
                         "paused runs are controlled by provider recovery"
                     )
+                if target in {RunState.QUEUED, RunState.PREPARING, RunState.RUNNING}:
+                    require_producer_launch(connection, run_id, source_revision)
                 open_interactions = connection.execute(
                     "SELECT id, version FROM interactions "
                     "WHERE run_id = ? AND state = 'open'",
