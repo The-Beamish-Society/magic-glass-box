@@ -34,7 +34,10 @@ from magic_glass_box.service_sidecar import (
 )
 
 ACKNOWLEDGEMENT_FLAG = "--i-understand-this-publishes-a-branch-opens-and-merges-a-pr"
-PROTECTED_REPOSITORIES = frozenset({"psyberone/magic-glass-box"})
+# The old GitHub address can redirect to the same repository after transfer.
+PROTECTED_REPOSITORIES = frozenset(
+    {"psyberone/magic-glass-box", "the-beamish-society/magic-glass-box"}
+)
 REPOSITORY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
 SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")

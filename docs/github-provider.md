@@ -235,7 +235,9 @@ mutants alter its human-readable diagnostic label.
 The proof intentionally leaves the merged pull request and published branch as
 audit artifacts. Cleanup is operator-owned because branch deletion and pull
 request closure are not capabilities exposed by this provider. The harness
-also refuses to target `psyberone/magic-glass-box`.
+protects both `psyberone/magic-glass-box` and
+`The-Beamish-Society/magic-glass-box` regardless of capitalization. The old
+address can redirect to the same repository after the ownership transfer.
 
 ## Deliberate limits
 

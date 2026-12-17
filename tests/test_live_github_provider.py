@@ -150,6 +150,18 @@ class LiveGitHubProviderProofTests(unittest.TestCase):
             ):
                 parse_args(argv)
 
+    def test_live_proof_refuses_both_magic_glass_box_addresses(self) -> None:
+        for repository in (
+            "psyberone/magic-glass-box",
+            "The-Beamish-Society/magic-glass-box",
+            "the-beamish-society/Magic-Glass-Box",
+        ):
+            with self.subTest(repository=repository):
+                argv = self.valid_argv()
+                argv[argv.index("--repository") + 1] = repository
+                with self.assertRaisesRegex(ValueError, "protected"):
+                    parse_args(argv)
+
     def test_source_verification_requires_clean_exact_clone(self) -> None:
         resolved = _verify_source_repository(
             self.source,
