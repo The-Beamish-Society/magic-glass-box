@@ -23,6 +23,10 @@ reason, then restore the candidate and observe it pass. Record the fault and
 both outcomes. This fault-injection RED rule does not apply when production
 behavior changes: those changes still require a failing reproducer first.
 
+The [M20B maintainer ruling](attestations/mutation/m20b-pinned-planner-execution-v4-review.md)
+accepts missing RED evidence only for the original seven characterization
+tests named in G4-20. It grants no exception for future changes.
+
 ## Quality gates
 
 Create the development environment once, then use the Makefile entry points:
