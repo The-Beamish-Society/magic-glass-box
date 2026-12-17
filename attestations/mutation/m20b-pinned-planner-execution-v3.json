@@ -31,7 +31,6 @@
   "artifact_location": "docs/internal/m20b-mutmut-results/723d479/",
   "artifact_location_status": "operator-retained and gitignored",
   "superseded_by_version": 4,
-  "next_campaign_pending": true,
   "roadmap_gate": {
     "statement_at_campaign_commit": "Attestation v3 remains pending until a fresh exact-head campaign measures the final remediation commit.",
     "satisfied_at_campaign_commit": true,
