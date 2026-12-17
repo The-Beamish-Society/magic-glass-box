@@ -142,7 +142,7 @@ an upstream error body into a result or diagnostic. See Atlassian's
   compatibility.
 - An identified older self-hosted Jira Server deployment uses REST v2 and
   Basic username/password authentication because it predates PAT support. It
-  is an explicit M25+ conformance target, not an alternate credential accepted
+  is an explicit M26+ conformance target, not an alternate credential accepted
   by this Cloud provider. Any implementation must bind the exact server
   version, context path, verified TLS/CA identity, authentication mode, and
   project mapping inside a separate credential-owning deployment. Atlassian's

@@ -17,8 +17,13 @@ provider, and the provider keeps its credentials and implementation details
 outside the worker and the MGB core.
 
 This is a ports-and-adapters model with an out-of-process security boundary.
-“Capability provider” names the architectural extension. “Sidecar” describes
-one way that extension is deployed and isolated.
+“Capability provider” names the semantic implementation. **Ribbon** is the
+accepted name for the external adapter boundary that keeps its credentials,
+native tooling, and network access outside workers and the MGB core. Unlike
+“sidecar,” Ribbon does not imply that the adapter must be a colocated process or
+container. The implemented `service-sidecar` identifiers remain the truthful
+legacy machine contract until the bounded post-M20D migration described in
+[ribbons.md](ribbons.md).
 
 ## Vocabulary
 
@@ -28,7 +33,8 @@ one way that extension is deployed and isolated.
 | Provider | An implementation of one or more capability versions, such as GitHub, Jira, or a controlled runner |
 | Controller | One configured provider instance with a pinned deployment, resource, and credential scope |
 | Project binding | An explicit route from one capability to one authorized controller |
-| Sidecar | An out-of-process provider deployment that owns provider code, credentials, and network access |
+| Ribbon | A deployment-neutral external adapter that owns provider code, credentials, and network access behind bounded MGB contracts |
+| Legacy service sidecar | The current v1/v2 machine and CLI name retained until the explicit Ribbon migration; it is not a second architecture |
 | Runtime adapter | A local worker-process contract; it is not a service provider merely because the worker is an agent |
 
 Agents address capability surfaces through MGB. They never address a provider

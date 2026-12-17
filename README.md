@@ -2,8 +2,17 @@
 
 Magic Glass Box is a local-first control plane for running headless coding
 agents in disposable containers. A single trusted orchestrator owns lifecycle,
-policy, project context, credentials, and human interaction. Its sister project,
-`imitation-krab`, remains the independent messaging and coordination authority.
+policy, project context, credentials, and human interaction. Today its sister
+project, `imitation-krab`, remains the independent messaging and coordination
+authority for Krab-backed routes. Planned M25 work internalizes only MGB's
+bounded work-coordination messaging while retaining Krab as an explicit
+compatibility transport; no current route or command changes implicitly. See
+[docs/native-coordination-messaging.md](docs/native-coordination-messaging.md).
+
+The accepted name for MGB's external credential-bearing adapter boundary is
+**Ribbon**. Existing `service-sidecar` CLI and schema identifiers remain the
+truthful implemented interface until the bounded post-M20D migration; the
+decision and compatibility rules are in [docs/ribbons.md](docs/ribbons.md).
 
 This repository currently contains the first executable vertical slice:
 
@@ -912,4 +921,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact scoring rules and workflow.
 See [docs/product-thesis.md](docs/product-thesis.md) for the product contract,
 [docs/roadmap.md](docs/roadmap.md) for the proof-oriented milestones, and
 [docs/architecture.md](docs/architecture.md) for the trust boundaries and
-execution flow.
+execution flow. The parallel latent-communication research disposition is in
+[docs/latent-a2a-research.md](docs/latent-a2a-research.md); the post-roadmap
+language comparison is in
+[docs/rust-feasibility.md](docs/rust-feasibility.md).

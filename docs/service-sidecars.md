@@ -1,5 +1,11 @@
 # Provider-neutral service sidecars
 
+> **Terminology note:** **Ribbon** is the accepted architectural name for this
+> external adapter boundary. This document retains `service-sidecar` wherever
+> it describes the currently implemented CLI, schemas, database records, or
+> historical milestone evidence. The bounded post-M20D migration and
+> compatibility rules are defined in [ribbons.md](ribbons.md).
+
 Milestone 10 implements the credential-free core half of the service-sidecar
 boundary: immutable registration, exact semantic operation authority, a bounded
 Unix-socket protocol, a durable attempt ledger, and uncertain-effect

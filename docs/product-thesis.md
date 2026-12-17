@@ -27,8 +27,9 @@ Magic Glass Box should preserve five guarantees:
    not a terminal prompt. A person can answer later and a different compatible
    worker can continue without an operator acting as a cron job.
 4. **Visibility does not require surveillance.** Operators can see ownership,
-   state, blockers, grants, and results without Magic Glass Box retaining
-   private message bodies or agent transcripts.
+   state, blockers, grants, and results without opening private message bodies
+   or retaining agent transcripts. Native coordination content, when enabled,
+   is separately authorized, bounded, and never workflow authority.
 5. **Agent runtimes are replaceable.** Profiles and adapters may target Codex,
    Claude Code, OpenHands, or a custom headless process. Durable semantics do
    not depend on one model or vendor session.
@@ -52,24 +53,31 @@ Magic Glass Box owns integration semantics: candidate revisions, dependencies,
 exact-head gates, authorization, and durable receipts. It does not bake a forge
 client or forge credential into the core. Optional capability providers may
 perform explicitly authorized effects using user-supplied configuration that
-is mounted only into their out-of-process sidecar. Projects explicitly bind
+is exposed only to their external **Ribbon**. Projects explicitly bind
 semantic operations to controllers—configured provider instances; an unbound
 operation is disabled,
 not auto-discovered. Agents receive narrow capabilities, never a provider
 endpoint, configuration directory, or reusable credential. See
-[capability-providers.md](capability-providers.md).
+[capability-providers.md](capability-providers.md) and
+[ribbons.md](ribbons.md).
 
 AI inference follows the same separation with a distinct narrow contract. MGB
 pins and authorizes the run, model, limits, concurrency, and a versioned budget;
-an inference sidecar or external integration owns provider OAuth/API
+an inference Ribbon or external integration owns provider OAuth/API
 credentials, refresh, and outbound transport. Protocol v2 reserves allowance
 before dispatch and returns only normalized usage counters for reconciliation.
 It is not a raw proxy and does not give a worker a provider client.
 
-Imitation Krab owns identities, project roles, private message content,
-sessions, work claims, delivery, and message status. Magic Glass Box may retain
-stable Krab object IDs and trusted lifecycle metadata, but not duplicate bodies
-or transcripts.
+Today, Imitation Krab owns external project roles, private message content,
+sessions, work claims, delivery, and message status for Krab-backed routes.
+Magic Glass Box retains stable Krab object IDs and trusted lifecycle metadata,
+but does not duplicate bodies or transcripts. M25 moves the bounded
+coordination semantics required by MGB into a native fabric. Krab remains an
+independent maintenance-mode compatibility transport until each selected
+project route completes an explicit, evidenced cutover. Native message bodies
+remain untrusted content, separately authorized from operational projections,
+and never substitute for typed MGB actions. See
+[native-coordination-messaging.md](native-coordination-messaging.md).
 
 The worker owns only its current attempt. It is not the authority for durable
 state and cannot grant itself additional access.
@@ -82,7 +90,7 @@ The product thesis is proven when one local demonstration can:
 2. authorize one named service through the gateway while denying undeclared
    credentials and direct network access;
 3. turn a structured agent question into a durable pending interaction and a
-   private Krab delivery;
+   private delivery through the selected coordination carrier;
 4. terminate the original worker without losing the interaction;
 5. accept a human response later;
 6. automatically advance the answered work with a different compatible worker;
@@ -97,7 +105,8 @@ The product thesis is proven when one local demonstration can:
 
 Magic Glass Box is not:
 
-- a general chat service or replacement for Imitation Krab;
+- a general chat service, social messenger, or implicit transcript and
+  chain-of-thought channel;
 - an agent reasoning framework, prompt framework, or model router;
 - a general-purpose DAG or business-workflow engine;
 - a built-in GitHub or GitLab client or credential store;

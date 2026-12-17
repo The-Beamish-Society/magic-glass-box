@@ -35,10 +35,13 @@ hooks, fsmonitor, replacements, prompting, lazy fetching, and transports, and
 bound output, tree entries, total blob bytes, and command execution time.
 
 Optional capability providers are trusted credential actuators, not workers.
-A provider implements a small versioned semantic surface; a sidecar is its
-out-of-process deployment and isolation boundary. Explicit project bindings
-route each enabled operation to one controller, a configured provider
-instance. With no binding, the
+A provider implements a small versioned semantic surface; a **Ribbon** is its
+deployment-neutral external adapter and isolation boundary. A Ribbon may be a
+local process, container, remote appliance, or hosted service without changing
+the core authority contract. Existing `service-sidecar` identifiers name the
+implemented legacy machine surface until the post-M20D terminology migration.
+Explicit project bindings route each enabled operation to one controller, a
+configured provider instance. With no binding, the
 operation is disabled rather than discovered, defaulted, or routed through a
 raw client. The implemented v1 service protocol places provider-specific
 GitHub and future service mechanics behind one bounded local Unix transport.
@@ -49,7 +52,8 @@ operation identity and decides whether a specific deployment, mapping,
 account, scope, capability, limit, repository, and exact revision are
 authorized. The first provider-specific implementation is M11's out-of-process
 GitHub reference provider. See [github-provider.md](github-provider.md) and
-[capability-providers.md](capability-providers.md).
+[capability-providers.md](capability-providers.md). The accepted terminology
+and migration boundary are in [ribbons.md](ribbons.md).
 
 The first routing slice is implemented in schema v24. The core owns each
 bindable capability's version and read/effect mode; a sidecar may advertise an

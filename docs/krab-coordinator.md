@@ -1,5 +1,12 @@
 # Krab coordinator hooks
 
+> **Current compatibility surface:** These hooks remain active and supported.
+> Imitation Krab is moving toward maintenance mode, and MGB plans a native
+> bounded coordination fabric in M25. No project changes carrier implicitly:
+> Krab remains authoritative for every Krab-backed route until an operator
+> drains it and records an explicit transport-generation cutover. See
+> [native-coordination-messaging.md](native-coordination-messaging.md).
+
 Magic Glass Box can use an operator-owned Imitation Krab identity without
 copying its bearer token into the repository, the control-plane database, a
 worker workspace, or command output. The control plane retains only a

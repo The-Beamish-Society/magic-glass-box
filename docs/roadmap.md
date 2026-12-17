@@ -3265,13 +3265,17 @@ milestone. The future sequence is deliberately dependency-shaped:
 | M19A | Quota-backed worker storage | Removes the accepted local storage escape before adding another execution deployment. |
 | M19B | Containerized remote runner | Standardizes the remote substrate on top of enforceable storage and the proven M15 authority contract. |
 | M20 | Work readiness and approved plans | Establishes durable product and plan authority before a UI exposes actions for it. |
+| H-RIBBON | Ribbon vocabulary migration | Replaces the topology-specific sidecar name in one bounded compatibility slice before more public surfaces multiply it. |
 | M20.5 | Python 3.13 runtime baseline | Raises and proves the minimum interpreter and shipped-image baseline before drift observation and human surfaces multiply the environments that must be migrated. |
 | H-CI | GitHub CI gate hardening | Applies the proven small-project gate pattern after the runtime migration without turning multi-hour mutation or live infrastructure into a per-PR tax. |
 | M21 | Project baseline drift awareness | Makes external repository movement an explicit fact that can stale plans and candidates before the workspace renders them. |
 | M22 | Read-only project workspace | Proves one truthful human view of the existing ledger before adding browser mutations. |
 | M23 | Human developer actions | Adds identity-bound, versioned actions only after the read model is coherent. |
 | M24 | Agent parity and shared dogfood | Proves humans and agents use the same meanings and authority after both surfaces exist. |
-| M25+ | Provider breadth by demonstrated need | Adds vendors only in response to a real semantic gap, not to collect logos. |
+| M25 | Native coordination messaging | Internalizes the bounded work-scoped messaging MGB needs while preserving Krab as an explicit compatibility transport. |
+| M26+ | Provider breadth by demonstrated need | Adds vendors only in response to a real semantic gap, not to collect logos. |
+| R-A2A | Latent A2A demand research (parallel) | Measures one real multi-reviewer workload without becoming a product dependency or opening downstream research automatically. |
+| H-RUST | Rust feasibility (post-roadmap) | Profiles the stable Python product and tests one bounded component before any port decision. |
 
 The Anthropic Console connector remains an optional provider track, eligible
 only after M18 exits and never a hidden prerequisite for M19-M24. The Furies
@@ -3488,6 +3492,29 @@ validation before transport, event-sequence lower bounds, independent receipt
 status/version checks, and required-null reply binding. The checkpoint is
 therefore closed with unit, migration, CLI, service-gating, cross-version,
 exact-tag live, coverage, and mutation evidence.
+
+### Maintenance disposition and native-messaging transition
+
+**Direction recorded 2026-12-11; no current Krab route is removed or silently
+changed.**
+
+Imitation Krab proved the durable communication model and remains the current
+private carrier through M24. Its stable 0.8.3 contract-9 fixture stays in
+MGB's compatibility matrix. As Krab moves toward maintenance mode, MGB will
+not ask it to absorb new orchestration, workflow, latent-payload, or runtime-
+specific features. Krab maintenance may continue to supply security,
+correctness, and explicit wire-compatibility fixes without reopening feature
+development on MGB's behalf.
+
+M20 through M24 must therefore stop deepening transport coupling: new human
+and agent surfaces use MGB identities, roles, work IDs, and transport-neutral
+service operations even while Krab performs delivery underneath. M25 then
+adds MGB's native, bounded coordination fabric and an explicit per-project
+Krab bridge and cutover. Existing Krab projects remain supported until their
+open messages are drained and an operator selects a new transport generation;
+there is no flag day, implicit migration, bulk transcript import, dual-write,
+or silent fallback. See
+[native-coordination-messaging.md](native-coordination-messaging.md).
 
 ## Milestone 19: enforced execution substrate
 
@@ -3984,6 +4011,61 @@ approval, and carry the approved plan identity through candidate review,
 validation, and the final audit trail without treating plan approval as product
 or landing approval.
 
+## Housekeeping track: Ribbon vocabulary migration
+
+**Status: naming decision accepted; planned immediately after M20D and before
+M20.5; not a product milestone**
+
+Adopt **Ribbon** as the canonical name for MGB's external, credential-bearing
+capability-adapter boundary. The term replaces **sidecar** because it describes
+the adapter's relationship to the box without falsely requiring a colocated
+process or container. A Ribbon may be local, containerized, remote, or hosted;
+it still crosses the same bounded, typed authority boundary whenever data
+leaves or re-enters MGB. The formal vocabulary and invariants are in
+[ribbons.md](ribbons.md).
+
+This track changes names, not authority. Capability surfaces remain core-owned;
+providers still implement those surfaces; controllers remain configured
+provider instances; project bindings still select exact authorized
+controllers; and workers still receive neither credentials, native provider
+clients, nor Ribbon endpoints. Service, inference, controlled-execution, and
+interaction contracts remain separate authority classes rather than collapsing
+into a generic plugin or remote-call API.
+
+Perform the rename as one compatibility-reviewed slice after M20's current
+work completes:
+
+- inventory every public, persisted, packaged, and internal `sidecar` name,
+  distinguishing historical/versioned machine identifiers from current human
+  vocabulary;
+- make Ribbon the public domain, CLI, configuration, help, diagnostic, and
+  documentation term without maintaining two active authority models;
+- never rename a published schema or immutable audit record in place; either
+  retain a legacy identifier behind one outer compatibility adapter or publish
+  a new versioned Ribbon contract;
+- migrate or deliberately retain physical database identifiers through an
+  explicit schema decision, with backup/restore and restart proofs for nonempty
+  state;
+- update provider conformance suites, examples, packaged schemas, control-room
+  labels, and error classifications together; and
+- reject new unqualified `sidecar` terminology after the migration except in
+  compatibility code and clearly labelled historical documentation.
+
+MGB is pre-1.0, so the implementation review may choose a loud breaking public
+rename over a long-lived alias. It may not silently reinterpret existing
+authority, create a second operation ledger, or keep two divergent execution
+paths merely to avoid the rename.
+
+**Exit proof:** one existing GitHub service provider, the Jira work provider,
+one inference connector, and the controlled execution provider operate through
+the Ribbon vocabulary with unchanged exact capability and credential
+boundaries. A nonempty pre-migration database upgrades and restarts without
+losing registrations, bindings, operations, receipts, or audit history; legacy
+compatibility, if retained, terminates at one tested outer adapter. Packaged
+schemas, CLI help, examples, diagnostics, and documentation expose Ribbon
+consistently, and an automated terminology check permits `sidecar` only in the
+declared compatibility and historical allowlist.
+
 ## Milestone 20.5: Python 3.13 runtime baseline
 
 **Status: planned after M20 and before M21**
@@ -4162,9 +4244,11 @@ credential, or generic control-plane API.
 This program does not create a second workflow engine, ledger, or chat store.
 The browser, CLI, and agent gateway use the same service operations, optimistic
 versions, project/work-item/thread identities, candidates, gates, rulings, and
-audit events. Krab remains the private message carrier, and MGB continues to
-retain only bounded interaction metadata rather than message bodies or
-transcripts.
+audit events. Through M24, Krab remains the private message carrier and MGB
+continues to retain only bounded interaction metadata rather than message
+bodies or transcripts. Every new surface uses a transport-neutral coordination
+contract, however; it must not deepen Krab-specific authority or make M25's
+explicit native-carrier transition a rewrite of the workspace.
 
 ## Milestone 22: read-only project workspace and process map
 
@@ -4206,9 +4290,10 @@ leak into it.
 
 **Status: planned action surface after M22**
 
-- Bind every browser session to one active MGB user and its authorized project
-  role/Krab identity. Per-process access and CSRF capabilities remain necessary
-  transport controls; they do not substitute for durable human authority.
+- Bind every browser session to one active MGB user, its authorized project
+  role, and the identity selected for the project's current coordination
+  carrier. Per-process access and CSRF capabilities remain necessary transport
+  controls; they do not substitute for durable human authority.
 - Expose the existing versioned operations needed for ordinary development:
   select work for readiness review, return actionable refinement needs, approve
   or request changes on an exact plan, start or cancel approved work,
@@ -4243,6 +4328,10 @@ no browser action bypasses the existing service/storage authority checks.
   interaction open/poll, handoff, result/candidate submission, and the exact
   review or correction operations authorized for that role. There is no
   generic database, HTTP, shell, or workflow-transition escape hatch.
+- Exercise messages and interactions only through that transport-neutral
+  service surface. Krab may carry the M24 proof, but neither the browser nor a
+  worker receives a Krab-shaped API; runtime-native agent messaging may improve
+  ergonomics but is not the durable source of truth.
 - Define a parity matrix that names which durable facts and actions are human
   only, agent only, shared, or deliberately redacted. Both surfaces must refer
   to the same IDs and versions; presentation differences cannot create a
@@ -4275,7 +4364,127 @@ Defer native desktop/mobile clients, a separate TUI, customizable dashboards,
 arbitrary workflow drawing, provider-specific panels, transcript search, and
 plugin-supplied browser code until this shared-project proof is complete.
 
-## Milestone 25+: provider breadth by demonstrated need
+## Milestone 25: native coordination messaging
+
+**Status: planned after M24; architecture direction accepted, schema and
+implementation not started**
+
+Internalize the narrow messaging capabilities that the MGB control plane needs
+for durable human/agent and agent/agent coordination. This is not a general
+chat service and does not make conversational prose workflow authority. MGB's
+typed operations, optimistic versions, role checks, and audit events remain the
+only way a message can cause a durable privileged transition.
+
+Krab proved this model and remains a supported compatibility transport. M25 is
+not a rewrite or repudiation of that work: it promotes the required semantics
+into the product that now depends on them, while allowing Krab to remain small,
+independent, and in maintenance mode. The detailed boundary and migration
+rules are in
+[native-coordination-messaging.md](native-coordination-messaging.md).
+
+### M25A: native envelope, principals, and durable routing ledger
+
+- Define MGB-native human, agent, and system principals. Human principals bind
+  to active local users; an agent principal binds to its exact project, role,
+  profile, assignment, run, and attempt authority rather than impersonating a
+  human or acquiring a reusable account.
+- Give durable routes explicit project, work-item/thread, assignment, role, and
+  direct-human scope. A replacement agent may consume a route only after MGB
+  grants it the compatible assignment authority; a dead attempt's private
+  runtime inbox is never the sole copy of unread work.
+- Store a bounded, versioned message envelope with project/work scope, route,
+  sender principal, recipient route, correlation/reply IDs, content type,
+  trust class, transport generation, idempotency key, sequence, timestamps,
+  payload digest, and delivery state. The envelope is trusted control-plane
+  metadata; its body is untrusted participant content.
+- Give ordinary text bodies explicit byte, item, age, and retention bounds.
+  They are visible only through an authorized project inbox and are excluded
+  from fleet-wide projections, gate evidence, work logs, provider records, and
+  audit metadata. Agent transcripts, hidden reasoning, provider payloads, and
+  credentials are not message bodies.
+- Separate accepted, delivered, read, handled, acknowledged, and closed states
+  where the product needs those distinctions. Do not claim exactly-once
+  delivery: stable IDs, idempotency keys, monotonic route sequences, and
+  explicit cursors make retries and duplicates observable and safe.
+- Introduce a per-project or per-route transport generation. Exactly one
+  carrier is authoritative for a generation; selection and later cutover are
+  optimistic, audited operator actions.
+
+### M25B: mailbox delivery, gateway capabilities, and supervision
+
+- Expose narrow `send`, `reply`, `list`, `read`, `acknowledge`, and `close`
+  service operations with project, route, recipient, role, size, rate, and
+  capacity checks. Neither a worker nor a browser receives database access, a
+  generic messaging client, or another participant's reusable credential.
+- Give networkless workers the same operations through the self-describing
+  gateway. A runtime adapter may map them onto a model vendor's built-in
+  agent-to-agent ergonomics, but the MGB envelope, receipt, and delivery ledger
+  remain authoritative and replaceable across runtimes.
+- Make accepted-send ambiguity, controller restart, response loss, duplicate
+  replay, cursor restart, and recipient replacement deterministic. The
+  supervisor advances durable delivery and retry state without inventing a
+  response or acknowledging content on a participant's behalf.
+- Enforce bounded mailboxes and backpressure. A route may apply an explicit
+  handled-message policy after MGB has durably consumed the relevant state so
+  old items cannot silently fill every inbox; automatic close is audited and
+  never means that a human read or approved the prose.
+- Age pending deliveries and unanswered requests into the existing attention
+  and escalation model without turning ordinary messages into hidden workflow
+  timers.
+
+### M25C: authorized human inbox and content boundary
+
+- Add project-scoped inbox, thread, and reply views to the loopback workspace.
+  Render all participant content as escaped untrusted text; retain a metadata-
+  only operational projection for users who are not authorized to read it.
+- Keep typed questions, approvals, choices, review verdicts, and correction
+  requests as distinct MGB records. A message may reference or explain one,
+  but parsing message prose never creates, answers, approves, cancels, lands,
+  or grants it.
+- Prove project and recipient isolation, role changes, deactivated users,
+  expired agent authority, blocked senders, pagination, retention expiry,
+  capacity warnings, and content-safe rendering on both happy and sad paths.
+
+### M25D: Krab bridge and explicit cutover
+
+- Preserve the current contract-9 Krab adapter for projects that still select
+  it. Do not add new Krab features merely to make the native design easier.
+- Cut one route only after its open Krab interactions are drained or explicitly
+  resolved, record the final Krab cursor and transport-generation checkpoint,
+  fence the old generation, and accept new messages through native delivery.
+- Never dual-write one logical message, infer a fallback after an error, or
+  bulk-copy old Krab bodies and transcripts into MGB. Historical content stays
+  with Krab; MGB retains only bounded object references and cutover evidence.
+- A rollback is another explicit generation change after native work is
+  drained or resolved. It is not an automatic retry through the old carrier.
+  Legacy and native projects may coexist during the compatibility window.
+
+### Typed-payload extension seam
+
+Reserve a content-type registry, bounded opaque-payload reference, provenance,
+and trust classification so a future research milestone can carry a structured
+mathematical interlingua without redesigning ordinary routing. That seam grants
+no latent-A2A authority in M25. Mathematical payloads remain quarantined,
+derivatives inherit their taint, action effects remain held until separately
+cleared, and an operator-owned route kill switch is mandatory. The ordinary
+ledger retains a digest and provenance; any raw research payload belongs in a
+separate encrypted, expiring evidence store. Translator output is an
+interpretation, not a certificate, and inspectable ordinary evidence remains
+mandatory for every privileged MGB decision.
+
+**Exit proof:** one authorized human and two role-separated agents using at
+least two runtime adapters complete send, reply, question/answer, review
+changes-requested, correction, acknowledgement, and close flows. The proof
+survives an orchestrator restart and one lost accepted-send response without a
+duplicate logical message; exercises bounded capacity, aging, expiry, stale
+versions, deactivated identity, cross-project access, wrong-role access, and
+malicious content; and shows that message text cannot authorize an action. One
+owned project then drains and advances from Krab to native delivery with no
+missing or duplicated route while a second project remains live on Krab. Both
+produce one coherent metadata audit chain without copying a transcript into
+the work log.
+
+## Milestone 26+: provider breadth by demonstrated need
 
 **Status: candidates, not commitments**
 
@@ -4416,7 +4625,7 @@ on M19 through M24.
 for M19-M24**
 
 This track is intentionally outside the numbered milestone sequence. It may be
-promoted into M25+ when a demonstrated inference-provider need justifies it, or
+promoted into M26+ when a demonstrated inference-provider need justifies it, or
 run earlier as explicitly approved parallel work after M18. Pulling it forward
 never silently displaces an existing core milestone.
 
@@ -4571,6 +4780,65 @@ the same module. See Anthropic's
 and
 [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance)
 pages.
+
+## Parallel research track: latent A2A demand and containment
+
+**Status: Round 2 complete; no-spend Round 3 observation packet prepared;
+remain at R2A. R2B, R2C, and R2D are closed.**
+
+The three Round 2 lanes found no evidence that currently justifies local GPU
+reviewer seats, cross-process KV restoration, a structured cross-model
+interlingua, or a production latent broker. M18's reviewed topology has exactly
+zero cross-reviewer repeated input because each candidate round used one
+reviewer. Panopticon's multi-seat history leaves an unmeasured operator-valued
+residual after an already high ordinary-cache rate; aggregate historical usage
+cannot separate first use, cache expiry, same-seat history, and reusable
+cross-seat prefixes.
+
+The only open next step is one instrumented, content-free R2A measurement on a
+real multi-reviewer candidate against the best ordinary text and resident-cache
+baseline. It requires hosted review usage but no cloud GPU. Below a 10% cost
+and critical-path residual, stop the latent/KV path for that workload. From 10%
+to below 25%, apply prompt/cache scheduling improvements and remeasure once.
+Only a residual at or above 25% after that hygiene permits the owner to
+consider a separately capped R2B screen; it does not open R2B automatically.
+The prepared packet authorizes no run or spend. It is designed to piggyback on
+the next independently justified exact-candidate Panopticon scan after M20B;
+if no such scan is warranted, the research remains parked.
+
+Round 2 also sharply bounds authority and upside. A payload-tainted reviewer
+may propose a positive textual finding that an untainted validator independently
+checks from authorized source evidence. It may never release an approval,
+severity downgrade, ranking, or authoritative “no findings” result. A latent
+seat therefore cannot replace an ordinary MGB gate reviewer, and its economic
+case must include duplicate validation. M25 reserves only a dormant typed-
+payload seam; ordinary messaging and every privileged action remain independent
+of this research. The evidence, corrections, stage table, and next-measurement
+contract are recorded in [latent-a2a-research.md](latent-a2a-research.md).
+
+## Post-roadmap research track: Rust feasibility
+
+**Status: parked until the first stable Python product boundary and final
+planned milestone; research only, not a port commitment**
+
+After the last milestone committed to the first stable product boundary,
+profile the completed, dogfooded Python system before choosing another
+language. The open-ended M26+ provider wishlist need not be exhausted. The
+native or latent broker is a plausible first Rust candidate
+because bounded parsing, hashing, routing, quarantine transitions, and some
+heuristics may become CPU- or memory-sensitive. Model inference, provider
+latency, Git, containers, SQLite, or already-native numerical libraries may
+instead dominate, leaving little operator-visible gain.
+
+Compare the measured Python baseline, an ordinarily optimized Python baseline,
+and one out-of-process protocol-compatible Rust broker before contemplating a
+whole-application port. Require differential and adversarial parity, realistic
+p50/p95/p99 and throughput measurements, end-to-end critical-path evidence,
+resource and recovery behavior, reproducible builds, dependency and unsafe-code
+policy, and honest maintenance cost. A faster microbenchmark that changes no
+capacity, cost, or operator outcome is not a port justification. A component
+win does not authorize a full rewrite. The research gate is detailed in
+[rust-feasibility.md](rust-feasibility.md).
 
 ## Horizon: The Furies
 
