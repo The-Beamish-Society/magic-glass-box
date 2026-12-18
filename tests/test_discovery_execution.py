@@ -40,6 +40,7 @@ from magic_glass_box.supervision import Supervisor
 from magic_glass_box.workflow_director import WORKFLOW_RUN_SUPERVISION
 from magic_glass_box.workflows import WorkflowConfigurationSpec
 from tests.schema_helpers import downgrade_workflow_policy_activation
+from tests.workflow_plan_helpers import approve_implementation
 
 OWNER_ID = "discovery-ledger-test"
 IMAGE_ID = "sha256:" + "9" * 64
@@ -566,6 +567,9 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
         discovery = self.complete_discovery()
         self.create_implementation_configuration()
 
+        approved = approve_implementation(
+            self.database, self.work_item, SOURCE_REVISION, "implementation"
+        )
         execution = self.start_implementation(discovery["id"])
         repeated = self.start_implementation(discovery["id"])
 
@@ -608,6 +612,8 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
                 "role": "producer",
                 "stage": "build",
                 "scope_binding": execution["scope_binding"],
+                "plan_binding": execution["plan_binding"],
+                "approved_plan": approved["current_plan"]["plan"],
             },
         )
         for statement in (
@@ -1914,7 +1920,7 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
         migrated = Database(self.database.path)
         first = migrated.initialize()
         second = migrated.initialize()
-        self.assertEqual(SCHEMA_VERSION, 58)
+        self.assertEqual(SCHEMA_VERSION, 59)
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
         with migrated.connect() as connection:

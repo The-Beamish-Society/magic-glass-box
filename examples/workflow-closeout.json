@@ -48,6 +48,18 @@
   ],
   "open_obligation_count": 1,
   "overdue_obligation_count": 0,
+  "plan_binding": {
+    "disposition_id": "wpd_44444444444444444444444444444444",
+    "disposition_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "environment_sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "plan_id": "wpl_33333333333333333333333333333333",
+    "plan_sequence": 1,
+    "plan_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "readiness_assessment_id": "wra_22222222222222222222222222222222",
+    "selection_id": "wps_11111111111111111111111111111111",
+    "selection_sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "selection_version": 4
+  },
   "proof_id": "wcp_66666666666666666666666666666666",
   "proof_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "status": "closed",

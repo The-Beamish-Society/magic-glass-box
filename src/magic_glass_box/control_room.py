@@ -28,6 +28,7 @@ from .gates import GateError, GatePolicyManifest
 from .inference import InferenceGrantSpec
 from .krab import KrabClient, KrabError, WorkClaim
 from .results import ResultError, ResultManifest
+from .storage.workflow_plans import workflow_plan_blocker
 
 ClientFactory = Callable[[str, str], KrabClient]
 ACTIVE_RUN_STATES = {
@@ -933,8 +934,11 @@ class ControlRoom:
         ).fetchall()
         records = [dict(row) for row in rows]
         for record in records:
+            record["plan_blocker"] = workflow_plan_blocker(
+                connection, record["id"], record["state"]
+            )
             record["responsibility"] = self.database._workflow_responsibility(
-                connection, record["id"]
+                connection, record["id"], plan_blocker=record["plan_blocker"]
             )
             closeout = self.database._workflow_closeout_record(connection, record["id"])
             record["closeout_status"] = None if closeout is None else closeout["status"]
@@ -2606,6 +2610,20 @@ class ControlRoom:
                     workflow["landing_queue_updated_at"],
                 )
                 continue
+            if workflow.get("plan_blocker"):
+                add(
+                    {
+                        "kind": "workflow.plan_blocked",
+                        "severity": "action",
+                        "subject_type": "workflow_execution",
+                        "subject_id": workflow["id"],
+                        "workflow_execution_id": workflow["id"],
+                        "reason": workflow["plan_blocker"],
+                    },
+                    workflow["updated_at"],
+                )
+                if queue_state != "awaiting_receipt":
+                    continue
             if workflow["state"] != "active" or workflow["stage"] != "landing":
                 continue
             if queue_item_id is None:

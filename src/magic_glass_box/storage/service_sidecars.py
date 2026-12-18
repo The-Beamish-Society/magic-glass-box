@@ -30,6 +30,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .workflow_plans import require_candidate_plan, require_workflow_plan
 
 MIN_SERVICE_OPERATION_LEASE_SECONDS = 5
 MAX_SERVICE_OPERATION_LEASE_SECONDS = 10 * 60
@@ -63,17 +64,17 @@ def _owner_id(value: object) -> str:
 
 
 class ServiceSidecarStorage:
-    def _assert_provider_landing_invocation_ready(
+    def _assert_workflow_invocation_ready(
         self, connection: sqlite3.Connection, operation_id: str
     ) -> None:
-        """Revalidate mutable landing authority immediately before dispatch."""
+        """Revalidate publication, change or merge authority before dispatch."""
 
         row = connection.execute(
             "SELECT landing.state AS landing_state, "
             "json_extract(landing.request_json, '$.policy_id') "
             "AS landing_policy_id, "
             "queue.state AS queue_state, queue.current_policy_id, "
-            "queue.integration_ref_id, binding.execution_id, "
+            "queue.integration_ref_id, queue.candidate_id, binding.execution_id, "
             "execution.state AS execution_state, "
             "execution.stage AS execution_stage "
             "FROM integration_provider_landings landing "
@@ -87,6 +88,16 @@ class ServiceSidecarStorage:
             (operation_id,),
         ).fetchone()
         if row is None:
+            effect = connection.execute(
+                "SELECT i.workflow_execution_id FROM workflow_provider_effects e "
+                "JOIN workflow_provider_intents i ON i.id = e.intent_id "
+                "WHERE e.service_operation_id = ?",
+                (operation_id,),
+            ).fetchone()
+            if effect is not None:
+                require_workflow_plan(connection, effect["workflow_execution_id"])
+            # Other service operations have no workflow publication, change
+            # or landing to authorize. Their service grants still apply.
             return
         if (
             row["landing_state"] != "pending"
@@ -100,6 +111,7 @@ class ServiceSidecarStorage:
             row["execution_state"] != "active" or row["execution_stage"] != "landing"
         ):
             raise ConflictError("provider landing workflow authority is stale")
+        require_candidate_plan(connection, row["candidate_id"])
         hold = connection.execute(
             "SELECT 1 FROM integration_target_holds "
             "WHERE integration_ref_id = ? AND state = 'open' LIMIT 1",
@@ -1095,9 +1107,9 @@ class ServiceSidecarStorage:
                         )
                     if row["eligible_at"] is not None and row["eligible_at"] > now:
                         raise ConflictError("service operation is not eligible yet")
-                    self._assert_provider_landing_invocation_ready(
-                        connection, operation_id
-                    )
+                    # A stale plan bars new calls. Keep reconciliation available
+                    # for effects that may already have reached the provider.
+                    self._assert_workflow_invocation_ready(connection, operation_id)
                 else:
                     if operation_spec.capability.mode == "read":
                         raise ConflictError(

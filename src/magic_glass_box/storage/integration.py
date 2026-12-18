@@ -37,6 +37,7 @@ from ..service_sidecar import (
 )
 from ..workflow_policy import WorkflowActivationSpec
 from .errors import ConcurrentUpdateError, ConflictError, NotFoundError, StorageError
+from .workflow_plans import require_candidate_plan, require_workflow_plan
 
 MIN_INTEGRATION_LEASE_SECONDS = 1
 MAX_INTEGRATION_LEASE_SECONDS = 3600
@@ -504,6 +505,7 @@ class IntegrationStorage:
                     connection.commit()
                     assert row is not None
                     return self._queue_record(connection, row)
+                require_candidate_plan(connection, policy.candidate_id)
                 state = (
                     "queued"
                     if current_revision == policy.expected_base_revision
@@ -730,6 +732,7 @@ class IntegrationStorage:
                 if source["current_revision"] != source["source_revision"]:
                     connection.commit()
                     return None
+                require_workflow_plan(connection, execution_id)
                 if source["current_fold_id"] is not None:
                     raise ConflictError(
                         "a refolded candidate cannot use workflow chain authority"
@@ -1009,6 +1012,7 @@ class IntegrationStorage:
             raise ConflictError("integration item requires a fresh refold")
         if row["state"] not in {"queued", "claimed"}:
             raise ConflictError("integration item is not available for authority")
+        require_candidate_plan(connection, row["candidate_id"])
         policy_row = connection.execute(
             f"SELECT {self._policy_columns()} "  # noqa: S608
             "FROM integration_gate_policies WHERE id = ?",
@@ -1862,6 +1866,9 @@ class IntegrationStorage:
                     raise NotFoundError(f"landing plan not found: {plan_id}")
                 if plan_row["state"] != "pending":
                     raise ConflictError("landing plan is already resolved")
+                queue = self._queue_row(connection, plan_row["queue_item_id"])
+                assert queue is not None
+                require_candidate_plan(connection, queue["candidate_id"])
                 nonce_rows = self._plan_nonce_rows(connection, plan_id)
                 if not nonce_rows:
                     raise StorageError("landing plan nonce history is unavailable")

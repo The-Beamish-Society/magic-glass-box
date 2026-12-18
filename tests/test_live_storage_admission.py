@@ -4,9 +4,46 @@ import ast
 import importlib
 import inspect
 import unittest
+from unittest import mock
 
 
 class LiveProofStorageAdmissionTests(unittest.TestCase):
+    def test_historical_workflows_stop_before_host_setup_even_with_quota_opt_in(
+        self,
+    ) -> None:
+        common = ["--profile-dir", "/unused/profile", "--state-dir", "/unused/state"]
+        quota = [
+            "--i-understand-this-uses-live-quota",
+            "--allow-unenforced-worker-storage",
+        ]
+        single = ["--repository", "/unused/repo", "--model", "test-model"]
+        pair = [
+            "--mgb-repository",
+            "/unused/mgb",
+            "--ik-repository",
+            "/unused/ik",
+            "--gh-config-dir",
+            "/unused/gh",
+        ]
+        for name, arguments in (
+            ("check_live_imitation_krab_workflow", [*single, *quota]),
+            ("check_live_m13", [*single, *quota]),
+            ("check_live_m18", [*pair, *quota]),
+            ("check_live_m18", [*pair, "--prepare-only"]),
+        ):
+            module = importlib.import_module(f"scripts.{name}")
+            with (
+                self.subTest(script=name, prepare_only="--prepare-only" in arguments),
+                mock.patch.object(
+                    module.os,
+                    "getuid",
+                    side_effect=AssertionError("host setup started"),
+                    create=True,
+                ),
+                self.assertRaisesRegex(SystemExit, "historical.*approved work plan"),
+            ):
+                module.main([*common, *arguments])
+
     def test_every_docker_proof_requires_an_explicit_unenforced_storage_choice(
         self,
     ) -> None:

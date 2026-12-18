@@ -3776,9 +3776,18 @@ unenforced-storage acknowledgement does not complete M19 either.
 
 ## Milestone 20: work readiness and human-approved plans
 
-**Status: M20A accepted; M20B implemented and in Five Gates review after its
-fifth fix round; the M20B mutation gate must be rerun at the accepted commit;
-M20C follows M20B acceptance**
+**M20A accepted. M20B merged. M20C producer admission and provenance in progress.**
+
+M20B's [v4 campaign](../attestations/mutation/m20b-pinned-planner-execution-v4.json)
+measured `272169c` at 89.15%. The roadmap merge changed a measured input.
+PR #10 preserved that historical result and marked v5 pending. Starting M20C
+does not certify a new M20B result.
+
+M20C adds [implementation admission](workflow-templates.md#implementation-admission)
+in schema 59. The workflow binds a human-approved disposition at start,
+rechecks the pins through review, landing and closeout, and carries the plan
+identity through the delivery evidence. The operator surface and live proof remain
+M20D work.
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
 consume the authority established by earlier ones; they do not widen an earlier

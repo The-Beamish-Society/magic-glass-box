@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from .candidates import GitCandidateStore, NoCandidateChangesError
+from .db import ConflictError
 from .domain import SupervisionPolicy, ValidationError
 from .executor import DockerExecutor
 from .results import WorkspaceResultStore
@@ -54,6 +55,10 @@ class WorkflowDirector:
             return True
         if any(ruling["state"] == "open" for ruling in execution["rulings"]):
             return True
+        # An existing landing may still need reconciliation or receipt
+        # settlement. Its writers recheck approval before any new authority.
+        if execution.get("plan_blocker") and execution["landing"] is None:
+            raise ConflictError(execution["plan_blocker"])
         if execution["stage"] in {"build", "review", "maintainer"} and (
             self._wall_time_exhausted(execution)
         ):

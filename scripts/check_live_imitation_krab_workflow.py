@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the restart-safe M12 workflow proof against Imitation Krab."""
+"""Historical M12 workflow proof. Requires the original pre-admission checkpoint."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from magic_glass_box.candidates import GitCandidateStore
-from magic_glass_box.db import Database
+from magic_glass_box.db import SCHEMA_VERSION, Database
 from magic_glass_box.domain import (
     AgentProfileSpec,
     GatewayCapability,
@@ -1311,8 +1311,19 @@ def _validate_state_location(state_root: Path, *, protected: Sequence[Path]) -> 
             raise RuntimeError("workflow path is unavailable") from exc
 
 
+def _require_legacy_workflow_schema() -> None:
+    """These proof scripts construct workflows without a planning step."""
+    if SCHEMA_VERSION >= 59:
+        raise SystemExit(
+            "This historical workflow proof cannot supply the approved work plan "
+            "required since schema 59. Use the original milestone checkpoint "
+            "with separate state."
+        )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    _require_legacy_workflow_schema()
     if not args.i_understand_this_uses_live_quota:
         raise RuntimeError(
             "live quota opt-in is required: --i-understand-this-uses-live-quota"

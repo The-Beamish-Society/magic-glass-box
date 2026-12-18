@@ -232,6 +232,16 @@ _CONTRACTS = {
                 "workflow_assignment",
             ),
             FieldProvenance(
+                "/result/workflow_assignment/plan_binding",
+                TrustClass.AUTHORITY,
+                "workflow_plan_binding",
+            ),
+            FieldProvenance(
+                "/result/workflow_assignment/approved_plan",
+                TrustClass.UNTRUSTED_CONTENT,
+                "planner_authored_plan",
+            ),
+            FieldProvenance(
                 "/result/discovery_assignment",
                 TrustClass.UNTRUSTED_CONTENT,
                 "discovery_assignment",

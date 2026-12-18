@@ -350,14 +350,19 @@ durable state without an external cron. See
 [docs/supervision.md](docs/supervision.md) for policy, privacy, retry, and
 leader-safety semantics.
 
-The bounded implementation workflow saves an exact role/policy configuration
-and starts its durable prescription ledger:
+The bounded implementation workflow needs a saved role configuration and a
+[current, human-approved work plan](docs/workflow-templates.md#implementation-admission).
+Create the configuration first. Select, plan and approve the exact inputs
+before running `workflow start`. Selection and human disposition currently
+use the internal storage API. Operator commands and control-room controls
+are planned for M20D.
 
 ```console
 PYTHONPATH=src python3.11 -m magic_glass_box \
   workflow config-create default --project box-project \
   --producer Producer --reviewer Reviewer \
   --spec examples/workflow-configuration.json --created-by operator
+# After planning and human disposition for these exact pins
 PYTHONPATH=src python3.11 -m magic_glass_box \
   workflow start default --project box-project --work-item wki_<id> \
   --source-revision <full-object-id> \
@@ -418,6 +423,11 @@ PYTHONPATH=src python3.11 -m magic_glass_box \
   --resolution-file /absolute/resolution.md --resolved-by operator
 ```
 
+If the plan changes after a landing has already happened, record the original
+receipt and follow the [owner reconciliation procedure](docs/workflow-templates.md#closing-an-already-landed-result-after-plan-drift)
+before cancelling. The `workflow reconcile-landed` command can close that
+delivery while preserving newer work on the same thread.
+
 Activated provider completion requires the activation owner to declare
 closeout explicitly. The final provider observation must prove the original
 proposal metadata, closed proposal state, exact squash landing, absence of
@@ -427,6 +437,10 @@ already-passing immutable baseline evidence, and adds a future deadline; it is
 never a waiver for a missing or failed gate. Delivery may therefore become
 truthfully `closed, N open`, while overdue follow-up remains owner attention
 until it is resolved.
+
+A closed workflow's [closeout record](examples/workflow-closeout.json) includes
+the approved plan identity sealed in its proof. A null `plan_binding` identifies
+a proof from before plan admission. See the [closeout contract](docs/schema-contracts.md#closed-workflow-projections).
 
 The control-room attention queue names a missing target, capability, manual
 plan or receipt, required refold, and manual retry. A failed provider attempt
@@ -885,50 +899,19 @@ The connector turn limit is process-wide across all seats. If that sidecar
 exits after candidate creation, rerun against the existing state with
 `--resume-review-run run_<failed-review>`; the producer is not repeated.
 
-The explicitly opted-in M13 proof drives Discovery, one
-Discovery-scoped implementation and exact-head review, and the seven-run
-advisory prescription against a clean Imitation Krab checkout. It starts a
-real loopback Krab service, keeps both Krab and ChatGPT credentials on the
-host, denies worker networking, caps provider accounting at $5, and never
-publishes or lands the candidate. The proof intentionally takes two process
-invocations. First, build and run until the Discovery coordinator leaves a
-durable human question:
+### Historical workflow proofs
 
-```console
-PYTHONPATH=src python3.11 scripts/check_live_m13.py \
-  --profile-dir /absolute/private/openai-profile \
-  --repository /absolute/imitation-krab \
-  --state-dir /absolute/private/short-m13-state \
-  --source-revision <exact-commit> --model <account-visible-model> --build \
-  --allow-unenforced-worker-storage \
-  --i-understand-this-uses-live-quota
-```
+The M12 Imitation Krab workflow, M13 prescription chain and M18 two-project
+proof predate the approved-plan requirement. Their scripts stop on schema 59
+or later before opening credentials, preparing state or spending quota.
+This includes M18 preparation. The standalone Krab beta above uses individual
+runs and remains available.
 
-After the decision owner creates a private answer document, rerun against the
-same state without `--build`:
-
-```json
-{
-  "schema_version": 1,
-  "decision": "copy_only",
-  "rationale": "Keep the existing liveness-only behavior."
-}
-```
-
-```console
-PYTHONPATH=src python3.11 scripts/check_live_m13.py \
-  --profile-dir /absolute/private/openai-profile \
-  --repository /absolute/imitation-krab \
-  --state-dir /absolute/private/short-m13-state \
-  --source-revision <the-same-exact-commit> \
-  --model <the-same-account-visible-model> \
-  --scope-answer-file /absolute/private/scope-answer.json \
-  --allow-unenforced-worker-storage \
-  --i-understand-this-uses-live-quota
-```
-
-The resulting `m13-report.json` contains IDs, digests, transitions, usage, and
-replacement evidence, not the private response body or agent transcripts.
+For historical reproduction, use the original milestone checkout and its
+instructions with separate state. Keep current databases away from older
+controllers. The [M13 proof record](docs/workflow-templates.md#historical-m13-proof)
+describes the two-process Discovery handoff and its outcome. M20D will exercise
+the current [approval path](docs/workflow-templates.md#implementation-admission).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact scoring rules and workflow.
 

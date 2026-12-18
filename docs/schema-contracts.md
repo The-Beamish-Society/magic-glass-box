@@ -365,7 +365,8 @@ Control-plane schema v49 publishes the owner closeout surfaces:
   and
 - `workflow-closeout-v1.schema.json` projects the immutable declaration and
   closeout proof, normalized delivery facts, open/overdue counts, and truthful
-  `closed` or `closed, N open` summary.
+  `closed` or `closed, N open` summary. See [closed workflow projections](#closed-workflow-projections)
+  for the handling of plan identity across schema versions.
 
 Runtime acceptance additionally proves activation-owner authority, a future
 deadline, policy/activation membership, passing baseline evidence, exact
@@ -522,6 +523,37 @@ limit can still be refused.
 `tests/test_work_planning_schemas.py` puts each shared rule to both validators
 and holds each of these runtime-only guards in a test of its own.
 
+Control-plane schema v59 adds `workflow_plan_bindings` for
+[M20C implementation admission](workflow-templates.md#implementation-admission).
+Each new execution pins one approved disposition and the selection version
+seen at start. The disposition identifies the immutable plan revision and
+readiness assessment. The binding cannot be updated or deleted. Migration
+creates an empty table, preserving older executions and their audit records
+without attributing a later approval to them. Those executions remain
+readable and cannot authorize new delivery work.
+
+Workflow and control-room reads compute `plan_blocker` from the current
+selection and its pins. It is a reason string for a blocked active execution
+and null otherwise. This live field can change without a workflow version
+change. It leaves the original binding, events and execution digest intact.
+The corresponding activated responsibility reason is `work_plan_blocked`.
+
+Workflow and assignment reads expose `plan_binding` or null. Candidate and
+gate records include the same identity when their producer has a binding.
+This projection leaves the stored candidate and evidence digests unchanged.
+New closeout proofs include the binding in the hashed document. Existing
+proofs are verified against their original bytes.
+
+When an owner reconciles an already-landed workflow after plan drift, the
+immutable `workflow.completed` event adds `metadata.reconciliation`. Its
+`request` records the receipt ID, expected execution version, owner ID,
+reason and optional declaration digest. The decision retains the observed
+plan blocker, original and current item version IDs, current selection ID
+and `thread_retained`. The original plan binding remains on the event and
+completion. With `thread_retained` true, the outcome belongs to the delivered
+version and the same thread stays active for newer work. See
+[landed reconciliation](workflow-templates.md#closing-an-already-landed-result-after-plan-drift).
+
 M18 external-review remediation R4 publishes
 `state-backup-manifest-v1.schema.json`. The manifest inventories one coherent
 SQLite online snapshot and the retained-result set referenced by that exact
@@ -558,3 +590,23 @@ claims that every in-memory record constructor re-audits already admitted
 private state. The conformance tests deliberately cover both the shared
 structural surface and these documented runtime-only guards; they do not claim
 that two different validation languages accept identical input sets.
+
+## Closed workflow projections
+
+The [v1 closeout schema](../schemas/workflow-closeout-v1.schema.json) applies
+to the `closeout` object in workflow show and list results once its status
+is `closed`. A pending declaration has status `declared` and has no sealed
+proof or closeout `plan_binding`. The control room presents a summary.
+
+| Source | Meaning of `plan_binding` |
+| --- | --- |
+| Proof sealed on schema 59 or later | The [complete identity](../examples/workflow-closeout.json) of the approved selection, environment, readiness assessment, plan revision and disposition |
+| Current read of a pre-59 proof | Explicit `null` because the original proof recorded no approval identity |
+| Archived pre-59 projection | The field may be absent |
+
+The optional property preserves older v1 documents. Consumers that validate
+new output with a cached copy of the schema must refresh it. A binding object
+requires all ten fields and accepts no extra properties. It contains no plan
+text. The proof digest covers the original sealed document. Reading old proofs
+never adds an approval to their bytes, and later obligation resolution changes
+the summary without changing the proof digest.

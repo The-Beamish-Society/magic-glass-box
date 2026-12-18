@@ -242,12 +242,20 @@ The worker therefore does not have to guess a project-specific collection
 limit. This is bounded prescription state, not an agent transcript or a grant
 of authority beyond the run's capability list.
 
-An implementation-bound run receives `workflow_assignment`: its execution,
-correction round, role, and stage. When the implementation was explicitly
-started from Discovery, the assignment also carries the immutable work-ready
-brief plus the source Discovery execution, ruling, and digest. An unscoped
-legacy workflow reports a null scope binding. Neither form expands the run's
-capabilities or lets Discovery evidence satisfy an implementation gate.
+An implementation-bound run receives `workflow_assignment` with its execution,
+correction round, role, and stage. For schema 59 workflows, `plan_binding`
+identifies the approved selection, readiness assessment, execution environment,
+plan revision and human disposition. The gateway marks this identity as
+`authority`. It marks the bounded `approved_plan` document as
+`untrusted_content`. The document describes the work. It cannot expand
+capabilities, change the validation policy or authorize landing. Historical
+executions without a recorded binding return null for both fields.
+
+When implementation starts from Discovery, the assignment also carries the
+immutable work-ready brief plus the source Discovery execution, ruling and
+digest. An unscoped legacy workflow reports a null scope binding. Neither
+form expands the run's capabilities or lets Discovery evidence satisfy an
+implementation gate.
 
 An advisory-bound run receives a separate `advisory_assignment`. It names the
 execution, phase-specific role, exact candidate, and immutable configured

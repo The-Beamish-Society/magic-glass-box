@@ -1,7 +1,6 @@
 # Bounded workflow templates
 
-**Status: M12A-M12C and M13A-M13D complete; M18 portable-policy delivery
-implemented through schema v51 with external-review remediation in progress**
+**M20C introduces implementation admission and plan provenance in schema 59.**
 
 Magic Glass Box already has the durable primitives needed to build, review,
 correct, approve, and land an exact candidate. The first Imitation Krab beta
@@ -33,6 +32,124 @@ creates a new version; an active or historical execution never changes under
 it. A configuration can reduce authority but cannot add credentials, network,
 filesystem access, provider grants, capabilities, or limits absent from project
 and profile policy.
+
+## Implementation admission
+
+Before starting `implementation-v1`, select the work item, complete the
+readiness assessment and planning run, and have a project disposition owner
+approve the exact current plan digest. Selection, a Discovery GO ruling, a
+work-log entry or a request for changes cannot supply that approval.
+Planning is a separate prescription. The workflow start operation never
+creates, edits or approves a plan.
+
+Start resolves the disposition and records an immutable `workflow_plan_bindings`
+row in the same transaction as the execution and its first event. The work
+item version, thread generation, project context, source revision and
+implementation configuration must match. The configuration pins the producer
+environment and role versions. Both artifact authors must have succeeded,
+including on older records where the readiness and plan runs could differ.
+A replay with the original idempotency key returns the original execution.
+
+MGB checks the approver's authority when recording the decision. Removing
+that grant or deactivating the approver later leaves the recorded decision
+in force for its original inputs. Cancelling a workflow stops that execution
+only. A new start with a fresh idempotency key may reuse the same approval
+while it remains current.
+
+Approval must remain current through delivery. MGB checks the bound selection
+when queuing, replacing, admitting and starting producers and reviewers,
+including manual starts. Deactivating the project blocks launch even if the
+run is already queued or preparing. A producer retry must keep the configured
+profile and stay in the current build round. When the owner continues a
+failed review, the replacement reviewer keeps the original gate, candidate
+head and review round. A correction uses the immediately preceding candidate
+as its source while retaining the original plan.
+
+Each writer checks approval again before accepting a new candidate, creating
+or binding its gate, advancing the workflow, granting landing authority or
+closing the work. This includes dispatch of previously queued publication,
+change and merge operations. A continue ruling cannot bypass these checks.
+An unrelated work-log append leaves approval intact. Revising the planner
+profile invalidates it under the same rule used at planning time.
+
+If a material input changes mid-run, MGB keeps the result and original
+binding. Active workflow reads report the reason in `plan_blocker`. The
+control room flags `workflow.plan_blocked`. For an activated workflow the
+owner sees `work_plan_blocked` unless a ruling or target hold takes priority.
+Check whether a landing is outstanding or already recorded before cancelling.
+If nothing landed and no dispatched operation remains uncertain, cancel the
+stale execution and replan. Earlier unbound executions remain readable and
+cannot advance under a later approval.
+
+Cancellation and plan changes block launch but can leave a queued run in
+the supervisor's queue. To retire it, check its current version with
+`magic-glass-box run show` and cancel the run separately.
+
+```sh
+magic-glass-box run cancel "$run_id" --expected-version "$run_version" \
+  --requested-by "$operator" --reason "Retire queued work for cancelled workflow"
+```
+
+MGB cannot withdraw commands already handed to an operator or undo an
+external request already dispatched. Stop using any outstanding manual
+commands. Reconcile uncertain operations and record receipts for work already
+performed. A receipt preserves what happened without authorizing another step.
+
+The producer and reviewer see the same bounded plan through
+[`run.describe`](agent-gateway.md). Candidate, policy, review and validation
+records resolve `plan_binding` through the producing run. This keeps the
+original artifact digests intact. Closeout proofs and completion events
+retain that identity after the thread closes. Standalone runs have no such
+workflow authority. Independent review, validation, maintainer decisions
+and landing permissions still apply separately.
+
+### Closing an already-landed result after plan drift
+
+If an exact landing is awaiting a receipt, settle the original operation
+first. The control room keeps a pending manual receipt visible alongside
+the plan blocker. Never repeat a merge to clear a blocker.
+
+Once the queue records `landed`, use `workflow show` to check the execution
+version, `landing.receipt_id`, original plan, current work item and
+`plan_blocker`. For an active, blocked workflow in landing or completion,
+the activation owner can reconcile that delivery. For workflows without
+activation the requester is the owner. The project and owner must be active.
+An open ruling must be resolved separately.
+
+```sh
+magic-glass-box workflow reconcile-landed "$execution_id" \
+  --expected-version "$version" --receipt "$receipt_id" \
+  --resolved-by "$operator" --reason "Verified the landing recorded before the context update" \
+  --spec /absolute/closeout-declaration.json
+```
+
+Supply `--spec` only for an activated workflow, where it is required. Once
+the plan changes, `workflow closeout-declare` refuses a new declaration
+and leaves no obligations behind. Supply the declaration to
+`workflow reconcile-landed` instead. If the owner already declared closeout,
+supply the same declaration. Overdue obligations remain overdue. New
+obligations require a future deadline. The normal receipt, target, gate,
+provider proof and unfinished-work checks still apply.
+
+A coordinator's regression hold pauses the director in `landing`. If the
+receipt already proves delivery and the plan has drifted, the activation
+owner can reconcile in `landing` or `completion`. The hold remains open and
+blocks new landings on that target until the activation owner explicitly
+lifts it. Recording delivery cannot start another worker, issue a provider
+operation or make the old plan current.
+
+One transaction records any remaining landing transition, outcome, required
+proof and owner decision. If the response is lost, the same active owner can
+repeat the exact request with the original version to retrieve the completed
+execution. If that account has since been disabled, MGB refuses the retry.
+Use `workflow show "$execution_id"` to read the committed decision. A different
+request cannot rewrite it.
+
+A new item version or a replacement planning selection keeps the thread active.
+In that case the outcome identifies the delivered version, the newer work
+remains open, and no thread completion event is emitted. The newer work needs
+its own final outcome before it can close. Otherwise the transaction seals the
+thread as usual. Cancellation remains terminal.
 
 ## Portable policy and project activation
 
@@ -151,13 +268,12 @@ stores an immutable closeout proof and derives either `closed` or
 owner after technical delivery; overdue deadlines are control-room attention,
 and resolving one obligation cannot rewrite the landing or closeout proof.
 
-The M18 portability proof uses one policy record and digest for Magic Glass Box
+The M18 portability proof used one policy record and digest for Magic Glass Box
 and Imitation Krab while binding different repositories, profiles, validation
-commands, resource ceilings, provider mappings, and capability records. Each
-project loses one provider-effect receipt after dispatch and is reconciled by
-a fresh database process from authoritative observation. The proof also opens
-holds on both integration targets simultaneously, lifts one exact hold, and
-asserts that the other project's hold is neither returned nor changed.
+commands, resource ceilings, provider mappings, and capability records. A
+fresh database process reconciled one lost receipt per project after dispatch.
+The proof also opened holds on both integration targets and verified that
+lifting one left the other project's hold private and unchanged.
 
 Schema v32 makes those role pins prescription-generic. A configuration version
 owns an immutable set of named role bindings rather than fixed producer and
@@ -279,11 +395,14 @@ director uses the derived result for gate evidence and durable correction or
 approval provenance. Legacy unscoped implementations continue through the
 existing review-v2 path.
 
-The M13 live harness creates all three immutable configurations before
-execution, runs a real loopback Imitation Krab for the scope question, and
-deliberately requires two OS-process invocations. Workers receive the public
-artifact and interaction shapes in the bootstrap prompt and the exact
-configured limits in `run.describe`.
+### Historical M13 proof
+
+The M13 harness created all three configurations before execution and used
+a loopback Imitation Krab instance for the scope question. The two-process
+proof predates [implementation admission](#implementation-admission).
+On schema 59 or later the harness stops before Discovery can consume quota.
+For historical reproduction, use the M13 checkout at `2fcef44` with separate
+state and its own instructions.
 
 The quota-backed proof passed on 2026-10-25 against exact Imitation Krab base
 `19caff352322f020e0c7d6328854d990b063c833`. Its first process stopped on a
@@ -296,6 +415,8 @@ triangulated `advisory_only` report. All eleven runs succeeded; no worker had
 network or credential access, no landing was attempted, and the target checkout
 remained unchanged. The final metadata-only report contains evidence IDs and
 digests without the private answer, work-ready brief, or agent transcripts.
+
+### Implementation loop
 
 The initial built-in definition is `implementation-v1`. It codifies the loop
 that the live beta exercised:
@@ -454,7 +575,10 @@ an active `landing.invoke@1` capability exists. Failed or provider-confirmed
 `continue` decision authorizes one retry and no more. Authority from the wrong
 mode or target opens a non-continuable mismatch ruling.
 
-After an exact matching `landed` receipt, the director enters `completion`.
+With a current plan and an exact matching `landed` receipt, the director
+enters `completion` unless a coordinator hold pauses the transition. See
+[owner reconciliation](#closing-an-already-landed-result-after-plan-drift)
+for a plan that changed after dispatch.
 One SQLite transaction rechecks the current gate and receipt, rejects active
 runs or unfinished assignments, appends a bounded `outcome` with explicit
 control-plane/workflow provenance, records the workflow completion, seals the

@@ -24,6 +24,7 @@ from .schema import (
     MAX_ATTEMPT_LEASE_SECONDS,
     MIN_ATTEMPT_LEASE_SECONDS,
 )
+from .workflow_plans import require_bound_run_plan, require_workflow_run_plan
 
 ATTEMPT_FAILURE_CLASSES = frozenset(
     {"agent_failure", "gateway_timeout", "provider_ambiguous"}
@@ -262,7 +263,7 @@ class AttemptStorage:
             # closed if its schema is incomplete.
             return
         binding = connection.execute(
-            "SELECT binding.execution_id, "
+            "SELECT binding.execution_id, binding.role, binding.correction_round, "
             "execution.workflow_activation_version_id, execution.state, "
             "execution.created_at, activation.spec_json, "
             "wake.state AS wake_state, "
@@ -278,6 +279,8 @@ class AttemptStorage:
             "WHERE binding.run_id = ?",
             (run_id,),
         ).fetchone()
+        if binding is not None:
+            require_bound_run_plan(connection, binding)
         incoming_activation: WorkflowActivationSpec | None = None
         if (
             binding is not None
@@ -636,6 +639,9 @@ class AttemptStorage:
                     )
                 if attempt["run_state"] != RunState.PREPARING.value:
                     raise ConflictError(f"run is not preparing: {attempt['run_state']}")
+                require_workflow_run_plan(
+                    connection, attempt["run_id"], source_revision
+                )
                 attempt_changed = connection.execute(
                     "UPDATE run_attempts SET state = 'running', version = version + 1, "
                     "source_revision = ?, container_id = ?, container_name = ?, "

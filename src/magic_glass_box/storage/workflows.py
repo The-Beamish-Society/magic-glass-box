@@ -65,6 +65,13 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .workflow_plans import (
+    bind_approved_plan,
+    require_workflow_plan,
+    workflow_plan_binding,
+    workflow_plan_blocker,
+)
+from .workflow_reconciliation import LandedReconciliation
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
@@ -1218,6 +1225,7 @@ class WorkflowStorage:
                             now,
                         ),
                     )
+                    plan_binding = bind_approved_plan(connection, execution_id)
                     connection.execute(
                         "INSERT INTO workflow_execution_events "
                         "(execution_id, sequence, kind, from_state, to_state, actor, "
@@ -1227,9 +1235,10 @@ class WorkflowStorage:
                             execution_id,
                             requested_by,
                             canonical_json(
-                                {}
+                                {"plan_binding": plan_binding}
                                 if activation is None
                                 else {
+                                    "plan_binding": plan_binding,
                                     "workflow_activation_version_id": activation[
                                         "workflow_activation_version_id"
                                     ],
@@ -1439,6 +1448,7 @@ class WorkflowStorage:
                 "wake_bindings": activation["spec"]["wake_bindings"],
                 "merge_method": activation["spec"]["merge_method"],
             }
+        blocker = workflow_plan_blocker(connection, execution_id, row["state"])
         return {
             **dict(row),
             "template": configuration["template"],
@@ -1451,13 +1461,20 @@ class WorkflowStorage:
             "completion": completion,
             "closeout": closeout,
             "scope_binding": scope_binding,
+            "plan_binding": workflow_plan_binding(connection, execution_id),
             "portable_policy": portable_policy,
-            "responsibility": self._workflow_responsibility(connection, execution_id),
+            "plan_blocker": blocker,
+            "responsibility": self._workflow_responsibility(
+                connection, execution_id, plan_blocker=blocker
+            ),
         }
 
     @staticmethod
     def _workflow_responsibility(
-        connection: sqlite3.Connection, execution_id: str
+        connection: sqlite3.Connection,
+        execution_id: str,
+        *,
+        plan_blocker: str | None = None,
     ) -> dict[str, Any]:
         """Derive one total next-actor fact from durable workflow state."""
 
@@ -1571,6 +1588,13 @@ class WorkflowStorage:
                     "integration_ref_id": hold["integration_ref_id"],
                     "landing_proof_id": hold["landing_proof_id"],
                 },
+            )
+        if plan_blocker is not None:
+            return fact(
+                "action_required",
+                "owner",
+                "work_plan_blocked",
+                {"reason": plan_blocker},
             )
         exhausted_action = connection.execute(
             "SELECT id, kind, version, last_error_code FROM supervisor_actions "
@@ -2324,7 +2348,12 @@ class WorkflowStorage:
             "WHERE c.execution_id = ?",
             (execution_id,),
         ).fetchone()
-        return None if row is None else dict(row)
+        if row is None:
+            return None
+        return {
+            **dict(row),
+            "plan_binding": workflow_plan_binding(connection, execution_id),
+        }
 
     @staticmethod
     def _workflow_closeout_declaration_row(
@@ -2505,6 +2534,7 @@ class WorkflowStorage:
             raise StorageError("stored workflow closeout proof digest does not match")
         return {
             **declaration,
+            "plan_binding": proof.get("plan_binding"),
             "proof_id": proof_row["id"],
             "proof_sha256": proof_row["content_sha256"],
             "status": proof["status"],
@@ -2631,6 +2661,7 @@ class WorkflowStorage:
                         raise ConflictError(
                             "workflow candidate belongs to another authority scope"
                         )
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_gate_bindings "
                     "(execution_id, correction_round, candidate_id, policy_id, "
@@ -2764,6 +2795,7 @@ class WorkflowStorage:
                     raise ConflictError("workflow landing queue is cancelled")
                 if not self._gate_readiness(connection, policy_id)["ready"]:
                     raise ConflictError("workflow landing gate is not ready")
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_landing_bindings "
                     "(execution_id, correction_round, candidate_id, policy_id, "
@@ -2965,6 +2997,7 @@ class WorkflowStorage:
                         )
                     connection.commit()
                     return self._workflow_provider_intent_record(connection, existing)
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_provider_intents "
                     "(id, workflow_execution_id, workflow_activation_version_id, "
@@ -3144,6 +3177,7 @@ class WorkflowStorage:
                 if existing is not None:
                     connection.commit()
                     return self._workflow_provider_effect_record(existing)
+                require_workflow_plan(connection, execution_id)
                 if capability_name == "change.open":
                     publication = connection.execute(
                         "SELECT state, conforms_intent FROM workflow_provider_effects "
@@ -3448,6 +3482,7 @@ class WorkflowStorage:
                     raise StorageError(
                         "stored workflow provider target source is invalid"
                     ) from exc
+                require_workflow_plan(connection, execution_id)
                 existing = connection.execute(
                     "SELECT target.execution_id, target.queue_item_id, "
                     "target.resource_id, target.merge_method, "
@@ -3710,6 +3745,7 @@ class WorkflowStorage:
                     )
                 if source["queue_state"] not in {"queued", "refold_required"}:
                     raise ConflictError("workflow landing authority is already in use")
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_provider_targets "
                     "(execution_id, queue_item_id, resource_id, merge_method, "
@@ -3853,47 +3889,19 @@ class WorkflowStorage:
                     or row["correction_round"] != expected_correction_round
                 ):
                     raise ConcurrentUpdateError("workflow execution stage changed")
-                changed = connection.execute(
-                    "UPDATE workflow_executions SET stage = ?, "
-                    "correction_round = ?, version = version + 1, updated_at = ? "
-                    "WHERE id = ? AND version = ? AND state = 'active'",
-                    (
-                        target_stage,
-                        target_correction_round,
-                        now,
-                        execution_id,
-                        expected_version,
-                    ),
-                ).rowcount
-                if changed != 1:
-                    raise ConcurrentUpdateError(
-                        "workflow execution changed concurrently"
-                    )
-                sequence = connection.execute(
-                    "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence "
-                    "FROM workflow_execution_events WHERE execution_id = ?",
-                    (execution_id,),
-                ).fetchone()["sequence"]
-                event_metadata = {
-                    "from_stage": expected_stage,
-                    "to_stage": target_stage,
-                    "from_correction_round": expected_correction_round,
-                    "to_correction_round": target_correction_round,
-                    **metadata,
-                }
-                connection.execute(
-                    "INSERT INTO workflow_execution_events "
-                    "(execution_id, sequence, kind, from_state, to_state, actor, "
-                    "metadata_json, created_at) VALUES (?, ?, ?, 'active', "
-                    "'active', ?, ?, ?)",
-                    (
-                        execution_id,
-                        sequence,
-                        event_kind,
-                        row["requested_by"],
-                        canonical_json(event_metadata),
-                        now,
-                    ),
+                require_workflow_plan(connection, execution_id)
+                self._record_workflow_transition(
+                    connection,
+                    execution_id,
+                    expected_version=expected_version,
+                    expected_stage=expected_stage,
+                    expected_correction_round=expected_correction_round,
+                    target_stage=target_stage,
+                    target_correction_round=target_correction_round,
+                    event_kind=event_kind,
+                    actor=row["requested_by"],
+                    metadata=metadata,
+                    now=now,
                 )
                 connection.commit()
             except (
@@ -3909,6 +3917,62 @@ class WorkflowStorage:
                 raise ConflictError("workflow execution could not advance") from exc
         return self.get_workflow_execution(execution_id)
 
+    @staticmethod
+    def _record_workflow_transition(
+        connection: sqlite3.Connection,
+        execution_id: str,
+        *,
+        expected_version: int,
+        expected_stage: str,
+        expected_correction_round: int,
+        target_stage: str,
+        target_correction_round: int,
+        event_kind: str,
+        actor: str,
+        metadata: dict[str, Any],
+        now: str,
+    ) -> None:
+        changed = connection.execute(
+            "UPDATE workflow_executions SET stage = ?, "
+            "correction_round = ?, version = version + 1, updated_at = ? "
+            "WHERE id = ? AND version = ? AND state = 'active'",
+            (
+                target_stage,
+                target_correction_round,
+                now,
+                execution_id,
+                expected_version,
+            ),
+        ).rowcount
+        if changed != 1:
+            raise ConcurrentUpdateError("workflow execution changed concurrently")
+        sequence = connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence "
+            "FROM workflow_execution_events WHERE execution_id = ?",
+            (execution_id,),
+        ).fetchone()["sequence"]
+        event_metadata = {
+            "from_stage": expected_stage,
+            "to_stage": target_stage,
+            "from_correction_round": expected_correction_round,
+            "to_correction_round": target_correction_round,
+            **metadata,
+        }
+        connection.execute(
+            "INSERT INTO workflow_execution_events "
+            "(execution_id, sequence, kind, from_state, to_state, actor, "
+            "metadata_json, created_at) VALUES (?, ?, ?, 'active', "
+            "'active', ?, ?, ?)",
+            (
+                execution_id,
+                sequence,
+                event_kind,
+                actor,
+                canonical_json(event_metadata),
+                now,
+            ),
+        )
+
     def declare_workflow_closeout(
         self,
         execution_id: str,
@@ -3922,173 +3986,18 @@ class WorkflowStorage:
         if not isinstance(declaration, WorkflowCloseoutDeclaration):
             raise ValidationError("declaration must be a WorkflowCloseoutDeclaration")
         declared_by = require_string(declared_by, field="declared_by", max_bytes=64)
-        declaration_id = self.new_id("wcd")
         now = self.now()
-        try:
-            observed = datetime.fromisoformat(now.replace("Z", "+00:00"))
-        except ValueError as exc:
-            raise StorageError("control-plane closeout time is invalid") from exc
         with self._connection() as connection:
             try:
                 connection.execute("BEGIN IMMEDIATE")
-                self._active_user(
-                    connection, declared_by, role="workflow closeout declarer"
-                )
-                source = connection.execute(
-                    "SELECT execution.state, execution.stage, execution.version, "
-                    "execution.workflow_activation_version_id, "
-                    "activation.acknowledged_by, activation.policy_id, "
-                    "activation.spec_json AS activation_spec_json, "
-                    "policy.spec_json AS policy_spec_json, "
-                    "landing.policy_id AS gate_policy_id, "
-                    "proof.id AS landing_proof_id, "
-                    "proof.status AS landing_proof_status "
-                    "FROM workflow_executions execution "
-                    "JOIN workflow_activation_versions activation "
-                    "ON activation.id = execution.workflow_activation_version_id "
-                    "JOIN workflow_policies policy ON policy.id = activation.policy_id "
-                    "JOIN workflow_landing_bindings landing "
-                    "ON landing.execution_id = execution.id "
-                    "JOIN workflow_provider_landing_proofs proof "
-                    "ON proof.workflow_execution_id = execution.id "
-                    "WHERE execution.id = ?",
-                    (execution_id,),
-                ).fetchone()
-                if source is None:
-                    raise ConflictError(
-                        "activated workflow closeout authority is unavailable"
-                    )
-                if source["version"] != expected_version:
-                    raise ConcurrentUpdateError("workflow execution version changed")
-                if source["state"] != "active" or source["stage"] != "completion":
-                    raise ConflictError("workflow is not awaiting closeout")
-                if source["acknowledged_by"] != declared_by:
-                    raise ConflictError(
-                        "workflow closeout declaration requires the activation owner"
-                    )
-                if source["landing_proof_status"] != "conformant":
-                    raise ConflictError(
-                        "workflow closeout requires a conformant landing proof"
-                    )
-                try:
-                    activation = WorkflowActivationSpec.from_mapping(
-                        json.loads(source["activation_spec_json"])
-                    )
-                    policy = WorkflowPolicySpec.from_mapping(
-                        json.loads(source["policy_spec_json"])
-                    )
-                except (json.JSONDecodeError, TypeError, ValidationError) as exc:
-                    raise StorageError(
-                        "stored workflow closeout authority is invalid"
-                    ) from exc
-                if declaration.obligations and not policy.allow_deferred_validation:
-                    raise ConflictError(
-                        "workflow policy does not permit deferred validation"
-                    )
-                validation_bindings = {
-                    binding.obligation: binding.validation
-                    for binding in activation.validation_bindings
-                }
-                evidence: dict[str, tuple[str, str]] = {}
-                for obligation in declaration.obligations:
-                    if obligation.obligation not in policy.validation_obligations:
-                        raise ConflictError(
-                            "workflow closeout names an unknown policy obligation"
-                        )
-                    validation_name = validation_bindings.get(obligation.obligation)
-                    if validation_name is None:
-                        raise ConflictError(
-                            "workflow closeout policy obligation has no activation "
-                            "binding"
-                        )
-                    deadline = datetime.fromisoformat(
-                        obligation.deadline.replace("Z", "+00:00")
-                    )
-                    if deadline <= observed:
-                        raise ConflictError(
-                            "workflow closeout obligation deadline must be future"
-                        )
-                    gate_name = "validation:" + validation_name
-                    baseline = connection.execute(
-                        "SELECT id, outcome FROM integration_gate_evidence "
-                        "WHERE policy_id = ? AND gate_name = ? "
-                        "ORDER BY sequence DESC LIMIT 1",
-                        (source["gate_policy_id"], gate_name),
-                    ).fetchone()
-                    if baseline is None or baseline["outcome"] != "passed":
-                        raise ConflictError(
-                            "workflow closeout cannot defer missing immutable "
-                            "validation"
-                        )
-                    evidence[obligation.obligation] = (
-                        validation_name,
-                        baseline["id"],
-                    )
-                existing = self._workflow_closeout_declaration_row(
-                    connection, execution_id
-                )
-                if existing is not None:
-                    if (
-                        existing["content_sha256"] != declaration.digest
-                        or existing["declared_by"] != declared_by
-                    ):
-                        raise ConflictError(
-                            "workflow already has another closeout declaration"
-                        )
-                    result = self._workflow_closeout_declaration_record(
-                        connection, existing, observed_at=now
-                    )
-                    connection.commit()
-                    return result
-                connection.execute(
-                    "INSERT INTO workflow_closeout_declarations "
-                    "(id, workflow_execution_id, workflow_activation_version_id, "
-                    "workflow_policy_id, landing_proof_id, schema_version, "
-                    "declaration_json, content_sha256, declared_by, created_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        declaration_id,
-                        execution_id,
-                        source["workflow_activation_version_id"],
-                        source["policy_id"],
-                        source["landing_proof_id"],
-                        declaration.schema_version,
-                        declaration.canonical,
-                        declaration.digest,
-                        declared_by,
-                        now,
-                    ),
-                )
-                for obligation in declaration.obligations:
-                    validation_name, baseline_evidence_id = evidence[
-                        obligation.obligation
-                    ]
-                    connection.execute(
-                        "INSERT INTO workflow_closeout_obligations "
-                        "(id, declaration_id, workflow_execution_id, kind, "
-                        "policy_obligation, validation_name, baseline_evidence_id, "
-                        "deadline, reason, state, version, created_at, updated_at) "
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?)",
-                        (
-                            self.new_id("wco"),
-                            declaration_id,
-                            execution_id,
-                            obligation.kind,
-                            obligation.obligation,
-                            validation_name,
-                            baseline_evidence_id,
-                            obligation.deadline,
-                            obligation.reason,
-                            now,
-                            now,
-                        ),
-                    )
-                stored = self._workflow_closeout_declaration_row(
-                    connection, execution_id
-                )
-                assert stored is not None
-                result = self._workflow_closeout_declaration_record(
-                    connection, stored, observed_at=now
+                result = self._store_workflow_declaration(
+                    connection,
+                    execution_id,
+                    expected_version=expected_version,
+                    declaration=declaration,
+                    declared_by=declared_by,
+                    now=now,
+                    reconciling=False,
                 )
                 connection.commit()
             except (
@@ -4105,6 +4014,166 @@ class WorkflowStorage:
                 raise ConflictError(
                     "workflow closeout declaration could not be stored"
                 ) from exc
+        return result
+
+    def _store_workflow_declaration(
+        self,
+        connection: sqlite3.Connection,
+        execution_id: str,
+        *,
+        expected_version: int,
+        declaration: WorkflowCloseoutDeclaration,
+        declared_by: str,
+        now: str,
+        reconciling: bool,
+    ) -> dict[str, Any]:
+        """Validate and store inside the caller's transaction, without committing."""
+        declaration_id = self.new_id("wcd")
+        try:
+            observed = datetime.fromisoformat(now.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise StorageError("control-plane closeout time is invalid") from exc
+        self._active_user(connection, declared_by, role="workflow closeout declarer")
+        source = connection.execute(
+            "SELECT execution.state, execution.stage, execution.version, "
+            "execution.workflow_activation_version_id, "
+            "activation.acknowledged_by, activation.policy_id, "
+            "activation.spec_json AS activation_spec_json, "
+            "policy.spec_json AS policy_spec_json, "
+            "landing.policy_id AS gate_policy_id, "
+            "proof.id AS landing_proof_id, "
+            "proof.status AS landing_proof_status "
+            "FROM workflow_executions execution "
+            "JOIN workflow_activation_versions activation "
+            "ON activation.id = execution.workflow_activation_version_id "
+            "JOIN workflow_policies policy ON policy.id = activation.policy_id "
+            "JOIN workflow_landing_bindings landing "
+            "ON landing.execution_id = execution.id "
+            "JOIN workflow_provider_landing_proofs proof "
+            "ON proof.workflow_execution_id = execution.id "
+            "WHERE execution.id = ?",
+            (execution_id,),
+        ).fetchone()
+        if source is None:
+            raise ConflictError("activated workflow closeout authority is unavailable")
+        if source["version"] != expected_version:
+            raise ConcurrentUpdateError("workflow execution version changed")
+        if source["state"] != "active" or source["stage"] != "completion":
+            raise ConflictError("workflow is not awaiting closeout")
+        if source["acknowledged_by"] != declared_by:
+            raise ConflictError(
+                "workflow closeout declaration requires the activation owner"
+            )
+        if source["landing_proof_status"] != "conformant":
+            raise ConflictError("workflow closeout requires a conformant landing proof")
+        existing = self._workflow_closeout_declaration_row(connection, execution_id)
+        if existing is not None and (
+            existing["content_sha256"] != declaration.digest
+            or existing["declared_by"] != declared_by
+        ):
+            raise ConflictError("workflow already has another closeout declaration")
+        try:
+            activation = WorkflowActivationSpec.from_mapping(
+                json.loads(source["activation_spec_json"])
+            )
+            policy = WorkflowPolicySpec.from_mapping(
+                json.loads(source["policy_spec_json"])
+            )
+        except (json.JSONDecodeError, TypeError, ValidationError) as exc:
+            raise StorageError("stored workflow closeout authority is invalid") from exc
+        if declaration.obligations and not policy.allow_deferred_validation:
+            raise ConflictError("workflow policy does not permit deferred validation")
+        validation_bindings = {
+            binding.obligation: binding.validation
+            for binding in activation.validation_bindings
+        }
+        evidence: dict[str, tuple[str, str]] = {}
+        for obligation in declaration.obligations:
+            if obligation.obligation not in policy.validation_obligations:
+                raise ConflictError(
+                    "workflow closeout names an unknown policy obligation"
+                )
+            validation_name = validation_bindings.get(obligation.obligation)
+            if validation_name is None:
+                raise ConflictError(
+                    "workflow closeout policy obligation has no activation binding"
+                )
+            deadline = datetime.fromisoformat(
+                obligation.deadline.replace("Z", "+00:00")
+            )
+            # Reconciliation carries forward the owner's recorded obligation,
+            # even if it has since become overdue. Never backdate a new one.
+            if deadline <= observed and not (reconciling and existing is not None):
+                raise ConflictError(
+                    "workflow closeout obligation deadline must be future"
+                )
+            gate_name = "validation:" + validation_name
+            baseline = connection.execute(
+                "SELECT id, outcome FROM integration_gate_evidence "
+                "WHERE policy_id = ? AND gate_name = ? "
+                "ORDER BY sequence DESC LIMIT 1",
+                (source["gate_policy_id"], gate_name),
+            ).fetchone()
+            if baseline is None or baseline["outcome"] != "passed":
+                raise ConflictError(
+                    "workflow closeout cannot defer missing immutable validation"
+                )
+            evidence[obligation.obligation] = (
+                validation_name,
+                baseline["id"],
+            )
+        if existing is not None:
+            return self._workflow_closeout_declaration_record(
+                connection, existing, observed_at=now
+            )
+        if not reconciling:
+            require_workflow_plan(connection, execution_id)
+        connection.execute(
+            "INSERT INTO workflow_closeout_declarations "
+            "(id, workflow_execution_id, workflow_activation_version_id, "
+            "workflow_policy_id, landing_proof_id, schema_version, "
+            "declaration_json, content_sha256, declared_by, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                declaration_id,
+                execution_id,
+                source["workflow_activation_version_id"],
+                source["policy_id"],
+                source["landing_proof_id"],
+                declaration.schema_version,
+                declaration.canonical,
+                declaration.digest,
+                declared_by,
+                now,
+            ),
+        )
+        for obligation in declaration.obligations:
+            validation_name, baseline_evidence_id = evidence[obligation.obligation]
+            connection.execute(
+                "INSERT INTO workflow_closeout_obligations "
+                "(id, declaration_id, workflow_execution_id, kind, "
+                "policy_obligation, validation_name, baseline_evidence_id, "
+                "deadline, reason, state, version, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?)",
+                (
+                    self.new_id("wco"),
+                    declaration_id,
+                    execution_id,
+                    obligation.kind,
+                    obligation.obligation,
+                    validation_name,
+                    baseline_evidence_id,
+                    obligation.deadline,
+                    obligation.reason,
+                    now,
+                    now,
+                ),
+            )
+        stored = self._workflow_closeout_declaration_row(connection, execution_id)
+        assert stored is not None
+        result = self._workflow_closeout_declaration_record(
+            connection, stored, observed_at=now
+        )
         return result
 
     def get_workflow_closeout_obligation(self, obligation_id: str) -> dict[str, Any]:
@@ -4347,6 +4416,7 @@ class WorkflowStorage:
             "schema_version": 1,
             "workflow_execution_id": execution_id,
             "declaration_id": declaration["id"],
+            "plan_binding": workflow_plan_binding(connection, execution_id),
             "workflow_activation_version_id": declaration[
                 "workflow_activation_version_id"
             ],
@@ -4395,6 +4465,31 @@ class WorkflowStorage:
     ) -> dict[str, Any]:
         """Atomically bind a landed receipt, final outcome, and sealed thread."""
 
+        return self._finish_landed_workflow(execution_id, expected_version, None)
+
+    def reconcile_landed_workflow(
+        self,
+        execution_id: str,
+        *,
+        expected_version: int,
+        receipt_id: str,
+        reason: str,
+        resolved_by: str,
+        declaration: WorkflowCloseoutDeclaration | None = None,
+    ) -> dict[str, Any]:
+        """Record one owner's decision for a stale plan's already-landed receipt."""
+        return self._finish_landed_workflow(
+            execution_id,
+            expected_version,
+            LandedReconciliation(receipt_id, resolved_by, reason, declaration),
+        )
+
+    def _finish_landed_workflow(
+        self,
+        execution_id: str,
+        expected_version: int,
+        reconciliation: LandedReconciliation | None,
+    ) -> dict[str, Any]:
         execution_id = require_string(execution_id, field="execution_id", max_bytes=64)
         self._positive_integer(expected_version, field="expected_version")
         outcome_entry_id = self.new_id("wle")
@@ -4403,7 +4498,10 @@ class WorkflowStorage:
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 source = connection.execute(
-                    "SELECT e.state, e.stage, e.correction_round, e.version, "
+                    "SELECT e.id, e.state, e.stage, e.correction_round, e.version, "
+                    "e.work_item_id, e.work_item_version_id, "
+                    "project.active AS project_active, "
+                    "activation.acknowledged_by AS activation_owner, "
                     "e.work_thread_id, e.requested_by, "
                     "e.workflow_activation_version_id, cv.spec_json, "
                     "b.queue_item_id, b.candidate_id, "
@@ -4412,6 +4510,9 @@ class WorkflowStorage:
                     "r.plan_id, r.provider_landing_id, r.outcome, "
                     "r.observed_revision, r.assurance "
                     "FROM workflow_executions e "
+                    "JOIN projects project ON project.id = e.project_id "
+                    "LEFT JOIN workflow_activation_versions activation "
+                    "ON activation.id = e.workflow_activation_version_id "
                     "JOIN workflow_configuration_versions cv "
                     "ON cv.id = e.configuration_version_id "
                     "JOIN workflow_landing_bindings b ON b.execution_id = e.id "
@@ -4424,16 +4525,58 @@ class WorkflowStorage:
                 ).fetchone()
                 if source is None:
                     raise NotFoundError("workflow landing completion not found")
-                if source["version"] != expected_version:
-                    raise ConcurrentUpdateError("workflow execution version changed")
-                if source["state"] != "active" or source["stage"] != "completion":
-                    raise ConflictError("workflow is not ready for completion")
+                actor = source["requested_by"]
+                decision = None
+                if reconciliation is None:
+                    if source["version"] != expected_version:
+                        raise ConcurrentUpdateError(
+                            "workflow execution version changed"
+                        )
+                    if source["state"] != "active" or source["stage"] != "completion":
+                        raise ConflictError("workflow is not ready for completion")
+                    require_workflow_plan(connection, execution_id)
+                else:
+                    actor = reconciliation.resolved_by
+                    self._active_user(connection, actor, role="workflow owner")
+                    decision = reconciliation.authorize(
+                        connection, source, expected_version
+                    )
+                    if decision is None:
+                        # Return the exact replay without further writes.
+                        result = self._execution_record(connection, execution_id)
+                        connection.commit()
+                        return result
                 if (
                     source["queue_state"] != "landed"
                     or source["receipt_id"] is None
                     or source["outcome"] != "landed"
                 ):
                     raise ConflictError("workflow has no matching landed receipt")
+                if source["stage"] == "landing":
+                    # Only reconciliation can enter here. A failed proof rolls back
+                    # the transition, declaration, outcome and owner decision together.
+                    self._record_workflow_transition(
+                        connection,
+                        execution_id,
+                        expected_version=expected_version,
+                        expected_stage="landing",
+                        expected_correction_round=source["correction_round"],
+                        target_stage="completion",
+                        target_correction_round=source["correction_round"],
+                        event_kind="workflow.landing_recorded",
+                        actor=actor,
+                        now=now,
+                        metadata={
+                            key: source[key]
+                            for key in (
+                                "candidate_id",
+                                "policy_id",
+                                "queue_item_id",
+                                "receipt_id",
+                            )
+                        },
+                    )
+                    expected_version += 1
                 try:
                     spec = WorkflowConfigurationSpec.from_mapping(
                         json.loads(source["spec_json"])
@@ -4517,6 +4660,16 @@ class WorkflowStorage:
                             raise ConflictError(
                                 "workflow provider landing proof is not conformant"
                             )
+                        if reconciliation is not None:
+                            self._store_workflow_declaration(
+                                connection,
+                                execution_id,
+                                expected_version=expected_version,
+                                declaration=reconciliation.declaration,
+                                declared_by=actor,
+                                now=now,
+                                reconciling=True,
+                            )
                         closeout_proof = self._record_workflow_closeout_proof(
                             connection,
                             execution_id=execution_id,
@@ -4550,14 +4703,21 @@ class WorkflowStorage:
                     raise StorageError("workflow work thread is unavailable")
                 if thread["state"] != "active":
                     raise ConflictError("workflow work thread is not active")
+                retain_thread = decision is not None and decision["thread_retained"]
+                summary = (
+                    f"Work item version {source['work_item_version_id']} landed. "
+                    "The thread remains open for newer work."
+                    if retain_thread
+                    else (
+                        "The exact workflow candidate landed and its durable "
+                        "work thread was completed."
+                    )
+                )
                 outcome = WorkLogEntry.from_mapping(
                     {
                         "schema_version": 1,
                         "kind": WorkLogKind.OUTCOME.value,
-                        "summary": (
-                            "The exact workflow candidate landed and its durable "
-                            "work thread was completed."
-                        ),
+                        "summary": summary,
                         "details": [
                             f"candidate_id={source['candidate_id']}",
                             f"landing_receipt_id={source['receipt_id']}",
@@ -4590,7 +4750,7 @@ class WorkflowStorage:
                         outcome.kind.value,
                         outcome.canonical,
                         outcome.digest,
-                        source["requested_by"],
+                        actor,
                         execution_id,
                         idempotency_key,
                         now,
@@ -4609,49 +4769,65 @@ class WorkflowStorage:
                         source["candidate_id"],
                         source["policy_id"],
                         source["observed_revision"],
-                        source["requested_by"],
+                        actor,
                         now,
                     ),
                 )
-                changed = connection.execute(
-                    "UPDATE work_threads SET state = 'completed', "
-                    "version = version + 2, log_sequence = ?, updated_at = ?, "
-                    "completed_at = ? WHERE id = ? AND version = ? "
-                    "AND state = 'active'",
-                    (
-                        log_sequence,
-                        now,
-                        now,
-                        source["work_thread_id"],
-                        thread["version"],
-                    ),
-                ).rowcount
+                if retain_thread:
+                    changed = connection.execute(
+                        "UPDATE work_threads SET version = version + 1, "
+                        "log_sequence = ?, updated_at = ? WHERE id = ? "
+                        "AND version = ? AND state = 'active'",
+                        (
+                            log_sequence,
+                            now,
+                            source["work_thread_id"],
+                            thread["version"],
+                        ),
+                    ).rowcount
+                else:
+                    changed = connection.execute(
+                        "UPDATE work_threads SET state = 'completed', "
+                        "version = version + 2, log_sequence = ?, updated_at = ?, "
+                        "completed_at = ? WHERE id = ? AND version = ? "
+                        "AND state = 'active'",
+                        (
+                            log_sequence,
+                            now,
+                            now,
+                            source["work_thread_id"],
+                            thread["version"],
+                        ),
+                    ).rowcount
                 if changed != 1:
                     raise ConcurrentUpdateError("workflow work thread changed")
-                thread_sequence = connection.execute(
-                    "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence "
-                    "FROM work_thread_events WHERE work_thread_id = ?",
-                    (source["work_thread_id"],),
-                ).fetchone()["sequence"]
-                connection.execute(
-                    "INSERT INTO work_thread_events "
-                    "(work_thread_id, sequence, kind, from_state, to_state, "
-                    "actor_id, metadata_json, created_at) VALUES (?, ?, "
-                    "'work_thread.completed', 'active', 'completed', ?, ?, ?)",
-                    (
-                        source["work_thread_id"],
-                        thread_sequence,
-                        source["requested_by"],
-                        canonical_json(
-                            {
-                                "outcome_entry_id": outcome_entry_id,
-                                "landing_receipt_id": source["receipt_id"],
-                                "workflow_execution_id": execution_id,
-                            }
+                plan_binding = workflow_plan_binding(connection, execution_id)
+                if not retain_thread:
+                    thread_sequence = connection.execute(
+                        "SELECT COALESCE(MAX(sequence), 0) + 1 AS sequence "
+                        "FROM work_thread_events WHERE work_thread_id = ?",
+                        (source["work_thread_id"],),
+                    ).fetchone()["sequence"]
+                    connection.execute(
+                        "INSERT INTO work_thread_events "
+                        "(work_thread_id, sequence, kind, from_state, to_state, "
+                        "actor_id, metadata_json, created_at) VALUES (?, ?, "
+                        "'work_thread.completed', 'active', 'completed', ?, ?, ?)",
+                        (
+                            source["work_thread_id"],
+                            thread_sequence,
+                            actor,
+                            canonical_json(
+                                {
+                                    "outcome_entry_id": outcome_entry_id,
+                                    "landing_receipt_id": source["receipt_id"],
+                                    "workflow_execution_id": execution_id,
+                                    "plan_binding": plan_binding,
+                                }
+                            ),
+                            now,
                         ),
-                        now,
-                    ),
-                )
+                    )
                 changed = connection.execute(
                     "UPDATE workflow_executions SET state = 'completed', "
                     "version = version + 1, updated_at = ?, finished_at = ? "
@@ -4676,9 +4852,15 @@ class WorkflowStorage:
                     (
                         execution_id,
                         event_sequence,
-                        source["requested_by"],
+                        actor,
                         canonical_json(
                             {
+                                "plan_binding": plan_binding,
+                                **(
+                                    {"reconciliation": decision}
+                                    if decision is not None
+                                    else {}
+                                ),
                                 "from_stage": "completion",
                                 "to_stage": "completion",
                                 "from_correction_round": source["correction_round"],
@@ -5199,6 +5381,7 @@ class WorkflowStorage:
                 resolution_metadata: dict[str, Any] = {}
                 ceiling_extension: dict[str, Any] | None = None
                 if decision == "continue":
+                    require_workflow_plan(connection, ruling["execution_id"])
                     if execution[
                         "workflow_activation_version_id"
                     ] is not None and execution["stage"] in {

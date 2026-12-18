@@ -73,6 +73,7 @@
             "run_state_unresolved",
             "stage_transition",
             "supervisor_action_exhausted",
+            "work_plan_blocked",
             "workflow_completion",
             "workflow_stage_unresolved"
           ]

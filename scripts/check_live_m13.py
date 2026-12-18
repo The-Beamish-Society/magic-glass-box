@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drive the M13 prescription chain against a real Imitation Krab checkout."""
+"""Historical M13 prescription proof. Requires the original pre-admission checkpoint."""
 
 from __future__ import annotations
 
@@ -55,6 +55,7 @@ try:
         WORKFLOW_BUDGET_CEILING_MICROUSD,
         _clear_stale_socket,
         _ensure_private_directory,
+        _require_legacy_workflow_schema,
         _validate_state_location,
         _workflow_connector_spec,
         _workflow_grant_spec,
@@ -87,6 +88,7 @@ except ModuleNotFoundError:  # Direct execution puts scripts/ on sys.path.
         WORKFLOW_BUDGET_CEILING_MICROUSD,
         _clear_stale_socket,
         _ensure_private_directory,
+        _require_legacy_workflow_schema,
         _validate_state_location,
         _workflow_connector_spec,
         _workflow_grant_spec,
@@ -1253,6 +1255,7 @@ def _write_m13_report(
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    _require_legacy_workflow_schema()
     if not args.i_understand_this_uses_live_quota:
         raise RuntimeError(
             "live quota opt-in is required: --i-understand-this-uses-live-quota"

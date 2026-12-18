@@ -262,6 +262,13 @@ class FakeControlPlane:
     ) -> dict[str, object]:
         return self._called("workflow.wake-availability", wake_id=wake_id, **kwargs)
 
+    def reconcile_landed_workflow(
+        self, execution_id: str, **kwargs: object
+    ) -> dict[str, object]:
+        return self._called(
+            "workflow.reconcile-landed", execution_id=execution_id, **kwargs
+        )
+
     def declare_workflow_closeout(
         self, execution_id: str, **kwargs: object
     ) -> dict[str, object]:
@@ -974,6 +981,10 @@ class CLITests(unittest.TestCase):
                         "issue the workflow's exact manual landing plan",
                     ),
                     (
+                        "reconcile-landed",
+                        "record owner closeout of an exact landing after plan drift",
+                    ),
+                    (
                         "closeout-declare",
                         "declare owner-authored closeout and bounded follow-up "
                         "obligations",
@@ -1451,6 +1462,12 @@ class CLITests(unittest.TestCase):
                     "--expected-version",
                     "--observed-by",
                     "--idempotency-key",
+                ),
+                ("workflow", "reconcile-landed"): (
+                    "--expected-version",
+                    "--receipt",
+                    "--reason",
+                    "--resolved-by",
                 ),
                 ("workflow", "closeout-declare"): (
                     "--expected-version",
@@ -3254,6 +3271,9 @@ class CLITests(unittest.TestCase):
                 ),
                 "provider-target": "bind a provider resource to a pre-policy workflow",
                 "manual-plan": "issue the workflow's exact manual landing plan",
+                "reconcile-landed": (
+                    "record owner closeout of an exact landing after plan drift"
+                ),
                 "closeout-declare": (
                     "declare owner-authored closeout and bounded follow-up obligations"
                 ),
@@ -3754,6 +3774,39 @@ class CLITests(unittest.TestCase):
                     },
                 ),
             ),
+            *[
+                (
+                    [
+                        "workflow",
+                        "reconcile-landed",
+                        "wfx_" + "4" * 32,
+                        "--expected-version",
+                        "12",
+                        "--receipt",
+                        "receipt-1",
+                        "--reason",
+                        "Owner confirmed the prior scope.",
+                        "--resolved-by",
+                        "operator",
+                        *extra,
+                    ],
+                    (
+                        "workflow.reconcile-landed",
+                        {
+                            "execution_id": "wfx_" + "4" * 32,
+                            "expected_version": 12,
+                            "receipt_id": "receipt-1",
+                            "reason": "Owner confirmed the prior scope.",
+                            "resolved_by_handle": "operator",
+                            "declaration": document,
+                        },
+                    ),
+                )
+                for extra, document in (
+                    ([], None),
+                    (["--spec", str(closeout_path)], expected_closeout),
+                )
+            ],
             (
                 ["workflow", "obligation-show", "wco_" + "5" * 32],
                 (
