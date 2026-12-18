@@ -827,6 +827,7 @@ class WorkflowStorageTests(unittest.TestCase):
     def test_execution_pins_exact_inputs_and_start_is_idempotent(self) -> None:
         configuration = self.create_configuration()
         approve_implementation(self.database, self.work_item, "a" * 40)
+        self.assertEqual(self.database.status()["counts"]["runs"], 1)
         execution = self.start()
         repeated = self.start()
 
@@ -952,6 +953,8 @@ class WorkflowStorageTests(unittest.TestCase):
             ],
         )
         self.assertEqual(execution["rulings"], [])
+        # Only the planner ran. A stray unbound run would escape the workflow list.
+        self.assertEqual(self.database.status()["counts"]["runs"], 1)
         self.assertEqual(self.database.list_workflow_runs(execution["id"]), [])
 
         restarted = Database(self.database.path)

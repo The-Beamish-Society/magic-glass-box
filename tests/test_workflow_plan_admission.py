@@ -5,7 +5,12 @@ from typing import Any
 from unittest import mock
 
 from magic_glass_box.db import ConflictError, Database
-from magic_glass_box.domain import GatewayCapability, RunState, WorkItemEnvelope
+from magic_glass_box.domain import (
+    AgentProfileSpec,
+    GatewayCapability,
+    RunState,
+    WorkItemEnvelope,
+)
 from magic_glass_box.gateway import RunGateway
 from magic_glass_box.results import ResultManifest
 from magic_glass_box.runtime import BOOTSTRAP_PROMPT
@@ -139,6 +144,66 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
                 self.start(**changes)
         self.assert_no_execution()
 
+    def test_approval_cannot_cross_configuration_identity(self) -> None:
+        alternate = self.database.create_workflow_configuration(
+            project_key="planning-execution",
+            name="alternate",
+            spec=WorkflowConfigurationSpec.from_mapping(
+                self.configuration["spec"] | {"max_correction_rounds": 2}
+            ),
+            producer_profile_name="Producer",
+            reviewer_profile_name="Reviewer",
+            created_by=self.operator["id"],
+        )
+        self.assertEqual(alternate["version"], self.configuration["version"])
+        approved = self.approved()
+        with self.assertRaisesRegex(ConflictError, "approved work plan"):
+            self.start(configuration_name="alternate")
+        self.assert_no_execution()
+        self.assertEqual(self.start()["plan_binding"]["selection_id"], approved["id"])
+
+    def test_planner_revision_invalidates_approved_admission(self) -> None:
+        approved = self.approved()
+        self.database.add_agent_profile_version(
+            name="Planner",
+            spec=AgentProfileSpec.from_mapping(
+                self.planner["spec"] | {"image": "planner@sha256:def"}
+            ),
+            krab_identity_id=self.planner_identity["id"],
+            created_by=self.operator["id"],
+        )
+        current = self.current(approved)
+        self.assertFalse(current["approval_effective"])
+        self.assertEqual(
+            current["current_disposition"], approved["current_disposition"]
+        )
+        with self.assertRaisesRegex(ConflictError, "planner profile changed"):
+            self.start()
+        self.assert_no_execution()
+
+    def test_historical_approval_survives_disposition_grant_revocation(self) -> None:
+        approved = self.approved()
+        self.database.set_work_planning_authority(
+            project_key="planning-execution",
+            user_handle=self.operator["handle"],
+            can_select=True,
+            can_disposition=False,
+            expected_version=1,
+            changed_by=self.operator["id"],
+        )
+        self.assertTrue(self.current(approved)["approval_effective"])
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE users SET active = 0 WHERE id = ?", (self.operator["id"],)
+            )
+        # A different, active operator starts work on the signed-off inputs.
+        execution = self.start()
+        self.assertEqual(
+            execution["plan_binding"]["disposition_id"],
+            approved["current_disposition"]["id"],
+        )
+        self.assertEqual(self.create_producer(execution)["state"], "queued")
+
     def test_newer_selection_never_falls_back_to_a_previous_approval(self) -> None:
         self.approved()
         self.select(source_revision="b" * 40, idempotency_key="superseding")
@@ -190,6 +255,61 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             )
         self.assertEqual(self.database.get_run(run["id"])["state"], "queued")
 
+    def set_project_active(self, active: bool) -> None:
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE projects SET active = ? WHERE id = ?",
+                (int(active), self.project["id"]),
+            )
+
+    def test_inactive_project_blocks_queued_producer(self) -> None:
+        self.approved()
+        execution = self.start()
+        run = self.create_producer(execution)
+        self.set_project_active(False)
+        self.database = Database(self.database_path)
+        with self.assertRaisesRegex(ConflictError, "approved work plan"):
+            self.database.begin_run_attempt(
+                run["id"],
+                owner_id="producer",
+                expected_run_version=run["version"],
+                runtime_adapter="command",
+            )
+        self.assertEqual(self.database.get_run(run["id"]), run)
+        blocked = self.database.get_workflow_execution(execution["id"])
+        self.assertTrue(blocked["plan_blocker"])
+        self.assertEqual(blocked["plan_binding"], execution["plan_binding"])
+
+    def test_inactive_project_blocks_prepared_launch(self) -> None:
+        self.approved()
+        run = self.create_producer(self.start())
+        attempt = self.database.begin_run_attempt(
+            run["id"],
+            owner_id="producer",
+            expected_run_version=run["version"],
+            runtime_adapter="command",
+        )
+        self.set_project_active(False)
+        with self.assertRaisesRegex(ConflictError, "approved work plan"):
+            self.launch_producer(attempt)
+        self.assertEqual(self.database.get_run_attempt(attempt["id"]), attempt)
+        self.set_project_active(True)
+        self.assertEqual(self.launch_producer(attempt)["state"], "running")
+
+    def launch_producer(
+        self, attempt: dict[str, Any], source: str | None = None
+    ) -> dict[str, Any]:
+        return self.database.start_run_attempt(
+            attempt["id"],
+            owner_id="producer",
+            expected_attempt_version=attempt["version"],
+            expected_run_version=attempt["run_version"],
+            source_revision=self.SOURCE_REVISION if source is None else source,
+            container_id="producer-container",
+            container_name="producer",
+            image_id="producer-image",
+        )
+
     def test_preparing_producer_cannot_switch_source_at_launch(self) -> None:
         self.approved()
         run = self.create_producer(self.start())
@@ -200,21 +320,9 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             runtime_adapter="command",
         )
 
-        def launch(source: str) -> dict[str, Any]:
-            return self.database.start_run_attempt(
-                attempt["id"],
-                owner_id="producer",
-                expected_attempt_version=attempt["version"],
-                expected_run_version=attempt["run_version"],
-                source_revision=source,
-                container_id="producer-container",
-                container_name="producer",
-                image_id="producer-image",
-            )
-
         with self.assertRaisesRegex(ConflictError, "source revision"):
-            launch("b" * 40)
-        self.assertEqual(launch(self.SOURCE_REVISION)["state"], "running")
+            self.launch_producer(attempt, "b" * 40)
+        self.assertEqual(self.launch_producer(attempt)["state"], "running")
 
     def test_manual_preparation_rechecks_the_work_item_version(self) -> None:
         self.approved()
@@ -387,25 +495,13 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         )
         self.change_project_context()
         with self.assertRaisesRegex(ConflictError, "project context changed"):
-            self.database.start_run_attempt(
-                attempt["id"],
-                owner_id="producer",
-                expected_attempt_version=attempt["version"],
-                expected_run_version=attempt["run_version"],
-                source_revision=self.SOURCE_REVISION,
-                container_id="producer-container",
-                container_name="producer",
-                image_id="producer-image",
-            )
+            self.launch_producer(attempt)
         self.assertEqual(self.database.get_run(run["id"])["state"], "preparing")
 
-    def test_gateway_distinguishes_plan_identity_from_planner_text(self) -> None:
-        approved = self.approved()
-        execution = self.start()
-        run = self.create_producer(execution)
+    def describe_producer(self, run_id: str) -> dict[str, Any]:
         gateway = RunGateway(
             ControlPlane(self.database),
-            run["id"],
+            run_id,
             capabilities=(GatewayCapability.RUN_DESCRIBE,),
             credential_names=(),
         )
@@ -418,6 +514,13 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             }
         )
         self.assertTrue(description["ok"], description)
+        return description
+
+    def test_gateway_distinguishes_plan_identity_from_planner_text(self) -> None:
+        approved = self.approved()
+        execution = self.start()
+        run = self.create_producer(execution)
+        description = self.describe_producer(run["id"])
         assignment = description["result"]["workflow_assignment"]
         self.assertEqual(assignment["plan_binding"], execution["plan_binding"])
         self.assertEqual(assignment["approved_plan"], approved["current_plan"]["plan"])
@@ -432,6 +535,34 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             fields.get("/result/workflow_assignment/approved_plan"), "untrusted_content"
         )
         self.assertIn("workflow_assignment.approved_plan", BOOTSTRAP_PROMPT)
+
+    def test_migrated_inflight_producer_describes_no_plan(self) -> None:
+        approved = self.approved()
+        execution = self.start()
+        producer = self.create_producer(execution)
+        preparing = self.database.begin_run_attempt(
+            producer["id"],
+            owner_id="producer",
+            expected_run_version=producer["version"],
+            runtime_adapter="command",
+        )
+        running = self.launch_producer(preparing)
+        # Recreate the v58 layout with an existing run and a matching approval.
+        # Neither the selection nor the event log can supply a missing binding.
+        with self.database.connect() as connection:
+            connection.executescript(
+                "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
+            )
+        self.database = Database(self.database_path)
+        self.database.initialize()
+        self.assertTrue(self.current(approved)["approval_effective"])
+        description = self.describe_producer(producer["id"])
+        assignment = description["result"]["workflow_assignment"]
+        self.assertEqual(assignment["execution_id"], execution["id"])
+        self.assertEqual(assignment["role"], "producer")
+        self.assertIsNone(assignment["plan_binding"])
+        self.assertIsNone(assignment["approved_plan"])
+        self.assertEqual(self.database.get_run_attempt(running["id"]), running)
 
     def test_preexisting_workflow_cannot_inherit_approval_on_migration(self) -> None:
         # Schema 58 has the selection and disposition but no workflow binding.
@@ -502,8 +633,37 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
                 runtime_adapter="command",
             )
 
+        self.assertEqual(self.database.get_run(producer["id"]), producer)
+        stopped = self.database.request_run_cancellation(
+            producer["id"],
+            requested_by=self.other["id"],
+            expected_run_version=producer["version"],
+            reason="Retire cancelled workflow's queue entry.",
+        )
+        self.assertEqual(stopped["state"], "cancelled")
+
+    def test_cancelled_execution_does_not_consume_current_approval(self) -> None:
+        self.approved()
+        first = self.start()
+        self.database.cancel_workflow_execution(
+            first["id"],
+            expected_version=first["version"],
+            cancelled_by=self.other["id"],
+            reason="Stop this execution only.",
+        )
+        self.assertEqual(self.start()["state"], "cancelled")
+        second = self.start(idempotency_key="fresh-execution")
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual(second["plan_binding"], first["plan_binding"])
+        self.assertEqual(second["state"], "active")
+
     def test_migrated_approval_waits_for_both_artifact_authors(self) -> None:
-        path = self.root / "two-authors.db"
+        for last in ("attempt_id", "plan_attempt_id"):
+            with self.subTest(last_author=last):
+                self.check_migrated_authors(last)
+
+    def check_migrated_authors(self, last: str) -> None:
+        path = self.root / f"two-authors-{last}.db"
         legacy = build_schema_57_planning_database(path, plan_by_second_run=True)
         database = Database(path)
         database.initialize()
@@ -524,7 +684,9 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
                 idempotency_key="migrated-plan-start",
             )
 
-        for attempt_id in (legacy["plan_attempt_id"], legacy["attempt_id"]):
+        first = "attempt_id" if last == "plan_attempt_id" else "plan_attempt_id"
+        self.assertNotEqual(legacy[first], legacy[last])
+        for attempt_id in (legacy[first], legacy[last]):
             with (
                 self.subTest(attempt_id=attempt_id),
                 self.assertRaisesRegex(ConflictError, "approved work plan"),

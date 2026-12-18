@@ -50,11 +50,20 @@ environment and role versions. Both artifact authors must have succeeded,
 including on older records where the readiness and plan runs could differ.
 A replay with the original idempotency key returns the original execution.
 
+MGB checks the approver's authority when recording the decision. Removing
+that grant or deactivating the approver later leaves the recorded decision
+in force for its original inputs. Cancelling a workflow stops that execution
+only. A new start with a fresh idempotency key may reuse the same approval
+while it remains current.
+
 Approval must remain current through delivery. MGB checks the bound selection
 when queuing, replacing, admitting and starting producers and reviewers,
-including manual starts. A producer retry must keep the configured profile
-and stay in the current build round. A correction uses the immediately
-preceding candidate as its source while retaining the original plan.
+including manual starts. Deactivating the project blocks launch even if the
+run is already queued or preparing. A producer retry must keep the configured
+profile and stay in the current build round. When the owner continues a
+failed review, the replacement reviewer keeps the original gate, candidate
+head and review round. A correction uses the immediately preceding candidate
+as its source while retaining the original plan.
 
 Each writer checks approval again before accepting a new candidate, creating
 or binding its gate, advancing the workflow, granting landing authority or
@@ -69,6 +78,15 @@ control room flags `workflow.plan_blocked`. For an activated workflow the
 owner sees `work_plan_blocked` unless a ruling or target hold takes priority.
 Cancel the stale execution and replan before starting a new one. Earlier
 unbound executions remain readable and cannot advance under a later approval.
+
+Cancellation and plan changes block launch but can leave a queued run in
+the supervisor's queue. To retire it, check its current version with
+`magic-glass-box run show` and cancel the run separately.
+
+```sh
+magic-glass-box run cancel "$run_id" --expected-version "$run_version" \
+  --requested-by "$operator" --reason "Retire queued work for cancelled workflow"
+```
 
 MGB cannot withdraw commands already handed to an operator or undo an
 external request already dispatched. Stop using any outstanding manual

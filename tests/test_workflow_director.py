@@ -7332,6 +7332,112 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(stopped["rulings"], [])
         self.assertEqual(stopped["stage"], "build")
 
+    def open_reviewer_failure(
+        self,
+    ) -> tuple[
+        dict[str, object], dict[str, object], dict[str, object], dict[str, object]
+    ]:
+        execution, _, _ = self.start_activated_provider_execution(
+            external_id="reviewer-failure-retry"
+        )
+        review, gate, reviewer = self.drive_build_to_review(
+            execution, before="base\n", after="candidate\n"
+        )
+        self.finish_run(
+            reviewer,
+            source_revision=reviewer["source_revision"],
+            before="candidate\n",
+            after="candidate\n",
+            exit_code=17,
+        )
+        self.assertTrue(
+            self.director().advance(review["id"], expected_version=review["version"])
+        )
+        stopped = self.database.get_workflow_execution(execution["id"])
+        (ruling,) = stopped["rulings"]
+        self.assertEqual(
+            (ruling["kind"], ruling["policy_id"], ruling["run_id"]),
+            ("reviewer_failed", gate["policy_id"], reviewer["id"]),
+        )
+        return stopped, gate, reviewer, ruling
+
+    def test_failed_reviewer_can_retry_the_same_gate_after_owner_ruling(self) -> None:
+        execution, gate, reviewer, ruling = self.open_reviewer_failure()
+        original = self.database.get_run_execution(reviewer["id"])
+        resolved = self.database.resolve_workflow_ruling(
+            ruling["id"],
+            expected_version=ruling["version"],
+            decision="continue",
+            resolved_by=self.user["id"],
+        )
+        reopened = Database(self.database.path)
+        with self.assertRaisesRegex(ConflictError, "not open"):
+            reopened.resolve_workflow_ruling(
+                ruling["id"],
+                expected_version=resolved["version"],
+                decision="continue",
+                resolved_by=self.user["id"],
+            )
+        self.assertEqual(len(reopened.list_workflow_runs(execution["id"])), 3)
+        self.assertEqual(reopened.get_workflow_gate(execution["id"], 0), gate)
+        successor = reopened.find_workflow_run(execution["id"], 0, "reviewer")
+        self.assertNotEqual(successor["id"], reviewer["id"])
+        self.assertEqual(
+            (
+                successor["predecessor_run_id"],
+                successor["replacement_kind"],
+                successor["state"],
+            ),
+            (reviewer["id"], "retry", "queued"),
+        )
+        retry = reopened.get_run_execution(successor["id"])
+        self.assertEqual(retry["review_assignment"]["policy_id"], gate["policy_id"])
+        self.assertEqual(retry["review_assignment"], original["review_assignment"])
+        self.assertEqual(
+            retry["source_revision"], original["review_assignment"]["head_revision"]
+        )
+        assignment = retry["workflow_assignment"]
+        self.assertEqual(assignment["plan_binding"], execution["plan_binding"])
+        self.assertEqual(
+            (assignment["role"], assignment["stage"], assignment["correction_round"]),
+            ("reviewer", "review", 0),
+        )
+        (wake,) = reopened.list_workflow_manual_wakes(run_id=successor["id"])
+        self.assertEqual(wake["state"], "requested")
+        attempt = self.finish_run(
+            successor,
+            source_revision=reviewer["source_revision"],
+            before="candidate\n",
+            after="candidate\n",
+            review_outcome="approved",
+        )
+        verdict = reopened.get_typed_review_verdict(gate["policy_id"], successor["id"])
+        self.assertEqual(verdict["reviewer_attempt_id"], attempt["id"])
+
+    def test_reviewer_retry_refuses_stale_approval_without_resolving_ruling(
+        self,
+    ) -> None:
+        execution, gate, reviewer, ruling = self.open_reviewer_failure()
+        runs = self.database.list_workflow_runs(execution["id"])
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.resolve_workflow_ruling(
+                ruling["id"],
+                expected_version=ruling["version"],
+                decision="continue",
+                resolved_by=self.user["id"],
+            )
+        reopened = Database(self.database.path)
+        self.assertEqual(
+            reopened.get_workflow_execution(execution["id"])["rulings"], [ruling]
+        )
+        self.assertEqual(reopened.get_workflow_gate(execution["id"], 0), gate)
+        self.assertEqual(reopened.list_workflow_runs(execution["id"]), runs)
+        self.assertEqual(
+            reopened.find_workflow_run(execution["id"], 0, "reviewer")["id"],
+            reviewer["id"],
+        )
+
     def test_failed_or_silent_reviewer_opens_the_exact_ruling(self) -> None:
         cases = (
             ("failed", 17, "reviewer_failed"),
