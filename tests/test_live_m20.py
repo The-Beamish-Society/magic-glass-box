@@ -140,33 +140,42 @@ class PlannerTests(unittest.TestCase):
         }
         with self.assertRaises(RuntimeError):
             proof.require_decision(row, "changes_requested", 1)
-        row.update(
-            state="changes_requested",
-            current_disposition={
-                "decision": "changes_requested",
-                "plan_id": "p1",
+        for sequence, decision, other in (
+            (1, "changes_requested", "approved"),
+            (2, "approved", "changes_requested"),
+        ):
+            plan = {"sequence": sequence, "id": f"p{sequence}"}
+            recorded = {
+                "decision": decision,
+                "plan_id": plan["id"],
                 "recorded_by": "owner",
-            },
-        )
-        proof.require_decision(row, "changes_requested", 1)
-        with self.assertRaises(RuntimeError):
-            proof.require_decision(row, "approved", 2)
-        row.update(
-            state="approved",
-            current_plan={"sequence": 2, "id": "p2"},
-            current_disposition={
-                "decision": "approved",
-                "plan_id": "p2",
-                "recorded_by": "owner",
-            },
-        )
-        with self.assertRaises(RuntimeError):
-            proof.require_decision(row, "approved", 2)
-        row["approval_effective"] = True
-        proof.require_decision(row, "approved", 2)
-        row["stale_reasons"] = ["project_context"]
-        with self.assertRaises(RuntimeError):
-            proof.require_decision(row, "approved", 2)
+            }
+            valid = row | {
+                "state": decision,
+                "current_plan": plan,
+                "current_disposition": recorded,
+                "approval_effective": decision == "approved",
+            }
+            proof.require_decision(valid, decision, sequence)
+            for change in (
+                {"state": other},
+                {"stale_reasons": ["project_context"]},
+                {"approval_effective": not valid["approval_effective"]},
+                {"current_plan": None},
+                {"current_plan": plan | {"sequence": sequence + 1}},
+                {"current_disposition": None},
+                {"current_disposition": recorded | {"recorded_by": "planner"}},
+                {"current_disposition": recorded | {"plan_id": "another-plan"}},
+                {"current_disposition": recorded | {"decision": other}},
+            ):
+                with (
+                    self.subTest(decision=decision, change=change),
+                    self.assertRaisesRegex(
+                        RuntimeError,
+                        f"owner's {decision} decision on current plan {sequence}",
+                    ),
+                ):
+                    proof.require_decision(valid | change, decision, sequence)
 
     def test_evidence_requires_exact_binding_head_and_separate_maintainer_gate(self):
         binding = {"plan_id": "plan", "plan_sha256": "a" * 64}
@@ -194,6 +203,18 @@ class PlannerTests(unittest.TestCase):
             for kind in ("local_validation", "independent_review")
         ]
         proof.verify_evidence(binding, candidate, readiness, evidence)
+        for foreign in (
+            None,
+            binding | {"plan_id": "other"},
+            binding | {"plan_sha256": "c" * 64},
+        ):
+            with (
+                self.subTest(binding=foreign),
+                self.assertRaisesRegex(RuntimeError, "candidate lost plan approval"),
+            ):
+                proof.verify_evidence(
+                    binding, candidate | {"plan_binding": foreign}, readiness, evidence
+                )
         for change in (
             {"outcome": "failed"},
             {"candidate_id": "other"},
@@ -206,6 +227,21 @@ class PlannerTests(unittest.TestCase):
                 )
         with self.assertRaises(RuntimeError):
             proof.verify_evidence(binding, candidate, readiness, evidence[:1])
+        with self.assertRaisesRegex(RuntimeError, "one independent review"):
+            proof.verify_evidence(binding, candidate, readiness, [evidence[0]] * 2)
+        for gate in readiness["gates"]:
+            gates = [
+                g | {"state": "failed"} if g is gate else g for g in readiness["gates"]
+            ]
+            with (
+                self.subTest(gate=gate),
+                self.assertRaisesRegex(
+                    RuntimeError, "maintainer review must remain pending"
+                ),
+            ):
+                proof.verify_evidence(
+                    binding, candidate, readiness | {"gates": gates}, evidence
+                )
         with self.assertRaises(RuntimeError):
             proof.verify_evidence(
                 binding, candidate, readiness | {"ready": True}, evidence

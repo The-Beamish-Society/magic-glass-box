@@ -9,7 +9,7 @@ from unittest import TestCase
 from jsonschema import Draft202012Validator
 
 from magic_glass_box.cli import build_parser, main
-from magic_glass_box.domain import ValidationError
+from magic_glass_box.domain import ValidationError, canonical_json
 from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
 from magic_glass_box.work_planning import WorkPlanDisposition
@@ -292,19 +292,24 @@ class ExtensionProjectionTests(PlanningWriterFixture):
 
 
 class DispositionContractTests(TestCase):
+    def setUp(self):
+        repo = Path(__file__).resolve().parents[1]
+        self.schema = json.loads(
+            (repo / "schemas/work-plan-disposition-v1.schema.json").read_text()
+        )
+        self.example = json.loads(
+            (repo / "examples/work-plan-disposition.json").read_text()
+        )
+
     def test_list_defaults_to_a_bounded_project_query(self):
         args = build_parser().parse_args(["planning", "list", "--project", "labels"])
         self.assertEqual(args.limit, 100)
         self.assertIsNone(args.state)
 
     def test_published_disposition_and_runtime_agree_on_structural_boundaries(self):
-        repo = Path(__file__).resolve().parents[1]
-        schema = json.loads(
-            (repo / "schemas/work-plan-disposition-v1.schema.json").read_text()
-        )
-        Draft202012Validator.check_schema(schema)
-        validator = Draft202012Validator(schema)
-        example = json.loads((repo / "examples/work-plan-disposition.json").read_text())
+        Draft202012Validator.check_schema(self.schema)
+        validator = Draft202012Validator(self.schema)
+        example = self.example
         self.assertEqual(example["decision"], "changes_requested")
         for valid in (example, example | {"decision": "approved", "details": []}):
             validator.validate(valid)
@@ -331,3 +336,41 @@ class DispositionContractTests(TestCase):
                 self.assertFalse(validator.is_valid(invalid))
                 with self.assertRaises(ValidationError):
                     WorkPlanDisposition.from_mapping(invalid)
+
+    def test_disposition_utf8_annotations_match_multibyte_field_limits(self):
+        fields = self.schema["properties"]
+        for name, field, limit in (
+            ("summary", fields["summary"], 8192),
+            ("details", fields["details"]["items"], 2048),
+        ):
+            with self.subTest(field=name):
+                self.assertEqual(field["x-max-utf8-bytes"], limit)
+                text = "é" * (limit // 2)
+                self.assertEqual(len(text.encode()), limit)
+                valid = self.example | {name: text if name == "summary" else [text]}
+                self.assertEqual(
+                    WorkPlanDisposition.from_mapping(valid).to_dict(), valid
+                )
+                over = text + "x"
+                invalid = self.example | {name: over if name == "summary" else [over]}
+                with self.assertRaisesRegex(
+                    ValidationError, f"exceeds {limit} UTF-8 bytes"
+                ):
+                    WorkPlanDisposition.from_mapping(invalid)
+
+    def test_disposition_canonical_limit_includes_json_escaping_and_utf8(self):
+        limit = self.schema["x-max-canonical-utf8-bytes"]
+        self.assertEqual(limit, 24576)
+        document = self.example | {
+            "summary": "",
+            "details": [f'Change "{i}"\n' + "é" * 990 for i in range(10)],
+        }
+        document["summary"] = "s" * (limit - len(canonical_json(document).encode()))
+        self.assertEqual(len(canonical_json(document).encode()), limit)
+        self.assertEqual(WorkPlanDisposition.from_mapping(document).to_dict(), document)
+        document["summary"] += "x"
+        self.assertEqual(len(canonical_json(document).encode()), limit + 1)
+        with self.assertRaisesRegex(
+            ValidationError, "disposition exceeds 24576 UTF-8 bytes"
+        ):
+            WorkPlanDisposition.from_mapping(document)
