@@ -261,13 +261,26 @@ def _krab_object(value: object) -> object:
     return value
 
 
+# JSON already escapes C0. Keep ordinary Unicode readable while exposing DEL,
+# C1, line separators and bidi controls in text an operator may review.
+_TERMINAL_ESCAPES = {
+    code: f"\\u{code:04x}"
+    for code in (
+        *range(0x7F, 0xA0),
+        0x061C,
+        0x200E,
+        0x200F,
+        *range(0x2028, 0x202F),
+        *range(0x2066, 0x206A),
+    )
+}
+
+
 def _emit(value: object, *, stream: Any | None = None) -> None:
     if stream is None:
         stream = sys.stdout
-    print(
-        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True),
-        file=stream,
-    )
+    document = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    print(document.translate(_TERMINAL_ESCAPES), file=stream)
 
 
 def build_parser() -> argparse.ArgumentParser:

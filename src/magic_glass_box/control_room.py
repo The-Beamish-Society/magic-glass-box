@@ -820,9 +820,8 @@ class ControlRoom:
         result = []
         for row in rows:
             # Keep stale-pin and responsibility checks in the same read snapshot.
-            selection = self.database._planning_selection_record(  # noqa: SLF001
-                connection,
-                self.database._planning_selection_row(connection, row["id"]),  # noqa: SLF001
+            selection = self.database._read_planning_selection(  # noqa: SLF001
+                connection, row["id"]
             )
             result.append(
                 {**planning_summary(selection), "historical": not row["current"]}

@@ -2177,9 +2177,17 @@ class WorkPlanningStorage:
     def get_work_planning_selection(self, selection_id: str) -> dict[str, Any]:
         selection_id = require_string(selection_id, field="selection_id", max_bytes=64)
         with self._read_snapshot() as connection:
-            row = self._planning_selection_row(connection, selection_id)
-            result = self._planning_selection_record(connection, row)
-        return result
+            return self._read_planning_selection(connection, selection_id)
+
+    def _read_planning_selection(
+        self, connection: sqlite3.Connection, selection_id: str
+    ) -> dict[str, Any]:
+        row = self._planning_selection_row(connection, selection_id)
+        try:
+            return self._planning_selection_record(connection, row)
+        except StorageError as exc:
+            # Keep the snapshot all-or-nothing and identify the failing record.
+            raise StorageError(f"planning selection {selection_id}: {exc}") from exc
 
     def _planning_selection_record(
         self, connection: sqlite3.Connection, row: sqlite3.Row
@@ -2465,9 +2473,5 @@ class WorkPlanningStorage:
                     (project["id"], state, limit),
                 ).fetchall()
             return [
-                self._planning_selection_record(
-                    connection,
-                    self._planning_selection_row(connection, item["id"]),
-                )
-                for item in rows
+                self._read_planning_selection(connection, item["id"]) for item in rows
             ]

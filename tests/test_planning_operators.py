@@ -13,7 +13,11 @@ from magic_glass_box.domain import ValidationError, canonical_json
 from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
 from magic_glass_box.work_planning import WorkPlanDisposition
-from tests.planning_execution_helpers import PlanningExecutionFixture, plan_value
+from tests.planning_execution_helpers import (
+    PlanningExecutionFixture,
+    plan_value,
+    readiness_value,
+)
 from tests.test_work_planning_rulings import PlanningWriterFixture
 
 
@@ -129,6 +133,55 @@ class PlanningOperatorTests(PlanningExecutionFixture):
             "--spec",
             str(self.root / "decision.json"),
         ]
+
+    def test_show_escapes_terminal_controls_without_changing_the_reviewed_text(self):
+        selected = self.select()
+        _, run, _ = self.start_planner_attempt(selected)
+        controls = (
+            "".join(map(chr, range(0x7F, 0xA0)))
+            + "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e"
+            + "\u2066\u2067\u2068\u2069"
+        )
+        prose = "café 東京 " + controls + r" literal \u202e"
+        self.gateway(run).handle(
+            {
+                "version": 1,
+                "request_id": "request-visible-controls",
+                "operation": "planning.readiness.submit",
+                "payload": {
+                    "assessment": readiness_value(rationale=prose),
+                    "idempotency_key": "visible-controls",
+                },
+            }
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(
+                ["--db", str(self.database_path), "planning", "show", selected["id"]]
+            )
+        self.assertEqual(code, 0)
+        raw = out.getvalue()
+        self.assertEqual(json.loads(raw)["readiness"]["assessment"]["rationale"], prose)
+        self.assertIn("café 東京", raw)
+        self.assertFalse(set(controls).intersection(raw))
+        self.assertIn(r"\u202e", raw)
+        self.assertIn(r"\u009b", raw)
+        self.assertIn(r"literal \\u202e", raw)
+
+    def test_cli_accepts_a_valid_decision_larger_than_the_encoded_browser_form(self):
+        _, selection = self.drive_to_planned()
+        decision = dict(
+            schema_version=1,
+            decision="changes_requested",
+            summary="é" * 3600,
+            details=["First\u2028second"],
+        )
+        (self.root / "decision.json").write_text(
+            json.dumps(decision, ensure_ascii=False)
+        )
+        self.assertEqual(
+            self.cli(*self.disposition_args(selection))["disposition"], decision
+        )
 
     def test_examine_one_plan_but_keep_the_project_list_redacted_and_bounded(self):
         _, selection = self.drive_to_planned()

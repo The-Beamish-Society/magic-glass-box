@@ -49,7 +49,12 @@ magic-glass-box --db "$db" planning show "$selection"
 The list defaults to 100 entries and accepts 1 through 100. Omit `--state` to
 see every state. The [control room](control-room.md) and list omit artifact
 text. The detail command returns readiness, plans, feedback, rulings, runs and
-events. Treat planner text as untrusted. Check `responsibility.next_action`
+events. Treat planner text as untrusted. CLI JSON escapes terminal controls,
+bidirectional formatting marks and Unicode line separators. Parsing the JSON
+restores the original text, so review the escaped output before passing it
+through tools that render those characters literally.
+
+Check `responsibility.next_action`
 for `disposition_current_plan`, then review `current_plan.plan` against the
 brief and charter. Keep the selection `version`, `plan_id` and `plan_sha256`
 from that read. The selection's own `content_sha256` identifies a different
@@ -61,6 +66,10 @@ at least one actionable detail. For approval use `"decision": "approved"`
 and a nonblank summary. An empty details array is allowed for approval.
 The runtime enforces 8,192 UTF-8 bytes for the summary, up to 32 distinct
 nonblank details of 2,048 bytes each and 24 KiB for the canonical document.
+The [browser form](control-room.md) also has a 16 KiB limit after URL
+encoding. A valid decision can exceed that transport limit. Use the CLI
+with the same selection version, plan ID and digest for large decisions.
+Each JSON array entry is one detail, including any embedded newlines.
 
 ```sh
 magic-glass-box --db "$db" planning disposition "$selection" \

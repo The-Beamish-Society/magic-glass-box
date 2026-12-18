@@ -188,6 +188,12 @@ Visible titles and every other rendered value are HTML-escaped. Errors returned
 to the browser do not include credential, filesystem, upstream, or cleanup
 details.
 
+If a stored plan cannot be read, the browser returns HTTP 503 for the
+snapshot. Run `control-room show` locally with the same database and history
+limit. The CLI identifies the affected selection on a planning storage
+error. The snapshot fails as a whole so that a missing ruling or approval
+cannot be mistaken for an empty queue.
+
 The browser gives Discovery its own table rather than presenting it as an
 implementation workflow. It renders only the bounded projection above; a
 pending `ASK_HUMAN` ruling is represented by disposition, evidence and
@@ -213,7 +219,7 @@ the URL.
 | Action | Contract |
 | --- | --- |
 | Select for planning | Pins the displayed item, thread and context. Supply an operator handle, planner profile, configuration name and version, and full source commit. |
-| Record plan decision | Review the plan with `planning show`, enter the reviewed SHA-256 and choose approval or changes requested. Give one requested change per line. The selection version and plan ID travel with the form. |
+| Record plan decision | Review the plan with `planning show`, enter the reviewed SHA-256 and choose approval or changes requested. Give one requested change per nonblank line. The selection version and plan ID travel with the form. |
 | Resolve planning ruling | The disposition owner can require a new selection, cancel planning or allow one final correction while the pins remain current and the extension is unused. A reason is required. |
 | Answer | Binds one operator-selected Krab response item to an open interaction under optimistic concurrency. The bound local user must still be active. The item is re-fetched and verified as a version-one `open.pending` item created after the question in the pinned project/session by the human sender for the agent recipient; its title and body are neither rendered nor retained. |
 | Cancel | Records an optimistic cancellation request. A queued or waiting run becomes terminal immediately without constructing a Docker runtime; an owned attempt lazily opens the coordinator and stops through its heartbeat path. |
@@ -221,6 +227,15 @@ the URL.
 | Reassign | Creates a queued successor to a terminal run with the same work identity and source but an explicitly selected profile's latest revision and current provider grants. |
 | Revoke | Revokes an active provider grant under optimistic concurrency; already-pinned runs observe the live kill switch. |
 | Reconcile | Recovers only expired or orphaned execution ownership using the existing lease-aware coordinator path. |
+
+The browser separates requested changes at CRLF, CR or LF. It skips
+whitespace-only lines and preserves the other lines exactly, including
+interior Unicode separators. A change request needs at least one detail.
+The 16 KiB form limit covers all URL-encoded fields, including hidden
+values. Non-ASCII text can expand significantly. For larger decisions or
+details containing newlines, use [`planning disposition` with a JSON
+file](work-planning.md#review-a-proposal). HTTP 413 leaves the decision
+unrecorded.
 
 Retry and reassignment never reopen or edit the predecessor. The predecessor's
 event stream records the successor ID and acting local user, and the successor

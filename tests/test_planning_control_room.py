@@ -1,19 +1,17 @@
 from __future__ import annotations
 
-import http.client
+import io
 import json
-import socket
-import threading
-from html.parser import HTMLParser
+from contextlib import closing, redirect_stderr, redirect_stdout
 from unittest.mock import patch
 from urllib.parse import urlencode
 
+from magic_glass_box.cli import main
 from magic_glass_box.control_room import ControlRoom
 from magic_glass_box.control_room_web import (
-    ControlRoomHTTPServer,
+    ACTION_FIELDS,
     _planning_sections,
     _render_control_room,
-    build_control_room_server,
 )
 from magic_glass_box.db import Database
 from magic_glass_box.service import ControlPlane
@@ -22,6 +20,7 @@ from tests.planning_execution_helpers import (
     UnusedCoordinator,
     plan_value,
 )
+from tests.test_control_room_web import ControlRoomConnection, ControlRoomHTMLParser
 
 
 class PlanningSnapshotTests(PlanningExecutionFixture):
@@ -40,10 +39,14 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
         page, _ = _render_control_room(
             snapshot, root="/", csrf_token="C" * 43, receipt=None
         )
-        actions = (
-            page.decode().split("<h2>Supervisor actions</h2>")[1].split("</section>")[0]
+        parser = ControlRoomHTMLParser()
+        parser.feed(page.decode())
+        parser.close()
+        self.assertEqual(parser.errors, [])
+        _, supervisor = parser.tables["Supervisor actions"]
+        self.assertEqual(
+            supervisor[:3], [action["id"], selected["id"], "planning.advance"]
         )
-        self.assertIn(f"<td>{selected['id']}</td><td>planning.advance</td>", actions)
         self.assertEqual(
             snapshot["summary"]["planning_selections"], {"total": 1, "selected": 1}
         )
@@ -150,21 +153,22 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
                 )
                 self.assertEqual(room["attention"], [])
 
-    def test_selection_form_filters_eligibility_and_escapes_the_imported_title(
-        self,
-    ):
+    def test_selection_form_skips_ineligible_items_and_escapes_the_imported_title(self):
         snapshot = self.snapshot()
         (item,) = snapshot["work_items"]
         (project,) = snapshot["projects"]
         item["untrusted_title"] = 'One <em>"item"</em> & more'
+        completed = item | {"id": "completed-item", "state": "completed"}
+        snapshot["work_items"] = [completed, item]
         html = "".join(_planning_sections(snapshot, "/", "test"))
-        self.assertIn('action="/actions/planning-select"', html)
+        self.assertEqual(html.count('action="/actions/planning-select"'), 1)
+        self.assertNotIn(completed["id"], html)
+        self.assertIn(f"<summary>{project['project_key']} · {item['id']} ·", html)
         self.assertIn(
             "<bdi>One &lt;em&gt;&quot;item&quot;&lt;/em&gt; &amp; more</bdi>", html
         )
         self.assertNotIn(item["untrusted_title"], html)
         for key, value in (
-            ("work_items", item | {"state": "completed"}),
             ("projects", project | {"active": False}),
             ("projects", project | {"context_version_id": None}),
             ("projects", project | {"project_key": "unrelated"}),
@@ -239,75 +243,26 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
         self.assertNotIn("Define the observable failure behavior.", json.dumps(room))
 
 
-class HiddenInputs(HTMLParser):
-    def __init__(self):
-        super().__init__()
-        self.forms = {}
-        self.current = None
-
-    def handle_starttag(self, tag, attrs):
-        fields = dict(attrs)
-        if tag == "form":
-            self.current = fields["action"].split("/")[-1]
-            self.forms[self.current] = {}
-        elif tag == "input" and self.current and fields.get("type") == "hidden":
-            self.forms[self.current][fields["name"]] = fields["value"]
-
-    def handle_endtag(self, tag):
-        if tag == "form":
-            self.current = None
-
-
 class PlanningBrowserTests(PlanningExecutionFixture):
     def setUp(self):
         super().setUp()
 
-        def server():
-            return build_control_room_server(
-                ControlPlane(self.database),
-                UnusedCoordinator(),
-                port=0,
-                history_limit=0,
-            )
-
-        self.in_process = False
-        try:
-            self.server = server()
-        except PermissionError:
-            # Restricted review hosts deny loopback listeners. Exercise the same
-            # HTTP parser, handler and database over connected local sockets.
-            with (
-                patch.object(ControlRoomHTTPServer, "server_bind"),
-                patch.object(ControlRoomHTTPServer, "server_activate"),
-            ):
-                self.server = server()
-            self.in_process = True
-            self.addCleanup(self.server.server_close)
-            return
-        thread = threading.Thread(
-            target=self.server.serve_forever,
-            kwargs={"poll_interval": 0.02},
-            daemon=True,
+        self.connection = ControlRoomConnection(
+            self, ControlPlane(self.database), UnusedCoordinator(), history_limit=0
         )
-        thread.start()
-        self.addCleanup(thread.join, 2)
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
+        self.server = self.connection.server
 
-    def request(self, action="", **fields):
-        con = http.client.HTTPConnection(self.server.authority, timeout=10)
-        self.addCleanup(con.close)
-        if self.in_process:
-            con.sock, peer = socket.socketpair()
-            con.sock.settimeout(10)
-            self.server.process_request(peer, ("127.0.0.1", 0))
+    def request(self, action="", *, headers_only=False, **fields):
+        con = self.connection
         path = self.server.root_path
         if action:
+            payload = urlencode(fields)
             con.request(
                 "POST",
                 path + "actions/" + action,
-                urlencode(fields),
+                None if headers_only else payload,
                 {
+                    "Content-Length": str(len(payload)),
                     "Content-Type": "application/x-www-form-urlencoded",
                     "Origin": self.server.origin,
                 },
@@ -322,11 +277,45 @@ class PlanningBrowserTests(PlanningExecutionFixture):
     def forms(self):
         status, body = self.request()
         self.assertEqual(status, 200, body)
-        parser = HiddenInputs()
+        parser = ControlRoomHTMLParser()
         parser.feed(body)
+        parser.close()
+        self.assertEqual(parser.errors, [])
         self.assertNotIn(plan_value()["scope"][0], body)
         self.assertNotIn("private owner text", body)
-        return parser.forms
+        result = {}
+        for form in parser.forms:
+            action = form["attributes"]["action"].split("/")[-1]
+            if not action.startswith("planning-"):
+                continue
+            self.assertEqual(form["attributes"]["method"], "post")
+            self.assertEqual(
+                form["text"][-1],
+                {
+                    "planning-select": "Select for planning",
+                    "planning-disposition": "Record decision",
+                    "planning-ruling": "Resolve ruling",
+                }[action],
+            )
+            controls = form["controls"]
+            self.assertCountEqual(
+                [attrs["name"] for _, attrs in controls if "name" in attrs],
+                ACTION_FIELDS[action],
+            )
+            choices = [attrs["value"] for tag, attrs in controls if tag == "option"]
+            if action == "planning-disposition":
+                self.assertEqual(choices, ["", "changes_requested", "approved"])
+            if action == "planning-ruling":
+                self.assertIn(
+                    choices,
+                    [["", "continue", "replan", "cancel"], ["", "replan", "cancel"]],
+                )
+            result[action] = {
+                attrs["name"]: attrs["value"]
+                for tag, attrs in controls
+                if tag == "input" and attrs.get("type") == "hidden"
+            }
+        return result
 
     def test_selection_form_pins_inputs_and_rejects_extra_fields_and_forged_actor(self):
         fields = self.forms()["planning-select"]
@@ -366,6 +355,23 @@ class PlanningBrowserTests(PlanningExecutionFixture):
     def test_plan_decision_needs_reviewed_digest_version_and_separate_actor(self):
         _, selection = self.drive_to_planned()
         fields = self.forms()["planning-disposition"]
+        _, body = self.request()
+        self.assertIn("<code>planning show SELECTION_ID</code>", body)
+        page = ControlRoomHTMLParser()
+        page.feed(body)
+        page.close()
+        header, row = page.tables["Work planning"]
+        displayed = dict(zip(header, row, strict=True))
+        plan = selection["current_plan"]
+        self.assertEqual(displayed["Selection"], selection["id"])
+        self.assertEqual(displayed["Work item"], selection["work_item_id"])
+        self.assertEqual(displayed["Version"], str(selection["version"]))
+        self.assertEqual(displayed["State"], "planned")
+        self.assertEqual(displayed["Readiness"], "work_ready")
+        self.assertEqual(displayed["Plan revision"], str(plan["sequence"]))
+        self.assertEqual(displayed["Plan SHA-256"], plan["content_sha256"])
+        self.assertEqual(displayed["Effective"], "no")
+        self.assertEqual(displayed["Next action"], "disposition_current_plan")
         self.assertNotIn("plan_sha256", fields)
         self.assertEqual(fields["plan_id"], selection["current_plan"]["id"])
         fields.update(
@@ -392,6 +398,123 @@ class PlanningBrowserTests(PlanningExecutionFixture):
         feedback = self.current(selection)["current_disposition"]["disposition"]
         self.assertEqual(feedback["details"], ["First fix", "Second fix"])
         self.assertEqual(feedback["summary"], "private owner text")
+
+    def test_details_split_only_on_browser_newlines_and_skip_blank_lines(self):
+        _, selection = self.drive_to_planned()
+        fields = self.forms()["planning-disposition"]
+        fields.update(
+            requested_by="operator",
+            plan_sha256=selection["current_plan"]["content_sha256"],
+            decision="changes_requested",
+            summary="private owner text",
+        )
+        for invalid in (" \t\r\n\n ", "duplicate\nduplicate", "x" * 2049):
+            with self.subTest(length=len(invalid)):
+                status, body = self.request(
+                    "planning-disposition", **fields, details=invalid
+                )
+                self.assertEqual(status, 400)
+                self.assertIn("distinct", body)
+                self.assertIn("nonblank", body)
+                self.assertNotIn("private owner text", body)
+                self.assertEqual(self.current(selection), selection)
+        single = "First\u2028second\u2029third\x85fourth\v\f\x1c\x1d\x1eend"
+        details = f"\r\n  One  \r\n \t\r\n{single}\rThree\nFour\n  "
+        status, _ = self.request("planning-disposition", **fields, details=details)
+        self.assertEqual(status, 303)
+        saved = self.current(selection)["current_disposition"]["disposition"]
+        self.assertEqual(saved["details"], ["  One  ", single, "Three", "Four"])
+
+    def test_large_encoded_decision_explains_cli_alternative_and_leaves_no_record(self):
+        _, selection = self.drive_to_planned()
+        fields = self.forms()["planning-disposition"]
+        fields.update(
+            requested_by="operator",
+            plan_sha256=selection["current_plan"]["content_sha256"],
+            decision="changes_requested",
+            summary="é" * 3600,
+            details="First\u2028second",
+        )
+        self.assertGreater(len(urlencode(fields)), 16 * 1024)
+        # Require rejection on Content-Length alone. An oversized body must
+        # never be needed, even when the sender has yet to transmit a byte.
+        status, error = self.request(
+            "planning-disposition", headers_only=True, **fields
+        )
+        self.assertEqual(status, 413)
+        self.assertEqual(self.current(selection), selection)
+        self.assertNotIn(fields["csrf_token"], error)
+        self.assertNotIn("é", error)
+        _, page = self.request()
+        form = page.split("actions/planning-disposition", 1)[1].split("</form>", 1)[0]
+        for text in (form, error):
+            with self.subTest(form=text is form):
+                self.assertIn("16 KiB", text)
+                self.assertIn("planning disposition", text)
+                self.assertIn("--spec", text)
+        self.assertIn("blank lines", form)
+
+    def test_encoded_decision_at_the_limit_is_accepted_but_one_more_byte_is_not(self):
+        _, selection = self.drive_to_planned()
+        fields = self.forms()["planning-disposition"]
+        changes = [f"{i}." + "x" * 1350 for i in range(7)]
+        fields.update(
+            requested_by="operator",
+            plan_sha256=selection["current_plan"]["content_sha256"],
+            decision="changes_requested",
+            summary="",
+            details="\r\n".join(changes),
+        )
+        fields["summary"] = "s" * (16384 - len(urlencode(fields)))
+        self.assertEqual(len(urlencode(fields)), 16384)
+        over = fields | {"summary": fields["summary"] + "x"}
+        self.assertEqual(len(urlencode(over)), 16385)
+        try:
+            status, _ = self.request("planning-disposition", headers_only=True, **over)
+        except TimeoutError:
+            self.fail("Expected HTTP 413 without waiting for an oversized body")
+        self.assertEqual(status, 413)
+        self.assertEqual(self.current(selection), selection)
+        self.assertEqual(self.request("planning-disposition", **fields)[0], 303)
+        saved = self.current(selection)["current_disposition"]["disposition"]
+        self.assertEqual(saved["summary"], fields["summary"])
+        self.assertEqual(saved["details"], changes)
+
+    def test_unreadable_plan_blocks_snapshot_and_names_selection_only_in_local_cli(
+        self,
+    ):
+        _, selection = self.drive_to_planned()
+        other = self.select_other_work_item("other-readable-item")
+        self.assertEqual(self.request()[0], 200)
+        # Simulate a damaged record in this disposable fixture only.
+        with closing(self.database.connect()) as connection:
+            connection.execute("DROP TRIGGER work_plan_immutable_update")
+            connection.execute(
+                "UPDATE work_plans SET plan_json = ? WHERE selection_id = ?",
+                ('{"private":"damaged plan"}', selection["id"]),
+            )
+            connection.commit()
+        status, body = self.request()
+        self.assertEqual(status, 503)
+        self.assertNotIn("damaged plan", body)
+        self.assertNotIn(selection["id"], body)
+        self.assertEqual(self.current(other)["state"], "selected")
+        for args in (
+            ["control-room", "show"],
+            ["planning", "list", "--project", "planning-execution"],
+            ["planning", "show", selection["id"]],
+        ):
+            with self.subTest(args=args):
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = main(["--db", str(self.database_path), *args])
+                self.assertEqual((code, out.getvalue()), (2, ""))
+                error = json.loads(err.getvalue())["error"]
+                self.assertEqual(error["type"], "StorageError")
+                self.assertIn(selection["id"], error["message"])
+                self.assertIn("stored work plan is invalid", error["message"])
+                self.assertNotIn("damaged plan", error["message"])
+        self.assertIn("control-room show", body)
 
     def test_stale_form_cannot_approve_after_project_context_changes(self):
         _, selection = self.drive_to_planned()

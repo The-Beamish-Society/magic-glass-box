@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import re
 import secrets
 import socket
 import threading
@@ -16,6 +17,10 @@ from .domain import ValidationError
 from .work_planning import WorkPlanDisposition
 
 MAX_FORM_BYTES = 16 * 1024
+_DECISION_FORM_LIMIT = (
+    f"The encoded form is limited to {MAX_FORM_BYTES // 1024} KiB. "
+    "For larger decisions use planning disposition with --spec."
+)
 TOKEN_MIN_LENGTH = 32
 TOKEN_MAX_LENGTH = 128
 CONTROL_ROOM_SOCKET_TIMEOUT_SECONDS = 15.0
@@ -248,6 +253,9 @@ class OperatorActions:
         )
 
     def disposition(self, fields: Mapping[str, str]) -> None:
+        # Only textarea newlines separate changes. Keep the exact text of
+        # nonblank lines, including Unicode separators within a change.
+        lines = re.split(r"\r\n?|\n", fields["details"])
         self.control.record_work_plan_disposition(
             _required(fields, "selection_id", 64),
             plan_id=_required(fields, "plan_id", 64),
@@ -259,7 +267,7 @@ class OperatorActions:
                     "schema_version": 1,
                     "decision": fields["decision"],
                     "summary": fields["summary"],
-                    "details": fields["details"].splitlines(),
+                    "details": [line for line in lines if line.strip()],
                 }
             ),
         )
@@ -445,8 +453,9 @@ def _planning_sections(
                 '<option value="changes_requested">Request changes</option>'
                 '<option value="approved">Approve plan</option></select></label>'
                 '<label>Summary<input name="summary" required></label>'
-                "<label>Changes requested, one per line"
-                '<textarea name="details"></textarea></label>',
+                "<label>Changes requested, one per line (blank lines ignored)"
+                '<textarea name="details"></textarea></label>'
+                f"<p>{_escape(_DECISION_FORM_LIMIT)}</p>",
                 "Record decision",
             )
         elif not row["historical"] and next_step == "resolve_ruling":
@@ -1776,7 +1785,8 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
         except Exception:
             self._plain_error(
                 HTTPStatus.SERVICE_UNAVAILABLE,
-                "The redacted control-room snapshot is unavailable.",
+                "The redacted control-room snapshot is unavailable. "
+                "Run control-room show locally for diagnostics.",
             )
             return
         self._send(HTTPStatus.OK, body, nonce=nonce)
@@ -1803,9 +1813,10 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
             self._plain_error(HTTPStatus.BAD_REQUEST, "Invalid form length.")
             return
         if not 0 < length <= MAX_FORM_BYTES:
-            self._plain_error(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Invalid form length."
-            )
+            message = "Invalid form length."
+            if length > MAX_FORM_BYTES and action == "planning-disposition":
+                message = _DECISION_FORM_LIMIT
+            self._plain_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
             return
         try:
             raw = self.rfile.read(length).decode("utf-8", "strict")
@@ -1828,7 +1839,15 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
             self._plain_error(HTTPStatus.BAD_REQUEST, "Form must be UTF-8.")
             return
         except (KeyError, TypeError, ValueError, ValidationError):
-            self._plain_error(HTTPStatus.BAD_REQUEST, "Invalid action request.")
+            message = "Invalid action request."
+            if action == "planning-disposition":
+                message += (
+                    " Check the operator, plan digest and nonblank summary "
+                    "(up to 8192 UTF-8 bytes). Use up to 32 distinct changes "
+                    "of at most 2048 UTF-8 bytes each. Requests for changes "
+                    "need at least one nonblank line."
+                )
+            self._plain_error(HTTPStatus.BAD_REQUEST, message)
             return
         except NotFoundError:
             self._plain_error(HTTPStatus.NOT_FOUND, "Action target was not found.")
