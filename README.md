@@ -423,6 +423,11 @@ PYTHONPATH=src python3.11 -m magic_glass_box \
   --resolution-file /absolute/resolution.md --resolved-by operator
 ```
 
+If the plan changes after a landing has already happened, record the original
+receipt and follow the [owner reconciliation procedure](docs/workflow-templates.md#closing-an-already-landed-result-after-plan-drift)
+before cancelling. The `workflow reconcile-landed` command can close that
+delivery while preserving newer work on the same thread.
+
 Activated provider completion requires the activation owner to declare
 closeout explicitly. The final provider observation must prove the original
 proposal metadata, closed proposal state, exact squash landing, absence of

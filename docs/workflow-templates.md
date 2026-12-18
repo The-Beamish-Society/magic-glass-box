@@ -76,8 +76,10 @@ If a material input changes mid-run, MGB keeps the result and original
 binding. Active workflow reads report the reason in `plan_blocker`. The
 control room flags `workflow.plan_blocked`. For an activated workflow the
 owner sees `work_plan_blocked` unless a ruling or target hold takes priority.
-Cancel the stale execution and replan before starting a new one. Earlier
-unbound executions remain readable and cannot advance under a later approval.
+Check whether a landing is outstanding or already recorded before cancelling.
+If nothing landed and no dispatched operation remains uncertain, cancel the
+stale execution and replan. Earlier unbound executions remain readable and
+cannot advance under a later approval.
 
 Cancellation and plan changes block launch but can leave a queued run in
 the supervisor's queue. To retire it, check its current version with
@@ -100,6 +102,42 @@ original artifact digests intact. Closeout proofs and completion events
 retain that identity after the thread closes. Standalone runs have no such
 workflow authority. Independent review, validation, maintainer decisions
 and landing permissions still apply separately.
+
+### Closing an already-landed result after plan drift
+
+If an exact landing is awaiting a receipt, settle the original operation
+first. The control room keeps a pending manual receipt visible alongside
+the plan blocker. Never repeat a merge to clear a blocker.
+
+Once the queue records `landed`, use `workflow show` to check the execution
+version, `landing.receipt_id`, original plan, current work item and
+`plan_blocker`. For an active, blocked workflow in landing or completion,
+the activation owner can reconcile that delivery. For workflows without
+activation the requester is the owner. The project and owner must be active.
+An open ruling must be resolved separately.
+
+```sh
+magic-glass-box workflow reconcile-landed "$execution_id" \
+  --expected-version "$version" --receipt "$receipt_id" \
+  --resolved-by "$operator" --reason "Verified the landing recorded before the context update" \
+  --spec /absolute/closeout-declaration.json
+```
+
+Supply `--spec` only for an activated workflow, where it is required. If the
+owner already declared closeout, supply the same declaration. Overdue
+obligations remain overdue. New obligations require a future deadline. The normal
+receipt, target, gate, provider proof and unfinished-work checks still apply.
+The decision can only record delivery. It cannot start another worker, issue
+a provider operation or make the old plan current.
+
+One transaction records any remaining landing transition, outcome, required
+proof and owner decision. An exact retry with the original version returns
+the completed execution. A different request cannot rewrite it. A new item
+version or a replacement planning selection keeps the work thread active.
+In that case the outcome identifies the delivered version, the newer work
+remains open, and no thread completion event is emitted. The newer work needs
+its own final outcome before it can close. Otherwise the transaction seals the
+thread as usual. Cancellation remains terminal.
 
 ## Portable policy and project activation
 
@@ -525,7 +563,9 @@ an active `landing.invoke@1` capability exists. Failed or provider-confirmed
 `continue` decision authorizes one retry and no more. Authority from the wrong
 mode or target opens a non-continuable mismatch ruling.
 
-After an exact matching `landed` receipt, the director enters `completion`.
+With a current plan and an exact matching `landed` receipt, the director
+enters `completion`. See [owner reconciliation](#closing-an-already-landed-result-after-plan-drift)
+for a plan that changed after dispatch.
 One SQLite transaction rechecks the current gate and receipt, rejects active
 runs or unfinished assignments, appends a bounded `outcome` with explicit
 control-plane/workflow provenance, records the workflow completion, seals the

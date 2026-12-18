@@ -544,6 +544,16 @@ This projection leaves the stored candidate and evidence digests unchanged.
 New closeout proofs include the binding in the hashed document. Existing
 proofs are verified against their original bytes.
 
+When an owner reconciles an already-landed workflow after plan drift, the
+immutable `workflow.completed` event adds `metadata.reconciliation`. Its
+`request` records the receipt ID, expected execution version, owner ID,
+reason and optional declaration digest. The decision retains the observed
+plan blocker, original and current item version IDs, current selection ID
+and `thread_retained`. The original plan binding remains on the event and
+completion. With `thread_retained` true, the outcome belongs to the delivered
+version and the same thread stays active for newer work. See
+[landed reconciliation](workflow-templates.md#closing-an-already-landed-result-after-plan-drift).
+
 M18 external-review remediation R4 publishes
 `state-backup-manifest-v1.schema.json`. The manifest inventories one coherent
 SQLite online snapshot and the retained-result set referenced by that exact

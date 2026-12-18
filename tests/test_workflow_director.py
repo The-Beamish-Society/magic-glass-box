@@ -3378,6 +3378,27 @@ class WorkflowDirectorTests(unittest.TestCase):
             json.loads(path.read_text()), format_checker=FormatChecker()
         )
 
+    def deferred_declaration(self) -> WorkflowCloseoutDeclaration:
+        deadline = (
+            datetime.fromisoformat(self.database.now()) + timedelta(days=2)
+        ).isoformat()
+        return WorkflowCloseoutDeclaration.from_mapping(
+            {
+                "schema_version": 1,
+                "obligations": [
+                    {
+                        "kind": "deferred_validation",
+                        "obligation": "tests",
+                        "deadline": deadline,
+                        "reason": (
+                            "Run the longer cross-platform validation after the "
+                            "primary delivery closes."
+                        ),
+                    }
+                ],
+            }
+        )
+
     def test_activated_closeout_retains_and_ages_one_deferred_obligation(
         self,
     ) -> None:
@@ -3394,25 +3415,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(waiting["responsibility"]["reason"], "closeout_declaration")
         self.assertIsNone(waiting["closeout"])
 
-        deadline = (
-            datetime.fromisoformat(self.database.now()) + timedelta(days=2)
-        ).isoformat()
-        declaration = WorkflowCloseoutDeclaration.from_mapping(
-            {
-                "schema_version": 1,
-                "obligations": [
-                    {
-                        "kind": "deferred_validation",
-                        "obligation": "tests",
-                        "deadline": deadline,
-                        "reason": (
-                            "Run the longer cross-platform validation after the "
-                            "primary delivery closes."
-                        ),
-                    }
-                ],
-            }
-        )
+        declaration = self.deferred_declaration()
         self.database.create_user("other-owner", "Other Owner")
         with self.assertRaisesRegex(ConflictError, "activation owner"):
             self.control.declare_workflow_closeout(
@@ -6224,9 +6227,38 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertIn("workflow.plan_blocked", attention)
         self.assertNotIn("workflow.manual_plan_required", attention)
 
-    def test_plan_currency_preserves_manual_receipts_but_blocks_new_nonce_and_close(
+    def test_supervisor_exhausts_stale_review_instead_of_deferring_forever(
         self,
     ) -> None:
+        review, _, _ = self.drive_build_to_review(
+            self.execution, before="base\n", after="candidate\n"
+        )
+        self.change_delivery_context()
+        coordinator = mock.Mock()
+        coordinator.reconcile.return_value = []
+        supervisor = Supervisor(
+            self.database,
+            coordinator,
+            mock.Mock(),
+            workflow_director=self.director(),
+            poll_interval=0.05,
+            action_lease_seconds=30,
+            action_timeout=10,
+        )
+        for _ in range(3):
+            supervisor.tick(wait=True)
+        (action,) = [
+            a
+            for a in self.database.list_supervisor_actions()
+            if a["kind"] == "workflow.advance"
+            and a["workflow_execution_id"] == review["id"]
+        ]
+        self.assertEqual(
+            (action["state"], action["attempt_count"], action["last_error_code"]),
+            ("exhausted", 1, "ConflictError"),
+        )
+
+    def issue_manual_closeout_plan(self) -> tuple[dict[str, object], dict[str, object]]:
         landing, _ = self.drive_approved_to_landing(self.execution)
         self.director().advance(landing["id"], expected_version=landing["version"])
         enqueued = self.database.get_workflow_execution(landing["id"])
@@ -6238,12 +6270,435 @@ class WorkflowDirectorTests(unittest.TestCase):
             result_store=self.results,
             candidate_store=self.candidates,
         )
+        return enqueued, issued
+
+    def test_blocked_plan_keeps_manual_receipt_attention(self) -> None:
+        execution, _ = self.issue_manual_closeout_plan()
         self.change_delivery_context()
-        with self.assertRaisesRegex(ConflictError, "project context changed"):
-            self.database.reissue_landing_plan_nonce(
-                issued["id"], expected_generation=1, reissued_by=self.user["id"]
+        kinds = {
+            a["kind"]
+            for a in ControlRoom(self.database).snapshot()["attention"]
+            if a.get("workflow_execution_id") == execution["id"]
+        }
+        self.assertIn("workflow.plan_blocked", kinds)
+        self.assertIn("workflow.manual_receipt_pending", kinds)
+        self.assertNotIn("workflow.manual_plan_required", kinds)
+
+    def reconcile_landed(
+        self, execution: dict[str, object], **changes: object
+    ) -> dict[str, object]:
+        request = {
+            "expected_version": execution["version"],
+            "receipt_id": execution["landing"]["receipt_id"],
+            "reason": "Confirm the recorded delivery under the original plan.",
+            "resolved_by_handle": "operator",
+        }
+        return self.control.reconcile_landed_workflow(
+            execution["id"], **(request | changes)
+        )
+
+    def test_reconcile_landed_manual_requires_exact_authority_and_replays_once(
+        self,
+    ) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "landed receipt"):
+            self.reconcile_landed(execution, receipt_id="missing")
+        receipt = self.record_issued_manual_receipt(issued)
+        landed = self.database.get_workflow_execution(execution["id"])
+        self.database.create_user("other", "Another operator")
+        for changes, message in (
+            ({"resolved_by_handle": "other"}, "owner"),
+            ({"receipt_id": "another"}, "receipt"),
+            ({"declaration": self.empty_declaration()}, "activation"),
+        ):
+            with (
+                self.subTest(changes=changes),
+                self.assertRaisesRegex(ConflictError, message),
+            ):
+                self.reconcile_landed(landed, **changes)
+        with self.assertRaisesRegex(ConcurrentUpdateError, "version changed"):
+            self.reconcile_landed(landed, expected_version=landed["version"] + 1)
+        for malformed in (
+            {"reason": " "},
+            {"receipt_id": ""},
+            {"reason": "é" * 513},
+            {"declaration": {}},
+            {"expected_version": True},
+        ):
+            with self.subTest(malformed=malformed), self.assertRaises(ValidationError):
+                self.reconcile_landed(landed, **malformed)
+
+        self.assertEqual(self.database.get_workflow_execution(landed["id"]), landed)
+        finished = self.reconcile_landed(landed)
+        self.assertEqual(
+            (finished["state"], finished["stage"]), ("completed", "completion")
+        )
+        self.assertEqual(finished["completion"]["receipt_id"], receipt["receipt"]["id"])
+        self.assertEqual(finished["completion"]["plan_binding"], landed["plan_binding"])
+        self.assertEqual(
+            [e["kind"] for e in finished["events"][-2:]],
+            ["workflow.landing_recorded", "workflow.completed"],
+        )
+        decision = finished["events"][-1]["metadata"]["reconciliation"]
+        self.assertEqual(decision["plan_blocker"], "project context changed")
+        self.assertEqual(
+            decision["request"],
+            {
+                "receipt_id": receipt["receipt"]["id"],
+                "expected_version": landed["version"],
+                "resolved_by": self.user["id"],
+                "reason": "Confirm the recorded delivery under the original plan.",
+                "declaration_sha256": None,
+            },
+        )
+        self.assertFalse(decision["thread_retained"])
+        self.control = ControlPlane(Database(self.database.path))
+        self.assertEqual(self.reconcile_landed(landed), finished)
+        with self.assertRaises(ConcurrentUpdateError):
+            self.reconcile_landed(landed, reason="Different decision")
+        self.assertEqual(self.database.get_workflow_execution(landed["id"]), finished)
+        with self.database.connect() as connection:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT state FROM work_threads WHERE id=?",
+                    (landed["work_thread_id"],),
+                ).fetchone()[0],
+                "completed",
             )
-        receipt = self.control.record_landing_receipt(
+            self.assertEqual(
+                connection.execute(
+                    "SELECT count(*) FROM work_log_entries "
+                    "WHERE workflow_execution_id=?",
+                    (landed["id"],),
+                ).fetchone()[0],
+                1,
+            )
+
+    @staticmethod
+    def empty_declaration() -> WorkflowCloseoutDeclaration:
+        return WorkflowCloseoutDeclaration.from_mapping(
+            {"schema_version": 1, "obligations": []}
+        )
+
+    def test_reconcile_landed_cannot_relabel_an_ordinary_completion(self) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.record_issued_manual_receipt(issued)
+        for stage in ("landing", "completion"):
+            current = self.database.get_workflow_execution(execution["id"])
+            self.assertEqual(current["stage"], stage)
+            self.assertTrue(
+                self.director().advance(
+                    current["id"], expected_version=current["version"]
+                )
+            )
+        finished = self.database.get_workflow_execution(execution["id"])
+        self.assertEqual(finished["state"], "completed")
+        self.assertNotIn("reconciliation", finished["events"][-1]["metadata"])
+        with self.assertRaisesRegex(ConcurrentUpdateError, "another decision"):
+            self.reconcile_landed(finished)
+        self.assertEqual(
+            self.database.get_workflow_execution(execution["id"]), finished
+        )
+
+    def test_reconcile_landed_refuses_an_open_ruling(self) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.record_issued_manual_receipt(issued)
+        self.database.open_workflow_ruling(
+            execution["id"],
+            expected_version=execution["version"],
+            kind="landing_authority_mismatch",
+            policy_id=execution["landing"]["policy_id"],
+            landing_plan_id=issued["id"],
+        )
+        self.change_delivery_context()
+        blocked = self.database.get_workflow_execution(execution["id"])
+        with self.assertRaisesRegex(ConflictError, "open ruling"):
+            self.reconcile_landed(blocked)
+        self.assertEqual(self.database.get_workflow_execution(blocked["id"]), blocked)
+
+    def test_reconcile_landed_activated_in_landing_records_only_owner_decision(
+        self,
+    ) -> None:
+        requester = self.database.create_user("coordinator", "Coordinator")
+        create = self.start_activated_provider_execution
+        with mock.patch.object(
+            self,
+            "start_activated_provider_execution",
+            side_effect=lambda **args: create(requested_by=requester["id"], **args),
+        ):
+            awaiting, gate, issued = self.issue_activated_provider_landing(
+                external_id="owner-after-merge"
+            )
+        tree = self.database.get_gate_policy(gate["policy_id"])["tree_revision"]
+        self.complete_activated_landing_operation(
+            issued, expected_tree=tree, observed_tree=tree
+        )
+        self.change_delivery_context()
+        self.assertFalse(
+            self.director().advance(
+                awaiting["id"], expected_version=awaiting["version"]
+            )
+        )
+        landed = self.database.get_workflow_execution(awaiting["id"])
+        self.assertEqual(landed["stage"], "landing")
+        self.assertEqual(landed["requested_by"], "coordinator")
+        declaration = self.empty_declaration()
+        with self.assertRaisesRegex(ConflictError, "owner"):
+            self.reconcile_landed(
+                landed, resolved_by_handle="coordinator", declaration=declaration
+            )
+        with (
+            mock.patch.object(
+                self.database, "_gate_readiness", return_value={"ready": False}
+            ),
+            self.assertRaisesRegex(ConflictError, "gate is no longer ready"),
+        ):
+            self.reconcile_landed(landed, declaration=declaration)
+        self.assertEqual(self.database.get_workflow_execution(landed["id"]), landed)
+        finished = self.reconcile_landed(landed, declaration=declaration)
+        self.assertEqual(finished["completion"]["completed_by"], "operator")
+        self.assertEqual(finished["closeout"]["status"], "closed")
+        self.assertEqual(finished["version"], landed["version"] + 2)
+        self.assertEqual(finished["landing"], landed["landing"])
+        self.assertEqual(
+            [e["actor"] for e in finished["events"][-2:]], ["operator", "operator"]
+        )
+        self.assertEqual(
+            finished["events"][-1]["metadata"]["reconciliation"]["request"][
+                "declaration_sha256"
+            ],
+            declaration.digest,
+        )
+
+    def test_reconcile_landed_activated_requires_owner_and_preserves_obligations(
+        self,
+    ) -> None:
+        landed = self.complete_activated_to_closeout(external_id="recover-obligations")
+        declaration = self.deferred_declaration()
+        with self.assertRaisesRegex(ConflictError, "current"):
+            self.reconcile_landed(landed, declaration=declaration)
+        self.change_delivery_context()
+        self.database.create_user("other", "Other")
+        with self.assertRaisesRegex(ConflictError, "owner"):
+            self.reconcile_landed(
+                landed, resolved_by_handle="other", declaration=declaration
+            )
+        with self.assertRaisesRegex(ConflictError, "declaration"):
+            self.reconcile_landed(landed)
+        later = datetime.fromisoformat(self.database.now()) + timedelta(days=3)
+        with (
+            mock.patch.object(self.database, "now", return_value=later.isoformat()),
+            self.assertRaisesRegex(ConflictError, "future"),
+        ):
+            self.reconcile_landed(landed, declaration=declaration)
+        self.assertIsNone(
+            self.database.get_workflow_execution(landed["id"])["closeout"]
+        )
+        finished = self.reconcile_landed(landed, declaration=declaration)
+        self.assertEqual(finished["state"], "completed")
+        self.assertEqual(finished["closeout"]["open_obligation_count"], 1)
+        self.assertEqual(finished["closeout"]["plan_binding"], landed["plan_binding"])
+        self.assertEqual(
+            finished["closeout"]["obligations"][0]["baseline_gate"], "validation:unit"
+        )
+        self.closeout_validator().validate(finished["closeout"])
+        self.assertEqual(
+            self.reconcile_landed(landed, declaration=declaration), finished
+        )
+        with self.assertRaises(ConcurrentUpdateError):
+            self.reconcile_landed(landed, declaration=self.empty_declaration())
+
+    def test_reconcile_landed_preserves_an_already_overdue_declaration(self) -> None:
+        landed = self.complete_activated_to_closeout(external_id="overdue-closeout")
+        declaration = self.deferred_declaration()
+        request = {
+            "expected_version": landed["version"],
+            "declaration": declaration,
+            "declared_by_handle": "operator",
+        }
+        recorded = self.control.declare_workflow_closeout(landed["id"], **request)
+        later = datetime.fromisoformat(self.database.now()) + timedelta(days=3)
+        with mock.patch.object(self.database, "now", return_value=later.isoformat()):
+            with self.assertRaisesRegex(ConflictError, "future"):
+                self.control.declare_workflow_closeout(landed["id"], **request)
+            self.change_delivery_context()
+            finished = self.reconcile_landed(landed, declaration=declaration)
+        self.assertEqual(finished["closeout"]["overdue_obligation_count"], 1)
+        self.assertEqual(
+            finished["closeout"]["obligations"][0]["id"],
+            recorded["obligations"][0]["id"],
+        )
+
+    def test_reconcile_landed_after_declaration_keeps_new_work_open(self) -> None:
+        external_id = "landed-new-scope"
+        landed = self.complete_activated_to_closeout(external_id=external_id)
+        declaration = self.deferred_declaration()
+        existing = self.control.declare_workflow_closeout(
+            landed["id"],
+            expected_version=landed["version"],
+            declaration=declaration,
+            declared_by_handle="operator",
+        )
+        self.change_delivery_context()
+        new_item = self.database.import_work_item(
+            project_key="workflow-project",
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": "manual",
+                    "external_id": external_id,
+                    "source_updated_at": "2026-11-03T15:00:00Z",
+                    "title": "Follow-up work",
+                    "brief": "Retain the new, undelivered scope.",
+                }
+            ),
+            imported_by=self.user["id"],
+        )
+        with self.assertRaisesRegex(ConflictError, "another closeout declaration"):
+            self.reconcile_landed(landed, declaration=self.empty_declaration())
+        finished = self.reconcile_landed(landed, declaration=declaration)
+        self.assertEqual(finished["state"], "completed")
+        self.assertEqual(finished["closeout"]["obligations"], existing["obligations"])
+        decision = finished["events"][-1]["metadata"]["reconciliation"]
+        self.assertTrue(decision["thread_retained"])
+        self.assertEqual(
+            decision["work_item_version_id"], landed["work_item_version_id"]
+        )
+        self.assertEqual(
+            decision["current_work_item_version_id"], new_item["work_item_version_id"]
+        )
+        with self.database.connect() as connection:
+            thread = connection.execute(
+                "SELECT state,log_sequence FROM work_threads WHERE id=?",
+                (landed["work_thread_id"],),
+            ).fetchone()
+            entry = connection.execute(
+                "SELECT sequence,content_json FROM work_log_entries "
+                "WHERE workflow_execution_id=?",
+                (landed["id"],),
+            ).fetchone()
+            self.assertEqual(
+                (thread["state"], thread["log_sequence"]), ("active", entry["sequence"])
+            )
+            self.assertIn(landed["work_item_version_id"], entry["content_json"])
+            self.assertNotIn("thread was completed", entry["content_json"])
+        item = self.database.get_work_item(landed["work_item_id"])
+        with self.assertRaisesRegex(ConflictError, "final outcome"):
+            self.database.complete_work_item(
+                item["id"],
+                completed_by=self.user["id"],
+                expected_thread_version=item["work_thread"]["version"],
+            )
+        self.assertEqual(self.database.get_work_item(item["id"]), item)
+
+    def test_reconcile_landed_rolls_back_declaration_when_proof_is_invalid(
+        self,
+    ) -> None:
+        landed = self.complete_activated_to_closeout(
+            external_id="recover-invalid",
+            readback_overrides={"title": "Changed by provider"},
+        )
+        self.change_delivery_context()
+        before = self.database.get_workflow_execution(landed["id"])
+        with self.assertRaisesRegex(ConflictError, "readback differs from its intent"):
+            self.reconcile_landed(landed, declaration=self.deferred_declaration())
+        self.assertEqual(
+            Database(self.database.path).get_workflow_execution(landed["id"]), before
+        )
+        self.assertEqual(
+            self.database.list_workflow_closeout_obligations(execution_id=landed["id"]),
+            [],
+        )
+
+    def test_reconcile_landed_respects_cancellation_and_prior_binding(self) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.record_issued_manual_receipt(issued)
+        self.change_delivery_context()
+        landed = self.database.get_workflow_execution(execution["id"])
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE projects SET active=0 WHERE id=?", (landed["project_id"],)
+            )
+        with self.assertRaisesRegex(ConflictError, "active project"):
+            self.reconcile_landed(landed)
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE projects SET active=1 WHERE id=?", (landed["project_id"],)
+            )
+            connection.execute(
+                "UPDATE users SET active=0 WHERE id=?", (self.user["id"],)
+            )
+        with self.assertRaisesRegex(ConflictError, "inactive"):
+            self.reconcile_landed(landed)
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE users SET active=1 WHERE id=?", (self.user["id"],)
+            )
+        # An unbound historical execution cannot acquire a plan via an owner decision.
+        with self.database.connect() as connection:
+            connection.executescript(
+                "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
+            )
+        self.database.initialize()
+        with self.assertRaisesRegex(ConflictError, "bound plan"):
+            self.reconcile_landed(landed)
+        cancelled = self.database.cancel_workflow_execution(
+            landed["id"],
+            expected_version=landed["version"],
+            cancelled_by=self.user["id"],
+            reason="Historical work was cancelled.",
+        )
+        with self.assertRaisesRegex(ConflictError, "not awaiting"):
+            self.reconcile_landed(cancelled)
+        self.assertEqual(self.database.get_workflow_execution(landed["id"]), cancelled)
+
+    def test_reconcile_landed_preserves_a_newer_selection_on_the_same_item(
+        self,
+    ) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.record_issued_manual_receipt(issued)
+        landed = self.database.get_workflow_execution(execution["id"])
+        selection = self.database.get_work_planning_selection(
+            landed["plan_binding"]["selection_id"]
+        )
+        item = self.database.get_work_item(landed["work_item_id"])
+        context = self.database.add_project_context(
+            "workflow-project",
+            ProjectContext.from_mapping({"purpose": "Plan follow-up work"}),
+            self.user["id"],
+        )
+        replacement = self.database.select_work_item_for_planning(
+            project_key=landed["project_key"],
+            work_item_id=item["id"],
+            planner_profile_name=selection["planner_profile_name"],
+            configuration_name=landed["configuration_name"],
+            source_revision=self.base,
+            expected_context_version_id=context["context_version_id"],
+            expected_work_item_version_id=item["work_item_version_id"],
+            expected_thread_generation=item["work_thread"]["generation"],
+            expected_thread_version=item["work_thread"]["version"],
+            expected_configuration_version=landed["configuration_version"],
+            selected_by=self.database.get_user(selection["selected_by"])["id"],
+            idempotency_key="replacement-after-landing",
+        )
+        finished = self.reconcile_landed(landed)
+        decision = finished["events"][-1]["metadata"]["reconciliation"]
+        self.assertEqual(decision["current_selection_id"], replacement["id"])
+        self.assertTrue(decision["thread_retained"])
+        self.assertEqual(finished["plan_binding"], landed["plan_binding"])
+        self.assertEqual(
+            self.database.get_work_item(item["id"])["work_thread"]["state"], "active"
+        )
+        self.assertEqual(
+            self.database.get_work_planning_selection(replacement["id"])["state"],
+            "selected",
+        )
+
+    def record_issued_manual_receipt(
+        self, issued: dict[str, object]
+    ) -> dict[str, object]:
+        return self.control.record_landing_receipt(
             LandingReceiptRequest.from_mapping(
                 {
                     "schema_version": 1,
@@ -6256,12 +6711,23 @@ class WorkflowDirectorTests(unittest.TestCase):
             ).to_dict(),
             recorded_by_handle="operator",
         )
+
+    def test_plan_currency_preserves_manual_receipts_but_blocks_new_nonce_and_close(
+        self,
+    ) -> None:
+        enqueued, issued = self.issue_manual_closeout_plan()
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.reissue_landing_plan_nonce(
+                issued["id"], expected_generation=1, reissued_by=self.user["id"]
+            )
+        receipt = self.record_issued_manual_receipt(issued)
         self.assertEqual(receipt["queue_item"]["state"], "landed")
         with self.assertRaisesRegex(ConflictError, "project context changed"):
             self.director().advance(
                 enqueued["id"], expected_version=enqueued["version"]
             )
-        unchanged = self.database.get_workflow_execution(landing["id"])
+        unchanged = self.database.get_workflow_execution(enqueued["id"])
         self.assertEqual(unchanged["landing"]["receipt_id"], receipt["receipt"]["id"])
         self.assertEqual(unchanged["stage"], "landing")
         self.assertIsNone(unchanged["completion"])

@@ -96,6 +96,8 @@ class ServiceSidecarStorage:
             ).fetchone()
             if effect is not None:
                 require_workflow_plan(connection, effect["workflow_execution_id"])
+            # Other service operations have no workflow publication, change
+            # or landing to authorize. Their service grants still apply.
             return
         if (
             row["landing_state"] != "pending"

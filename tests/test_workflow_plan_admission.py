@@ -4,11 +4,12 @@ import sqlite3
 from typing import Any
 from unittest import mock
 
-from magic_glass_box.db import ConflictError, Database
+from magic_glass_box.db import ConflictError, Database, NotFoundError
 from magic_glass_box.domain import (
     AgentProfileSpec,
     GatewayCapability,
     RunState,
+    ValidationError,
     WorkItemEnvelope,
 )
 from magic_glass_box.gateway import RunGateway
@@ -51,6 +52,35 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
     def approved(self) -> dict[str, Any]:
         _, planned = self.drive_to_planned()
         return self.approve(planned)
+
+    def test_reconcile_landed_checks_request_bounds_before_landing_lookup(self) -> None:
+        self.approved()
+        execution = self.start()
+        request = {
+            "expected_version": execution["version"],
+            "receipt_id": "r" * 64,
+            "reason": "é" * 512,
+            "resolved_by": self.other["id"],
+        }
+        for field, value in (
+            ("receipt_id", "r" * 65),
+            ("resolved_by", "u" * 65),
+            ("reason", "é" * 512 + "x"),
+            ("reason", "  "),
+            ("declaration", {}),
+        ):
+            with (
+                self.subTest(field=field),
+                self.assertRaisesRegex(ValidationError, "^" + field + " "),
+            ):
+                self.database.reconcile_landed_workflow(
+                    execution["id"], **(request | {field: value})
+                )
+        with self.assertRaisesRegex(NotFoundError, "landing completion"):
+            self.database.reconcile_landed_workflow(execution["id"], **request)
+        self.assertEqual(
+            self.database.get_workflow_execution(execution["id"]), execution
+        )
 
     def create_producer(self, execution: dict[str, Any]) -> dict[str, Any]:
         return self.database.create_run(
@@ -162,8 +192,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.assert_no_execution()
         self.assertEqual(self.start()["plan_binding"]["selection_id"], approved["id"])
 
-    def test_planner_revision_invalidates_approved_admission(self) -> None:
-        approved = self.approved()
+    def revise_planner(self) -> None:
         self.database.add_agent_profile_version(
             name="Planner",
             spec=AgentProfileSpec.from_mapping(
@@ -172,6 +201,28 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             krab_identity_id=self.planner_identity["id"],
             created_by=self.operator["id"],
         )
+
+    def test_replanning_with_same_execution_pins_binds_newest_approval(self) -> None:
+        original = self.approved()
+        self.revise_planner()
+        selected = self.select(idempotency_key="replan-after-planner-drift")
+        _, run_id, attempt = self.start_planner_attempt(selected)
+        gateway = self.gateway(run_id)
+        self.submit_readiness(gateway, key="readiness-replan")
+        self.submit_plan(gateway, key="plan-replan", revision=1)
+        self.finish_attempt(attempt, workspace_name="workspace-replan")
+        approved = self.approve(self.current(selected))
+        self.assertFalse(self.current(original)["approval_effective"])
+        self.assertNotEqual(approved["id"], original["id"])
+        binding = self.start()["plan_binding"]
+        self.assertEqual(binding["selection_id"], approved["id"])
+        self.assertEqual(
+            binding["disposition_id"], approved["current_disposition"]["id"]
+        )
+
+    def test_planner_revision_invalidates_approved_admission(self) -> None:
+        approved = self.approved()
+        self.revise_planner()
         current = self.current(approved)
         self.assertFalse(current["approval_effective"])
         self.assertEqual(

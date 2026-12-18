@@ -806,6 +806,24 @@ def build_parser() -> argparse.ArgumentParser:
         type=_positive_seconds,
         default=DEFAULT_GIT_TIMEOUT_SECONDS,
     )
+    reconcile_landed = workflow_commands.add_parser(
+        "reconcile-landed",
+        help="record owner closeout of an exact landing after plan drift",
+    )
+    reconcile_landed.add_argument("execution_id")
+    reconcile_landed.add_argument("--expected-version", required=True, type=int)
+    reconcile_landed.add_argument(
+        "--receipt", required=True, help="exact landed receipt ID"
+    )
+    reconcile_landed.add_argument("--reason", required=True)
+    reconcile_landed.add_argument(
+        "--resolved-by", required=True, help="workflow owner handle"
+    )
+    reconcile_landed.add_argument(
+        "--spec",
+        type=Path,
+        help="required for activated workflows, including an existing declaration",
+    )
     workflow_closeout_declare = workflow_commands.add_parser(
         "closeout-declare",
         help="declare owner-authored closeout and bounded follow-up obligations",
@@ -2231,6 +2249,19 @@ def _dispatch(
                 issued_by_handle=args.issued_by,
                 result_store=result_store,
                 candidate_store=candidate_store,
+            )
+        if args.workflow_command == "reconcile-landed":
+            return control.reconcile_landed_workflow(
+                args.execution_id,
+                expected_version=args.expected_version,
+                receipt_id=args.receipt,
+                reason=args.reason,
+                resolved_by_handle=args.resolved_by,
+                declaration=(
+                    WorkflowCloseoutDeclaration.from_mapping(_json_file(args.spec))
+                    if args.spec is not None
+                    else None
+                ),
             )
         if args.workflow_command == "closeout-declare":
             return control.declare_workflow_closeout(

@@ -131,6 +131,8 @@ def require_workflow_run_plan(
         (run_id,),
     ).fetchone()
     if binding is None:
+        # Standalone runs have no workflow-run row. A legacy workflow still
+        # has that row, so its missing plan is rejected by the check below.
         return
     # Corrections and reviewers use the candidate pinned at run creation.
     if source_revision is not None and binding["source_revision"] != source_revision:
@@ -146,6 +148,8 @@ def require_candidate_plan(connection: sqlite3.Connection, candidate_id: str) ->
         "WHERE c.id = ?",
         (candidate_id,),
     ).fetchone()
+    # A standalone producer has no workflow authority to validate. For a
+    # workflow producer this check applies even before a landing is bound.
     if binding is not None:
         require_workflow_plan(connection, binding["execution_id"])
 

@@ -2723,6 +2723,26 @@ class ControlPlane:
             created_by=configurator["id"],
         )
 
+    def reconcile_landed_workflow(
+        self,
+        execution_id: str,
+        *,
+        expected_version: int,
+        receipt_id: str,
+        reason: str,
+        resolved_by_handle: str,
+        declaration: WorkflowCloseoutDeclaration | None = None,
+    ) -> dict[str, Any]:
+        owner = self.database.get_user(resolved_by_handle)
+        return self.database.reconcile_landed_workflow(
+            execution_id,
+            expected_version=expected_version,
+            receipt_id=receipt_id,
+            reason=reason,
+            resolved_by=owner["id"],
+            declaration=declaration,
+        )
+
     def declare_workflow_closeout(
         self,
         execution_id: str,

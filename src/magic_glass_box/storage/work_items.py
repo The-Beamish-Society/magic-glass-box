@@ -220,11 +220,17 @@ class WorkItemStorage:
                 if unfinished is not None:
                     raise ConflictError("work item has unfinished assignments")
                 outcome = connection.execute(
-                    "SELECT id, kind FROM work_log_entries "
+                    "SELECT id, kind, workflow_execution_id FROM work_log_entries "
                     "WHERE work_thread_id = ? ORDER BY sequence DESC LIMIT 1",
                     (thread["id"],),
                 ).fetchone()
-                if outcome is None or outcome["kind"] != WorkLogKind.OUTCOME.value:
+                # Workflow completion seals its own thread in the same transaction.
+                # An outcome it leaves on an active thread belongs to older work.
+                if (
+                    outcome is None
+                    or outcome["kind"] != WorkLogKind.OUTCOME.value
+                    or outcome["workflow_execution_id"] is not None
+                ):
                     raise ConflictError("work item requires a final outcome entry")
                 metadata: dict[str, Any] = {"outcome_entry_id": outcome["id"]}
                 if reason is not None:
