@@ -33,7 +33,11 @@ from magic_glass_box.domain import (
     content_sha256,
 )
 from magic_glass_box.executor import SandboxResult
-from magic_glass_box.gates import ExactGateInputs, GatePolicyManifest
+from magic_glass_box.gates import (
+    ExactGateInputs,
+    GatePolicyManifest,
+    ValidationEvidence,
+)
 from magic_glass_box.github_provider import GitHubProvider
 from magic_glass_box.integration import LandingReceiptRequest
 from magic_glass_box.jira_provider import JiraProvider
@@ -1867,6 +1871,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         *,
         external_id: str,
         body: str = "Exact activated workflow proposal.",
+        requested_by: str | None = None,
     ) -> tuple[
         dict[str, object],
         dict[str, object],
@@ -1874,13 +1879,17 @@ class WorkflowDirectorTests(unittest.TestCase):
         dict[str, dict[str, object]],
     ]:
         enqueued, gate, activation, bindings = self.prepare_provider_intent(
-            external_id, body
+            external_id, body, requested_by=requested_by
         )
         self.drive_activated_provider_effects(enqueued, bindings=bindings)
         return enqueued, gate, activation, bindings
 
     def prepare_provider_intent(
-        self, external_id: str, body: str = "Exact activated workflow proposal."
+        self,
+        external_id: str,
+        body: str = "Exact activated workflow proposal.",
+        *,
+        requested_by: str | None = None,
     ) -> tuple[
         dict[str, object],
         dict[str, object],
@@ -1888,7 +1897,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         dict[str, dict[str, object]],
     ]:
         execution, activation, bindings = self.start_activated_provider_execution(
-            external_id=external_id
+            external_id=external_id, requested_by=requested_by
         )
         landing, gate = self.drive_approved_to_landing(execution)
         self.assertTrue(
@@ -1907,10 +1916,10 @@ class WorkflowDirectorTests(unittest.TestCase):
         return enqueued, gate, activation, bindings
 
     def issue_activated_provider_landing(
-        self, *, external_id: str
+        self, *, external_id: str, requested_by: str | None = None
     ) -> tuple[dict[str, object], dict[str, object], dict[str, object]]:
         enqueued, gate, _activation, _bindings = self.activated_provider_landing(
-            external_id=external_id
+            external_id=external_id, requested_by=requested_by
         )
         self.assertFalse(
             self.director().advance(
@@ -2426,27 +2435,15 @@ class WorkflowDirectorTests(unittest.TestCase):
             issued["provider_landing"]["request"]["tree_revision"],
         )
 
-    def complete_activated_to_closeout(
+    def record_activated_delivery(
         self,
         *,
         external_id: str,
+        requested_by: str | None = None,
         readback_overrides: dict[str, object] | None = None,
     ) -> dict[str, object]:
-        enqueued, gate, _activation, _bindings = self.activated_provider_landing(
-            external_id=external_id
-        )
-        self.assertFalse(
-            self.director().advance(
-                enqueued["id"], expected_version=enqueued["version"]
-            )
-        )
-        claimed = self.database.get_workflow_execution(enqueued["id"])
-        self.assertFalse(
-            self.director().advance(claimed["id"], expected_version=claimed["version"])
-        )
-        awaiting = self.database.get_workflow_execution(enqueued["id"])
-        issued = self.control.get_provider_landing(
-            awaiting["landing"]["provider_landing_id"]
+        awaiting, gate, issued = self.issue_activated_provider_landing(
+            external_id=external_id, requested_by=requested_by
         )
         expected_tree = self.database.get_gate_policy(gate["policy_id"])[
             "tree_revision"
@@ -2463,6 +2460,19 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         )
         landed = self.database.get_workflow_execution(awaiting["id"])
+        self.assertEqual(landed["stage"], "landing")
+        self.assertIsNotNone(landed["landing"]["receipt_id"])
+        return landed
+
+    def complete_activated_to_closeout(
+        self,
+        *,
+        external_id: str,
+        readback_overrides: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        landed = self.record_activated_delivery(
+            external_id=external_id, readback_overrides=readback_overrides
+        )
         self.assertTrue(
             self.director().advance(landed["id"], expected_version=landed["version"])
         )
@@ -3575,10 +3585,20 @@ class WorkflowDirectorTests(unittest.TestCase):
                     "reason": "A past deadline cannot be declared.",
                 },
             ),
+            (
+                "future",
+                {
+                    "kind": "deferred_validation",
+                    "obligation": "tests",
+                    "deadline": now.isoformat(),
+                    "reason": "A deadline due exactly now is not in the future.",
+                },
+            ),
         )
         for message, obligation in cases:
             with (
-                self.subTest(message=message),
+                self.subTest(obligation=obligation),
+                mock.patch.object(self.database, "now", return_value=now.isoformat()),
                 self.assertRaisesRegex(ConflictError, message),
             ):
                 self.control.declare_workflow_closeout(
@@ -3592,6 +3612,44 @@ class WorkflowDirectorTests(unittest.TestCase):
 
         unchanged = self.database.get_workflow_execution(completion["id"])
         self.assertIsNone(unchanged["closeout"])
+
+    def test_closeout_declaration_requires_latest_passing_validation(self) -> None:
+        ready = self.complete_activated_to_closeout(external_id="validation-rerun")
+        evidence = self.database.list_gate_evidence(ready["landing"]["policy_id"])
+        baseline = next(
+            row for row in evidence if row["gate_name"] == "validation:unit"
+        )
+        self.assertEqual(baseline["outcome"], "passed")
+        declaration = self.deferred_declaration()
+
+        def declare() -> dict[str, object]:
+            return self.control.declare_workflow_closeout(
+                ready["id"],
+                expected_version=ready["version"],
+                declaration=declaration,
+                declared_by_handle="operator",
+            )
+
+        self.database.record_gate_evidence(
+            ValidationEvidence.from_mapping(
+                baseline["evidence"]
+                | {"sandbox_id": "run_" + "a" * 32, "outcome": "failed", "exit_code": 1}
+            ),
+            recorded_by=self.user["id"],
+        )
+        with self.assertRaisesRegex(ConflictError, "cannot defer"):
+            declare()
+        self.assertIsNone(self.control.get_workflow_execution(ready["id"])["closeout"])
+
+        passed = self.database.record_gate_evidence(
+            ValidationEvidence.from_mapping(
+                baseline["evidence"] | {"sandbox_id": "run_" + "b" * 32}
+            ),
+            recorded_by=self.user["id"],
+        )
+        self.assertNotEqual(passed["id"], baseline["id"])
+        (obligation,) = declare()["obligations"]
+        self.assertEqual(obligation["baseline_evidence_id"], passed["id"])
 
     def declare_empty_closeout(self, external_id: str) -> dict[str, object]:
         completion = self.complete_activated_to_closeout(external_id=external_id)
@@ -6381,6 +6439,23 @@ class WorkflowDirectorTests(unittest.TestCase):
             {"schema_version": 1, "obligations": []}
         )
 
+    def test_reconcile_landed_retry_requires_an_active_owner(self) -> None:
+        execution, issued = self.issue_manual_closeout_plan()
+        self.record_issued_manual_receipt(issued)
+        self.change_delivery_context()
+        landed = self.control.get_workflow_execution(execution["id"])
+        finished = self.reconcile_landed(landed)
+        self.assertEqual(self.reconcile_landed(landed), finished)
+
+        with self.database.connect() as connection, connection:
+            connection.execute(
+                "UPDATE users SET active=0 WHERE id=?", (self.user["id"],)
+            )
+        self.control = ControlPlane(Database(self.database.path))
+        with self.assertRaisesRegex(ConflictError, "workflow owner is inactive"):
+            self.reconcile_landed(landed)
+        self.assertEqual(self.control.get_workflow_execution(landed["id"]), finished)
+
     def test_reconcile_landed_cannot_relabel_an_ordinary_completion(self) -> None:
         execution, issued = self.issue_manual_closeout_plan()
         self.record_issued_manual_receipt(issued)
@@ -6421,15 +6496,9 @@ class WorkflowDirectorTests(unittest.TestCase):
         self,
     ) -> None:
         requester = self.database.create_user("coordinator", "Coordinator")
-        create = self.start_activated_provider_execution
-        with mock.patch.object(
-            self,
-            "start_activated_provider_execution",
-            side_effect=lambda **args: create(requested_by=requester["id"], **args),
-        ):
-            awaiting, gate, issued = self.issue_activated_provider_landing(
-                external_id="owner-after-merge"
-            )
+        awaiting, gate, issued = self.issue_activated_provider_landing(
+            external_id="owner-after-merge", requested_by=requester["id"]
+        )
         tree = self.database.get_gate_policy(gate["policy_id"])["tree_revision"]
         self.complete_activated_landing_operation(
             issued, expected_tree=tree, observed_tree=tree
@@ -6470,6 +6539,131 @@ class WorkflowDirectorTests(unittest.TestCase):
             ],
             declaration.digest,
         )
+
+    def test_reconcile_landed_requires_explicit_owner_path_after_plan_drift(
+        self,
+    ) -> None:
+        landed = self.complete_activated_to_closeout(external_id="stale-declaration")
+        execution_id = landed["id"]
+        declaration = self.deferred_declaration()
+        self.change_delivery_context()
+        blocked = self.control.get_workflow_execution(execution_id)
+        self.assertEqual(blocked["plan_blocker"], "project context changed")
+        self.assertIsNone(blocked["closeout"])
+
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.control.declare_workflow_closeout(
+                execution_id,
+                expected_version=blocked["version"],
+                declaration=declaration,
+                declared_by_handle="operator",
+            )
+
+        self.control = ControlPlane(Database(self.database.path))
+        self.assertEqual(self.control.get_workflow_execution(execution_id), blocked)
+        self.assertEqual(
+            self.control.list_workflow_closeout_obligations(execution_id=execution_id),
+            [],
+        )
+        finished = self.reconcile_landed(blocked, declaration=declaration)
+        self.assertEqual(finished["state"], "completed")
+        self.assertEqual(
+            finished["completion"]["receipt_id"], landed["landing"]["receipt_id"]
+        )
+        self.assertEqual(finished["closeout"]["content_sha256"], declaration.digest)
+        self.assertEqual(finished["closeout"]["open_obligation_count"], 1)
+
+    def test_closeout_declaration_requires_active_completion(self) -> None:
+        landed = self.record_activated_delivery(external_id="declaration-stage")
+        execution_id = landed["id"]
+        declaration = self.empty_declaration()
+
+        def declare(version: int) -> dict[str, object]:
+            return self.control.declare_workflow_closeout(
+                execution_id,
+                expected_version=version,
+                declaration=declaration,
+                declared_by_handle="operator",
+            )
+
+        with self.assertRaisesRegex(ConflictError, "not awaiting closeout"):
+            declare(landed["version"])
+        self.assertEqual(self.control.get_workflow_execution(execution_id), landed)
+        self.assertTrue(
+            self.director().advance(execution_id, expected_version=landed["version"])
+        )
+        ready = self.control.get_workflow_execution(execution_id)
+        self.assertEqual(ready["stage"], "completion")
+        self.assertEqual(
+            declare(ready["version"])["content_sha256"], declaration.digest
+        )
+        self.assertTrue(
+            self.director().advance(execution_id, expected_version=ready["version"])
+        )
+        finished = self.control.get_workflow_execution(execution_id)
+        self.assertEqual(finished["state"], "completed")
+        with self.assertRaisesRegex(ConflictError, "not awaiting closeout"):
+            declare(finished["version"])
+        self.assertEqual(self.control.get_workflow_execution(execution_id), finished)
+
+    def test_reconcile_landed_preserves_coordinator_hold_in_landing(self) -> None:
+        self.check_held_delivery("landing")
+
+    def test_reconcile_landed_preserves_coordinator_hold_in_completion(self) -> None:
+        self.check_held_delivery("completion")
+
+    def check_held_delivery(self, stage: str) -> None:
+        coordinator = self.database.create_user("coordinator", "Coordinator")
+        landed = self.record_activated_delivery(
+            external_id="held-delivery", requested_by=coordinator["id"]
+        )
+        execution_id = landed["id"]
+        if stage == "completion":
+            self.assertTrue(
+                self.director().advance(
+                    execution_id, expected_version=landed["version"]
+                )
+            )
+            landed = self.control.get_workflow_execution(execution_id)
+        self.assertEqual(landed["stage"], stage)
+        hold = self.control.place_integration_target_hold(
+            execution_id,
+            expected_execution_version=landed["version"],
+            reason_summary="Keep the target paused while investigating a regression.",
+            placed_by_handle="coordinator",
+            idempotency_key="hold-after-delivery",
+        )
+        if stage == "landing":
+            self.assertFalse(
+                self.director().advance(
+                    execution_id, expected_version=landed["version"]
+                )
+            )
+        self.change_delivery_context()
+        blocked = self.control.get_workflow_execution(execution_id)
+        self.assertEqual(blocked["stage"], stage)
+        self.assertEqual(blocked["plan_blocker"], "project context changed")
+        finished = self.reconcile_landed(blocked, declaration=self.empty_declaration())
+        self.assertEqual(finished["state"], "completed")
+        self.assertEqual(finished["landing"], blocked["landing"])
+        self.assertEqual(finished["responsibility"]["reason"], "landing_target_hold")
+        self.assertEqual(finished["responsibility"]["holder"], "owner")
+        self.assertEqual(
+            self.control.list_integration_target_holds(open_only=True), [hold]
+        )
+        with self.assertRaisesRegex(ConflictError, "activation owner"):
+            self.control.lift_integration_target_hold(
+                hold["id"],
+                expected_version=hold["version"],
+                lifted_by_handle="coordinator",
+            )
+        lifted = self.control.lift_integration_target_hold(
+            hold["id"], expected_version=hold["version"], lifted_by_handle="operator"
+        )
+        self.assertEqual(lifted["state"], "lifted")
+        released = self.control.get_workflow_execution(execution_id)
+        self.assertIsNone(released["landing"]["target_hold"])
+        self.assertEqual(released["completion"], finished["completion"])
 
     def test_reconcile_landed_activated_requires_owner_and_preserves_obligations(
         self,

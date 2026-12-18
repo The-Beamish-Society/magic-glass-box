@@ -123,17 +123,29 @@ magic-glass-box workflow reconcile-landed "$execution_id" \
   --spec /absolute/closeout-declaration.json
 ```
 
-Supply `--spec` only for an activated workflow, where it is required. If the
-owner already declared closeout, supply the same declaration. Overdue
-obligations remain overdue. New obligations require a future deadline. The normal
-receipt, target, gate, provider proof and unfinished-work checks still apply.
-The decision can only record delivery. It cannot start another worker, issue
-a provider operation or make the old plan current.
+Supply `--spec` only for an activated workflow, where it is required. Once
+the plan changes, `workflow closeout-declare` refuses a new declaration
+and leaves no obligations behind. Supply the declaration to
+`workflow reconcile-landed` instead. If the owner already declared closeout,
+supply the same declaration. Overdue obligations remain overdue. New
+obligations require a future deadline. The normal receipt, target, gate,
+provider proof and unfinished-work checks still apply.
+
+A coordinator's regression hold pauses the director in `landing`. If the
+receipt already proves delivery and the plan has drifted, the activation
+owner can reconcile in `landing` or `completion`. The hold remains open and
+blocks new landings on that target until the activation owner explicitly
+lifts it. Recording delivery cannot start another worker, issue a provider
+operation or make the old plan current.
 
 One transaction records any remaining landing transition, outcome, required
-proof and owner decision. An exact retry with the original version returns
-the completed execution. A different request cannot rewrite it. A new item
-version or a replacement planning selection keeps the work thread active.
+proof and owner decision. If the response is lost, the same active owner can
+repeat the exact request with the original version to retrieve the completed
+execution. If that account has since been disabled, MGB refuses the retry.
+Use `workflow show "$execution_id"` to read the committed decision. A different
+request cannot rewrite it.
+
+A new item version or a replacement planning selection keeps the thread active.
 In that case the outcome identifies the delivered version, the newer work
 remains open, and no thread completion event is emitted. The newer work needs
 its own final outcome before it can close. Otherwise the transaction seals the
@@ -564,7 +576,8 @@ an active `landing.invoke@1` capability exists. Failed or provider-confirmed
 mode or target opens a non-continuable mismatch ruling.
 
 With a current plan and an exact matching `landed` receipt, the director
-enters `completion`. See [owner reconciliation](#closing-an-already-landed-result-after-plan-drift)
+enters `completion` unless a coordinator hold pauses the transition. See
+[owner reconciliation](#closing-an-already-landed-result-after-plan-drift)
 for a plan that changed after dispatch.
 One SQLite transaction rechecks the current gate and receipt, rejects active
 runs or unfinished assignments, appends a bounded `outcome` with explicit
