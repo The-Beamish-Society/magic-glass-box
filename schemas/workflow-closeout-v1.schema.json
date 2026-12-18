@@ -16,6 +16,10 @@
     "workflow_activation_version_id": { "type": "string", "pattern": "^wav_[0-9a-f]{32}$" },
     "workflow_policy_id": { "type": "string", "pattern": "^wfp_[0-9a-f]{32}$" },
     "landing_proof_id": { "type": "string", "pattern": "^wlp_[0-9a-f]{32}$" },
+    "plan_binding": {
+      "description": "Approval identity sealed in the proof. Current reads return null for pre-v59 proofs. Archived projections may omit this field.",
+      "$ref": "#/$defs/planBinding"
+    },
     "declaration": { "$ref": "#/$defs/declaration" },
     "content_sha256": { "$ref": "#/$defs/sha256" },
     "declared_by": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -51,6 +55,27 @@
   },
   "$defs": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "planBinding": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": [
+        "selection_id", "selection_version", "selection_sha256", "environment_sha256",
+        "readiness_assessment_id", "plan_id", "plan_sequence", "plan_sha256",
+        "disposition_id", "disposition_sha256"
+      ],
+      "properties": {
+        "selection_id": { "type": "string", "pattern": "^wps_[0-9a-f]{32}$" },
+        "selection_version": { "type": "integer", "minimum": 1 },
+        "selection_sha256": { "$ref": "#/$defs/sha256" },
+        "environment_sha256": { "$ref": "#/$defs/sha256" },
+        "readiness_assessment_id": { "type": "string", "pattern": "^wra_[0-9a-f]{32}$" },
+        "plan_id": { "type": "string", "pattern": "^wpl_[0-9a-f]{32}$" },
+        "plan_sequence": { "type": "integer", "minimum": 1 },
+        "plan_sha256": { "$ref": "#/$defs/sha256" },
+        "disposition_id": { "type": "string", "pattern": "^wpd_[0-9a-f]{32}$" },
+        "disposition_sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
     "declaration": {
       "type": "object",
       "additionalProperties": false,

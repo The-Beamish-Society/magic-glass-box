@@ -254,6 +254,48 @@ class WorkflowCloseoutDeclarationTests(unittest.TestCase):
             with self.assertRaises(SchemaValidationError):
                 projection_validator.validate(candidate)
 
+    def test_closeout_plan_identity_is_complete_or_historical(self) -> None:
+        schema = json.loads(
+            (self.repository / "schemas/workflow-closeout-v1.schema.json").read_text()
+        )
+        validator = Draft202012Validator(schema, format_checker=FormatChecker())
+        example = json.loads(
+            (self.repository / "examples/workflow-closeout.json").read_text()
+        )
+        # Archived projections omitted the field. A current read of an old
+        # proof includes it with a null value.
+        archived = {k: v for k, v in example.items() if k != "plan_binding"}
+        validator.validate(archived)
+        validator.validate({**archived, "plan_binding": None})
+        self.assertIn("plan_binding", example)
+        binding = example["plan_binding"]
+        validator.validate(example)
+        invalid = {
+            "selection_id": "wpl_" + "1" * 32,
+            "selection_version": 0,
+            "selection_sha256": "a" * 63,
+            "environment_sha256": "X" * 64,
+            "readiness_assessment_id": "wra_" + "b" * 31,
+            "plan_id": "lpl_" + "a" * 32,
+            "plan_sequence": 0,
+            "plan_sha256": "g" * 64,
+            "disposition_id": "wps_" + "a" * 32,
+            "disposition_sha256": None,
+        }
+        self.assertEqual(set(binding), set(invalid))
+        for key, bad in invalid.items():
+            for variant in (
+                {k: v for k, v in binding.items() if k != key},
+                {**binding, key: bad},
+            ):
+                with self.subTest(field=key, omitted=key not in variant):
+                    self.assertFalse(
+                        validator.is_valid({**example, "plan_binding": variant})
+                    )
+        for value in (False, [], "unbound", {**binding, "approved_plan": "text"}):
+            with self.subTest(value=value):
+                self.assertFalse(validator.is_valid({**example, "plan_binding": value}))
+
     def test_identical_declarations_are_reusable_across_executions(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             database = Database(Path(temporary) / "control-plane.db")

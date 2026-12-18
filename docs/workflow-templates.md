@@ -200,13 +200,12 @@ stores an immutable closeout proof and derives either `closed` or
 owner after technical delivery; overdue deadlines are control-room attention,
 and resolving one obligation cannot rewrite the landing or closeout proof.
 
-The M18 portability proof uses one policy record and digest for Magic Glass Box
+The M18 portability proof used one policy record and digest for Magic Glass Box
 and Imitation Krab while binding different repositories, profiles, validation
-commands, resource ceilings, provider mappings, and capability records. Each
-project loses one provider-effect receipt after dispatch and is reconciled by
-a fresh database process from authoritative observation. The proof also opens
-holds on both integration targets simultaneously, lifts one exact hold, and
-asserts that the other project's hold is neither returned nor changed.
+commands, resource ceilings, provider mappings, and capability records. A
+fresh database process reconciled one lost receipt per project after dispatch.
+The proof also opened holds on both integration targets and verified that
+lifting one left the other project's hold private and unchanged.
 
 Schema v32 makes those role pins prescription-generic. A configuration version
 owns an immutable set of named role bindings rather than fixed producer and
@@ -328,11 +327,14 @@ director uses the derived result for gate evidence and durable correction or
 approval provenance. Legacy unscoped implementations continue through the
 existing review-v2 path.
 
-The M13 live harness creates all three immutable configurations before
-execution, runs a real loopback Imitation Krab for the scope question, and
-deliberately requires two OS-process invocations. Workers receive the public
-artifact and interaction shapes in the bootstrap prompt and the exact
-configured limits in `run.describe`.
+### Historical M13 proof
+
+The M13 harness created all three configurations before execution and used
+a loopback Imitation Krab instance for the scope question. The two-process
+proof predates [implementation admission](#implementation-admission).
+On schema 59 or later the harness stops before Discovery can consume quota.
+For historical reproduction, use the M13 checkout at `2fcef44` with separate
+state and its own instructions.
 
 The quota-backed proof passed on 2026-10-25 against exact Imitation Krab base
 `19caff352322f020e0c7d6328854d990b063c833`. Its first process stopped on a
@@ -345,6 +347,8 @@ triangulated `advisory_only` report. All eleven runs succeeded; no worker had
 network or credential access, no landing was attempted, and the target checkout
 remained unchanged. The final metadata-only report contains evidence IDs and
 digests without the private answer, work-ready brief, or agent transcripts.
+
+### Implementation loop
 
 The initial built-in definition is `implementation-v1`. It codifies the loop
 that the live beta exercised:

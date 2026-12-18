@@ -11,6 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 from magic_glass_box.candidates import CandidateError, GitCandidateStore
 from magic_glass_box.control_room import ControlRoom
 from magic_glass_box.db import Database
@@ -28,6 +30,7 @@ from magic_glass_box.domain import (
     WorkItemEnvelope,
     WorkLogEntry,
     canonical_json,
+    content_sha256,
 )
 from magic_glass_box.executor import SandboxResult
 from magic_glass_box.gates import ExactGateInputs, GatePolicyManifest
@@ -53,6 +56,7 @@ from magic_glass_box.storage.errors import (
     ConcurrentUpdateError,
     ConflictError,
     NotFoundError,
+    StorageError,
 )
 from magic_glass_box.supervision import Supervisor
 from magic_glass_box.workflow_closeout import WorkflowCloseoutDeclaration
@@ -3364,6 +3368,16 @@ class WorkflowDirectorTests(unittest.TestCase):
         )
         self.assertEqual(landed["landing"]["target_hold"]["state"], "open")
 
+    @staticmethod
+    def closeout_validator() -> Draft202012Validator:
+        path = (
+            Path(__file__).resolve().parents[1]
+            / "schemas/workflow-closeout-v1.schema.json"
+        )
+        return Draft202012Validator(
+            json.loads(path.read_text()), format_checker=FormatChecker()
+        )
+
     def test_activated_closeout_retains_and_ages_one_deferred_obligation(
         self,
     ) -> None:
@@ -3422,6 +3436,20 @@ class WorkflowDirectorTests(unittest.TestCase):
         )
         self.assertEqual(repeated, recorded)
         self.assertEqual(recorded["content_sha256"], declaration.digest)
+        declared = self.database.get_workflow_execution(waiting["id"])["closeout"]
+        self.assertEqual(
+            declared,
+            {
+                **recorded,
+                "status": "declared",
+                "facts": None,
+                "summary": "pending closeout",
+                "open_obligation_count": 1,
+                "overdue_obligation_count": 0,
+            },
+        )
+        validator = self.closeout_validator()
+        self.assertFalse(validator.is_valid(declared))
         self.assertEqual(recorded["obligations"][0]["state"], "open")
         self.assertEqual(recorded["obligations"][0]["deadline_state"], "pending")
         self.assertEqual(recorded["obligations"][0]["baseline_gate"], "validation:unit")
@@ -3445,6 +3473,8 @@ class WorkflowDirectorTests(unittest.TestCase):
         finished = self.database.get_workflow_execution(waiting["id"])
         self.assertEqual(finished["state"], "completed")
         self.assertEqual(finished["closeout"]["summary"], "closed, 1 open")
+        validator.validate(finished["closeout"])
+        self.assertEqual(finished["closeout"]["plan_binding"], waiting["plan_binding"])
         self.assertEqual(finished["closeout"]["closed_at"], finished["finished_at"])
         self.assertEqual(finished["closeout"]["open_obligation_count"], 1)
         self.assertEqual(finished["closeout"]["overdue_obligation_count"], 0)
@@ -3510,6 +3540,10 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(resolved["state"], "resolved")
         self.assertEqual(resolved["resolution"], "The bounded follow-up completed.")
         closed = self.database.get_workflow_execution(finished["id"])
+        validator.validate(closed["closeout"])
+        self.assertEqual(
+            closed["closeout"]["proof_sha256"], finished["closeout"]["proof_sha256"]
+        )
         self.assertEqual(closed["closeout"]["summary"], "closed")
         self.assertEqual(closed["closeout"]["open_obligation_count"], 0)
         self.assertEqual(closed["responsibility"]["status"], "terminal")
@@ -3556,10 +3590,8 @@ class WorkflowDirectorTests(unittest.TestCase):
         unchanged = self.database.get_workflow_execution(completion["id"])
         self.assertIsNone(unchanged["closeout"])
 
-    def test_activated_closeout_with_no_obligations_is_plain_closed(self) -> None:
-        completion = self.complete_activated_to_closeout(
-            external_id="activated-closeout-empty"
-        )
+    def declare_empty_closeout(self, external_id: str) -> dict[str, object]:
+        completion = self.complete_activated_to_closeout(external_id=external_id)
         declaration = WorkflowCloseoutDeclaration.from_mapping(
             {"schema_version": 1, "obligations": []}
         )
@@ -3569,7 +3601,111 @@ class WorkflowDirectorTests(unittest.TestCase):
             declaration=declaration,
             declared_by_handle="operator",
         )
+        return completion
 
+    def test_legacy_closeout_reads_preserve_original_proof_after_migration(
+        self,
+    ) -> None:
+        completion = self.declare_empty_closeout("legacy-closeout")
+        execution_id = completion["id"]
+
+        # Seal with the pre-v59 encoding so the writer hashes and stores an
+        # unbound document. Never edit a sealed proof or its digest.
+        def encode_v58(value: object) -> str:
+            if isinstance(value, dict) and "plan_binding" in value:
+                value = {k: v for k, v in value.items() if k != "plan_binding"}
+            return canonical_json(value)
+
+        with mock.patch("magic_glass_box.storage.workflows.canonical_json", encode_v58):
+            self.assertTrue(
+                self.director().advance(
+                    execution_id, expected_version=completion["version"]
+                )
+            )
+        query = (
+            "SELECT proof_json, content_sha256 FROM workflow_closeout_proofs "
+            "WHERE workflow_execution_id = ?"
+        )
+        with self.database.connect() as connection:
+            proof, digest = connection.execute(query, (execution_id,)).fetchone()
+            self.assertNotIn("plan_binding", json.loads(proof))
+            self.assertEqual(content_sha256(proof), digest)
+            connection.executescript(
+                "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
+            )
+
+        reopened = Database(self.database.path)
+        reopened.initialize()
+        closed = reopened.get_workflow_execution(execution_id)["closeout"]
+        self.assertIsNone(closed["plan_binding"])
+        self.assertEqual(closed["proof_sha256"], digest)
+        self.closeout_validator().validate(closed)
+        with reopened.connect() as connection:
+            self.assertEqual(
+                tuple(connection.execute(query, (execution_id,)).fetchone()),
+                (proof, digest),
+            )
+
+    def test_closeout_rejects_a_mismatched_proof_before_returning_plan_identity(
+        self,
+    ) -> None:
+        completion = self.declare_empty_closeout("closeout-proof-identity")
+        execution_id = completion["id"]
+        self.assertTrue(
+            self.director().advance(
+                execution_id, expected_version=completion["version"]
+            )
+        )
+        sealed = self.database.get_workflow_execution(execution_id)["closeout"]
+        with self.database.connect() as connection:
+            # Supply inconsistent readback on this connection only. The sealed
+            # proof, its triggers and the original approval stay intact.
+            connection.execute(
+                "CREATE TEMP TABLE workflow_closeout_proofs AS "
+                "SELECT * FROM main.workflow_closeout_proofs "
+                "WHERE workflow_execution_id = ?",
+                (execution_id,),
+            )
+            original = json.loads(
+                connection.execute(
+                    "SELECT proof_json FROM temp.workflow_closeout_proofs"
+                ).fetchone()[0]
+            )
+            replacements = {
+                "plan_binding": None,
+                "schema_version": 2,
+                "status": "declared",
+                "workflow_execution_id": "wfx_" + "0" * 32,
+                "declaration_id": "wcd_" + "0" * 32,
+                "workflow_activation_version_id": "wav_" + "0" * 32,
+                "workflow_policy_id": "wfp_" + "0" * 32,
+                "landing_proof_id": "wlp_" + "0" * 32,
+            }
+            for key, value in replacements.items():
+                with self.subTest(field=key):
+                    encoded = canonical_json({**original, key: value})
+                    # Changing the binding breaks the digest. For each other
+                    # field isolate row identity by supplying a matching hash.
+                    digest = (
+                        sealed["proof_sha256"]
+                        if key == "plan_binding"
+                        else content_sha256(encoded)
+                    )
+                    connection.execute(
+                        "UPDATE temp.workflow_closeout_proofs "
+                        "SET proof_json = ?, content_sha256 = ?",
+                        (encoded, digest),
+                    )
+                    with self.assertRaisesRegex(StorageError, "closeout proof digest"):
+                        self.database._workflow_closeout_record(
+                            connection, execution_id
+                        )
+        self.assertEqual(
+            self.database.get_workflow_execution(execution_id)["closeout"], sealed
+        )
+
+    def test_activated_closeout_with_no_obligations_is_plain_closed(self) -> None:
+        completion = self.declare_empty_closeout("activated-closeout-empty")
         self.assertTrue(
             self.director().advance(
                 completion["id"], expected_version=completion["version"]
@@ -3585,6 +3721,10 @@ class WorkflowDirectorTests(unittest.TestCase):
         reopened = Database(self.database.path)
         binding = completion["plan_binding"]
         self.assertIsNotNone(binding)
+        listed = reopened.list_workflow_executions(state="completed")
+        self.assertEqual([row["id"] for row in listed], [finished["id"]])
+        self.assertEqual(listed[0]["closeout"], finished["closeout"])
+        self.closeout_validator().validate(finished["closeout"])
         policy_id = finished["completion"]["policy_id"]
         candidate_id = finished["completion"]["candidate_id"]
         evidence = reopened.list_gate_evidence(policy_id)

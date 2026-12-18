@@ -365,7 +365,8 @@ Control-plane schema v49 publishes the owner closeout surfaces:
   and
 - `workflow-closeout-v1.schema.json` projects the immutable declaration and
   closeout proof, normalized delivery facts, open/overdue counts, and truthful
-  `closed` or `closed, N open` summary.
+  `closed` or `closed, N open` summary. See [closed workflow projections](#closed-workflow-projections)
+  for the handling of plan identity across schema versions.
 
 Runtime acceptance additionally proves activation-owner authority, a future
 deadline, policy/activation membership, passing baseline evidence, exact
@@ -579,3 +580,23 @@ claims that every in-memory record constructor re-audits already admitted
 private state. The conformance tests deliberately cover both the shared
 structural surface and these documented runtime-only guards; they do not claim
 that two different validation languages accept identical input sets.
+
+## Closed workflow projections
+
+The [v1 closeout schema](../schemas/workflow-closeout-v1.schema.json) applies
+to the `closeout` object in workflow show and list results once its status
+is `closed`. A pending declaration has status `declared` and has no sealed
+proof or closeout `plan_binding`. The control room presents a summary.
+
+| Source | Meaning of `plan_binding` |
+| --- | --- |
+| Proof sealed on schema 59 or later | The [complete identity](../examples/workflow-closeout.json) of the approved selection, environment, readiness assessment, plan revision and disposition |
+| Current read of a pre-59 proof | Explicit `null` because the original proof recorded no approval identity |
+| Archived pre-59 projection | The field may be absent |
+
+The optional property preserves older v1 documents. Consumers that validate
+new output with a cached copy of the schema must refresh it. A binding object
+requires all ten fields and accepts no extra properties. It contains no plan
+text. The proof digest covers the original sealed document. Reading old proofs
+never adds an approval to their bytes, and later obligation resolution changes
+the summary without changing the proof digest.

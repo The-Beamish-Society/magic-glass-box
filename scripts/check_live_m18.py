@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the bounded two-project M18 portable-workflow live proof."""
+"""Historical M18 two-project proof. Requires the original pre-admission checkpoint."""
 
 from __future__ import annotations
 
@@ -2709,6 +2709,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    workflow._require_legacy_workflow_schema()
     if not args.prepare_only and not args.i_understand_this_uses_live_quota:
         raise RuntimeError("M18 requires explicit live-quota acknowledgement")
     if not args.prepare_only and not args.allow_unenforced_worker_storage:
