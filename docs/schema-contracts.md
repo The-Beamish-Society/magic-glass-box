@@ -523,6 +523,16 @@ limit can still be refused.
 `tests/test_work_planning_schemas.py` puts each shared rule to both validators
 and holds each of these runtime-only guards in a test of its own.
 
+M20D publishes the [plan disposition schema](../schemas/work-plan-disposition-v1.schema.json)
+for the [local operator](work-planning.md). Decisions use schema version 1,
+a nonblank summary and up to 32 unique details. A request for changes needs
+at least one detail. The same runtime text checks apply, with a 24,576-byte
+canonical document limit. The command binds this document to the selection
+version, plan ID and plan digest supplied separately. That digest includes
+the selection, inputs, readiness, authoring run and attempt, plan sequence,
+feedback chain and plan text. Identical proposals from different runs have
+distinct identities. This interface uses the existing database schema.
+
 Control-plane schema v59 adds `workflow_plan_bindings` for
 [M20C implementation admission](workflow-templates.md#implementation-admission).
 Each new execution pins one approved disposition and the selection version

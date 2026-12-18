@@ -11,3 +11,8 @@
 !docker/m15_remote_proof.py
 !docker/remote-runner-appliance.Dockerfile
 !docker/runtime-proof.Dockerfile
+!docker/m20-proof.Dockerfile
+!scripts/
+scripts/**
+!scripts/m20_proof_worker.py
+**/__pycache__/

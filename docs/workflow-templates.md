@@ -35,12 +35,12 @@ and profile policy.
 
 ## Implementation admission
 
-Before starting `implementation-v1`, select the work item, complete the
-readiness assessment and planning run, and have a project disposition owner
-approve the exact current plan digest. Selection, a Discovery GO ruling, a
-work-log entry or a request for changes cannot supply that approval.
-Planning is a separate prescription. The workflow start operation never
-creates, edits or approves a plan.
+Before starting `implementation-v1`, [select the work item](work-planning.md),
+complete the readiness assessment and planning run, and have a project
+disposition owner approve the exact current plan digest. Selection, a Discovery
+GO ruling, a work-log entry or a request for changes cannot supply that
+approval. Planning is a separate prescription. The workflow start operation
+never creates, edits or approves a plan.
 
 Start resolves the disposition and records an immutable `workflow_plan_bindings`
 row in the same transaction as the execution and its first event. The work
@@ -109,12 +109,16 @@ If an exact landing is awaiting a receipt, settle the original operation
 first. The control room keeps a pending manual receipt visible alongside
 the plan blocker. Never repeat a merge to clear a blocker.
 
-Once the queue records `landed`, use `workflow show` to check the execution
-version, `landing.receipt_id`, original plan, current work item and
-`plan_blocker`. For an active, blocked workflow in landing or completion,
-the activation owner can reconcile that delivery. For workflows without
-activation the requester is the owner. The project and owner must be active.
-An open ruling must be resolved separately.
+Once the queue records `landed`, use `workflow show "$execution_id"` to check
+the execution version, `landing.receipt_id`, original plan, `plan_blocker`
+and pinned `work_item_version_id`. Use the returned `work_item_id` with
+`work-item show "$work_item_id"` to compare the current `work_item_version_id`
+with the pinned version.
+
+For an active, blocked workflow in landing or completion, the activation
+owner can reconcile that delivery. For workflows without activation the
+requester is the owner. The project and owner must be active. An open
+ruling must be resolved separately.
 
 ```sh
 magic-glass-box workflow reconcile-landed "$execution_id" \

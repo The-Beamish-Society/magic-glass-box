@@ -100,6 +100,7 @@ from .krab import (
     WorkClaimPage,
     WorkClaimReviewResult,
 )
+from .planning_view import planning_detail, planning_summary
 from .provider import (
     ProviderAmbiguousError,
     ProviderBudgetError,
@@ -124,7 +125,7 @@ from .service_sidecar import (
     ServiceSidecarUnavailableError,
     UnixServiceSidecarClient,
 )
-from .work_planning import WorkPlan, WorkReadinessAssessment
+from .work_planning import WorkPlan, WorkPlanDisposition, WorkReadinessAssessment
 from .workflow_closeout import WorkflowCloseoutDeclaration
 from .workflow_policy import WorkflowActivationSpec, WorkflowPolicySpec
 from .workflow_scope import WorkflowScopeReview
@@ -2596,6 +2597,93 @@ class ControlPlane:
             expected_version=expected_version,
             cancelled_by=operator["id"],
             reason=reason,
+        )
+
+    def select_work_item_for_planning(
+        self,
+        *,
+        project_key: str,
+        configuration_name: str,
+        work_item_id: str,
+        planner_profile_name: str,
+        source_revision: str,
+        expected_configuration_version: int,
+        expected_context_version_id: str,
+        expected_work_item_version_id: str,
+        expected_thread_generation: int,
+        expected_thread_version: int,
+        idempotency_key: str,
+        selected_by_handle: str,
+    ) -> dict[str, Any]:
+        selector = self.database.get_user(selected_by_handle)
+        return planning_summary(
+            self.database.select_work_item_for_planning(
+                project_key=project_key,
+                configuration_name=configuration_name,
+                work_item_id=work_item_id,
+                planner_profile_name=planner_profile_name,
+                source_revision=source_revision,
+                expected_configuration_version=expected_configuration_version,
+                expected_context_version_id=expected_context_version_id,
+                expected_work_item_version_id=expected_work_item_version_id,
+                expected_thread_generation=expected_thread_generation,
+                expected_thread_version=expected_thread_version,
+                idempotency_key=idempotency_key,
+                selected_by=selector["id"],
+            )
+        )
+
+    def get_work_planning_selection(self, selection_id: str) -> dict[str, Any]:
+        return planning_detail(self.database.get_work_planning_selection(selection_id))
+
+    def list_work_planning_selections(
+        self, project_key: str, *, state: str | None = None, limit: int = 100
+    ) -> list[dict[str, Any]]:
+        return [
+            planning_summary(row)
+            for row in self.database.list_work_planning_selections(
+                project_key, state=state, limit=limit
+            )
+        ]
+
+    def record_work_plan_disposition(
+        self,
+        selection_id: str,
+        *,
+        plan_id: str,
+        plan_sha256: str,
+        disposition: WorkPlanDisposition,
+        expected_selection_version: int,
+        recorded_by_handle: str,
+    ) -> dict[str, Any]:
+        actor = self.database.get_user(recorded_by_handle)
+        return self.database.record_work_plan_disposition(
+            selection_id,
+            plan_id=plan_id,
+            plan_sha256=plan_sha256,
+            disposition=disposition,
+            expected_selection_version=expected_selection_version,
+            recorded_by=actor["id"],
+        )
+
+    def resolve_work_planning_ruling(
+        self,
+        selection_id: str,
+        *,
+        decision: str,
+        reason: str,
+        expected_selection_version: int,
+        resolved_by_handle: str,
+    ) -> dict[str, Any]:
+        actor = self.database.get_user(resolved_by_handle)
+        return planning_summary(
+            self.database.resolve_work_planning_ruling(
+                selection_id,
+                decision=decision,
+                reason=reason,
+                expected_selection_version=expected_selection_version,
+                resolved_by=actor["id"],
+            )
         )
 
     def start_workflow_execution(

@@ -27,6 +27,7 @@ from .domain import (
 from .gates import GateError, GatePolicyManifest
 from .inference import InferenceGrantSpec
 from .krab import KrabClient, KrabError, WorkClaim
+from .planning_view import planning_summary
 from .results import ResultError, ResultManifest
 from .storage.workflow_plans import workflow_plan_blocker
 
@@ -155,6 +156,7 @@ class ControlRoom:
         runs, terminal_total = self._runs(connection, history_limit)
         workflow_activations = self._workflow_activations(connection)
         workflows = self._workflows(connection, history_limit)
+        planning = self._planning_selections(connection, history_limit)
         discovery_executions = self._discovery_executions(connection, history_limit)
         advisory_executions = self._advisory_executions(connection, history_limit)
         run_ids = [run["id"] for run in runs]
@@ -185,6 +187,7 @@ class ControlRoom:
             workflow_ids,
             discovery_execution_ids,
             advisory_execution_ids,
+            [item["id"] for item in planning],
         )
         escalations = self._escalations(connection, run_ids)
         self._attach_run_counts(
@@ -241,6 +244,7 @@ class ControlRoom:
             integration_queue,
             workflow_activations=workflow_activations,
             workflows=workflows,
+            planning=planning,
             discovery_executions=discovery_executions,
             advisory_executions=advisory_executions,
             generated_at=generated_at,
@@ -268,6 +272,7 @@ class ControlRoom:
                 "runs": runs,
                 "workflow_activations": workflow_activations,
                 "workflows": workflows,
+                "planning_selections": planning,
                 "discovery_executions": discovery_executions,
                 "advisory_executions": advisory_executions,
                 "attempts": attempts,
@@ -783,6 +788,47 @@ class ControlRoom:
             )
         return runs, terminal_total
 
+    def _planning_selections(
+        self, connection: sqlite3.Connection, history_limit: int
+    ) -> list[dict[str, Any]]:
+        # An older open ruling still needs a decision even after a new selection.
+        rows = connection.execute(
+            """
+            WITH ranked AS (
+                SELECT s.id, s.state, s.updated_at, t.state AS thread_state,
+                       row_number() OVER (
+                           PARTITION BY s.work_thread_id ORDER BY e.id DESC
+                       ) AS position
+                FROM work_planning_selections s
+                JOIN work_threads t ON t.id = s.work_thread_id
+                JOIN work_planning_events e ON e.selection_id = s.id
+                    AND e.kind = 'work_planning.selected'
+            ), visible AS (
+                SELECT *, state = 'ruling_required' OR (
+                    position = 1 AND thread_state = 'active' AND state != 'cancelled'
+                ) AS current FROM ranked
+            ), history AS (
+                SELECT id FROM visible WHERE NOT current
+                ORDER BY updated_at DESC, id DESC LIMIT ?
+            )
+            SELECT id, current FROM visible
+            WHERE current OR id IN (SELECT id FROM history)
+            ORDER BY current DESC, updated_at DESC, id DESC
+            """,
+            (history_limit,),
+        )
+        result = []
+        for row in rows:
+            # Keep stale-pin and responsibility checks in the same read snapshot.
+            selection = self.database._planning_selection_record(  # noqa: SLF001
+                connection,
+                self.database._planning_selection_row(connection, row["id"]),  # noqa: SLF001
+            )
+            result.append(
+                {**planning_summary(selection), "historical": not row["current"]}
+            )
+        return result
+
     def _workflows(
         self, connection: sqlite3.Connection, history_limit: int
     ) -> list[dict[str, Any]]:
@@ -1278,6 +1324,7 @@ class ControlRoom:
         workflow_ids: list[str],
         discovery_execution_ids: list[str],
         advisory_execution_ids: list[str],
+        planning_ids: list[str],
     ) -> list[dict[str, Any]]:
         clauses: list[str] = []
         parameters: list[str] = []
@@ -1303,13 +1350,18 @@ class ControlRoom:
                 + ")"
             )
             parameters.extend(advisory_execution_ids)
+        if planning_ids:
+            clauses.append(
+                "planning_selection_id IN (" + ",".join("?" for _ in planning_ids) + ")"
+            )
+            parameters.extend(planning_ids)
         if not clauses:
             return []
         rows = connection.execute(
             "SELECT id, kind, subject_id, subject_version, run_id, "
             "workflow_execution_id, discovery_execution_id, "
-            "advisory_execution_id, state, version, attempt_count, "
-            "max_attempts, available_at, owner_id, lease_expires_at, "
+            "advisory_execution_id, planning_selection_id, state, version, "
+            "attempt_count, max_attempts, available_at, owner_id, lease_expires_at, "
             "last_error_code, created_at, updated_at, finished_at "
             "FROM supervisor_actions WHERE "
             + " OR ".join(f"({clause})" for clause in clauses)
@@ -2064,6 +2116,10 @@ class ControlRoom:
             "SELECT state, COUNT(*) AS count "
             "FROM work_item_landing_dependencies GROUP BY state"
         )
+        planning_states = states(
+            "SELECT state, COUNT(*) AS count FROM work_planning_selections "
+            "GROUP BY state"
+        )
         workflow_states = states(
             "SELECT state, COUNT(*) AS count FROM workflow_executions GROUP BY state"
         )
@@ -2099,6 +2155,10 @@ class ControlRoom:
                 "terminal": run_total
                 - sum(run_states.get(state, 0) for state in ACTIVE_RUN_STATES),
                 **{state: run_states.get(state, 0) for state in sorted(run_states)},
+            },
+            "planning_selections": {
+                "total": sum(planning_states.values()),
+                **planning_states,
             },
             "workflows": {
                 "total": sum(workflow_states.values()),
@@ -2236,6 +2296,7 @@ class ControlRoom:
         *,
         workflow_activations: list[dict[str, Any]] | None = None,
         workflows: list[dict[str, Any]] | None = None,
+        planning: list[dict[str, Any]] | None = None,
         discovery_executions: list[dict[str, Any]] | None = None,
         advisory_executions: list[dict[str, Any]] | None = None,
         generated_at: str | None = None,
@@ -2466,6 +2527,25 @@ class ControlRoom:
                     },
                     execution["updated_at"],
                 )
+        for selection in planning or []:
+            responsibility = selection["responsibility"]
+            if (
+                selection["historical"]
+                or responsibility["kind"] not in {"selector", "plan_disposition_owner"}
+                or responsibility["next_action"] == "none"
+            ):
+                continue
+            add(
+                {
+                    "kind": "planning." + responsibility["next_action"],
+                    "severity": "action",
+                    "subject_type": "planning_selection",
+                    "subject_id": selection["id"],
+                    "version": selection["version"],
+                    "responsibility": responsibility,
+                },
+                selection["updated_at"],
+            )
         for execution in advisory_executions or []:
             if execution["state"] == "failed":
                 add(

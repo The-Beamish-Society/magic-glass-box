@@ -594,6 +594,7 @@ class ControlRoomTests(unittest.TestCase):
                 "runs",
                 "workflow_activations",
                 "workflows",
+                "planning_selections",
                 "discovery_executions",
                 "advisory_executions",
                 "attempts",
@@ -633,6 +634,7 @@ class ControlRoomTests(unittest.TestCase):
                 "work_items",
                 "runs",
                 "workflows",
+                "planning_selections",
                 "discovery_executions",
                 "advisory_executions",
                 "attempts",
@@ -2249,6 +2251,7 @@ class ControlRoomTests(unittest.TestCase):
             "supervisor_actions",
             "escalations",
             "workflows",
+            "planning_selections",
             "discovery_executions",
             "advisory_executions",
         ):

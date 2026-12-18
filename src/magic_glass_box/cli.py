@@ -56,6 +56,7 @@ from .orchestration import (
     RunCoordinator,
     RunOrchestrationError,
 )
+from .planning_cli import add_planning_commands, dispatch_planning
 from .planning_director import PlanningDirector
 from .provider import ProviderError
 from .results import ResultError, WorkspaceResultStore, default_result_root
@@ -602,6 +603,7 @@ def build_parser() -> argparse.ArgumentParser:
         profile_action.add_argument("--spec", required=True, type=Path)
         profile_action.add_argument("--created-by", required=True)
 
+    add_planning_commands(commands)
     workflow = commands.add_parser(
         "workflow", help="manage bounded workflow prescriptions"
     )
@@ -2086,6 +2088,8 @@ def _dispatch(
             return control.create_agent_profile(**kwargs)
         if args.profile_command == "revise":
             return control.revise_agent_profile(**kwargs)
+    if args.command == "planning":
+        return dispatch_planning(args, control, _json_file)
     if args.command == "workflow":
         if args.workflow_command in {"policy-create", "policy-revise"}:
             kwargs = {
