@@ -1869,6 +1869,20 @@ class WorkflowDirectorTests(unittest.TestCase):
         dict[str, object],
         dict[str, dict[str, object]],
     ]:
+        enqueued, gate, activation, bindings = self.prepare_provider_intent(
+            external_id, body
+        )
+        self.drive_activated_provider_effects(enqueued, bindings=bindings)
+        return enqueued, gate, activation, bindings
+
+    def prepare_provider_intent(
+        self, external_id: str, body: str = "Exact activated workflow proposal."
+    ) -> tuple[
+        dict[str, object],
+        dict[str, object],
+        dict[str, object],
+        dict[str, dict[str, object]],
+    ]:
         execution, activation, bindings = self.start_activated_provider_execution(
             external_id=external_id
         )
@@ -1886,7 +1900,6 @@ class WorkflowDirectorTests(unittest.TestCase):
             draft=False,
             configured_by_handle="operator",
         )
-        self.drive_activated_provider_effects(enqueued, bindings=bindings)
         return enqueued, gate, activation, bindings
 
     def issue_activated_provider_landing(
@@ -2019,6 +2032,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         *,
         change_id: str,
         owner_suffix: str,
+        after_dispatch: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         operation = self.database.get_service_operation(
             str(effect["service_operation_id"])
@@ -2042,6 +2056,8 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(uncertain["state"], "uncertain")
         self.assertIsNone(uncertain["attempts"][-1]["receipt"])
 
+        if after_dispatch:
+            after_dispatch()
         replacement = Database(self.database.path)
         reconcile_owner = f"replacement-{owner_suffix}"
         reconciliation = replacement.begin_service_operation_attempt(
@@ -5799,6 +5815,456 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(unchanged["state"], "pending")
         self.assertEqual(unchanged["attempts"], [])
 
+    def change_delivery_context(self) -> None:
+        self.database.add_project_context(
+            "workflow-project",
+            ProjectContext.from_mapping({"purpose": "Require a revised delivery plan"}),
+            self.user["id"],
+        )
+
+    def test_plan_currency_item_revised_while_producer_runs(self) -> None:
+        execution = self.execution
+        self.assertFalse(self.director().advance(execution["id"], expected_version=1))
+        producer = self.database.find_workflow_run(execution["id"], 0, "producer")
+
+        def revise(attempt: dict[str, object]) -> None:
+            self.assertEqual(
+                self.database.get_run_attempt(attempt["id"])["state"], "running"
+            )
+            changed = self.database.import_work_item(
+                project_key="workflow-project",
+                envelope=WorkItemEnvelope.from_mapping(
+                    {
+                        "schema_version": 1,
+                        "source": "manual",
+                        "external_id": "workflow-director-1",
+                        "source_updated_at": "2026-10-24T12:00:00Z",
+                        "title": "Revised scope",
+                        "brief": "Plan a different implementation.",
+                    }
+                ),
+                imported_by=self.user["id"],
+            )
+            self.assertEqual(changed["id"], execution["work_item_id"])
+            self.assertNotEqual(
+                changed["work_item_version_id"], execution["work_item_version_id"]
+            )
+
+        finished = self.finish_run(
+            producer,
+            source_revision=self.base,
+            before="base\n",
+            after="partial\n",
+            while_running=revise,
+        )
+        self.assertEqual(self.database.get_run(producer["id"])["state"], "succeeded")
+        with self.assertRaisesRegex(ConflictError, "work item version changed"):
+            self.director().advance(execution["id"], expected_version=1)
+        with self.assertRaisesRegex(ConflictError, "work item version changed"):
+            self.control.create_candidate(
+                finished["id"],
+                created_by_handle="operator",
+                result_store=self.results,
+                candidate_store=self.candidates,
+            )
+        reopened = Database(self.database.path)
+        blocked = reopened.get_workflow_execution(execution["id"])
+        self.assertEqual(blocked["plan_blocker"], "work item version changed")
+        self.assertEqual(blocked["plan_binding"], execution["plan_binding"])
+        self.assertEqual(blocked["events"], execution["events"])
+        self.assertEqual(reopened.list_candidates(producer_run_id=producer["id"]), [])
+        self.assertIsNone(reopened.get_workflow_gate(execution["id"], 0))
+        cancelled = reopened.cancel_workflow_execution(
+            execution["id"],
+            expected_version=1,
+            cancelled_by=self.user["id"],
+            reason="Replan revised scope",
+        )
+        self.assertEqual(cancelled["state"], "cancelled")
+        self.assertIsNone(cancelled["plan_blocker"])
+
+    def test_plan_currency_blocks_new_policy_for_existing_candidate(self) -> None:
+        _, candidate = self.produce_unbound_candidate()
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.create_unbound_policy(candidate["id"])
+        self.assertEqual(self.database.get_candidate(candidate["id"]), candidate)
+
+    def test_plan_currency_allows_exact_policy_replay_but_blocks_gate_binding(
+        self,
+    ) -> None:
+        _, candidate = self.produce_unbound_candidate()
+        policy = self.create_unbound_policy(candidate["id"])
+        self.change_delivery_context()
+        self.assertEqual(self.create_unbound_policy(candidate["id"]), policy)
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.bind_workflow_gate(
+                self.execution["id"],
+                correction_round=0,
+                candidate_id=candidate["id"],
+                policy_id=policy["id"],
+            )
+        self.assertIsNone(self.database.get_workflow_gate(self.execution["id"], 0))
+
+    def test_plan_currency_recheck_between_gate_and_reviewer(self) -> None:
+        execution = self.execution
+        director = self.director()
+        director.advance(execution["id"], expected_version=1)
+        producer = self.database.find_workflow_run(execution["id"], 0, "producer")
+        self.finish_run(
+            producer, source_revision=self.base, before="base\n", after="candidate\n"
+        )
+        director.advance(execution["id"], expected_version=1)
+        director.advance(execution["id"], expected_version=1)
+        gate = self.database.get_workflow_gate(execution["id"], 0)
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.create_run(
+                project_key=execution["project_key"],
+                profile_name="Reviewer",
+                work_item_id=execution["work_item_id"],
+                requested_by=self.user["id"],
+                workflow_execution_id=execution["id"],
+                workflow_round=0,
+                workflow_role="reviewer",
+                gate_policy_id=gate["policy_id"],
+            )
+        self.assertIsNone(
+            self.database.find_workflow_run(execution["id"], 0, "reviewer")
+        )
+        self.assertEqual(self.database.get_workflow_gate(execution["id"], 0), gate)
+
+    def test_plan_currency_preparing_reviewer_cannot_launch(self) -> None:
+        _review, _gate, reviewer = self.drive_build_to_review(
+            self.execution, before="base\n", after="candidate\n"
+        )
+        attempt = self.database.begin_run_attempt(
+            reviewer["id"],
+            expected_run_version=reviewer["version"],
+            runtime_adapter="command",
+            owner_id="review",
+        )
+
+        def launch(revision: str) -> None:
+            self.database.start_run_attempt(
+                attempt["id"],
+                owner_id="review",
+                expected_attempt_version=attempt["version"],
+                expected_run_version=attempt["run_version"],
+                source_revision=revision,
+                container_id="review",
+                container_name="review",
+                image_id="review-image",
+            )
+
+        with self.assertRaisesRegex(ConflictError, "reviewer source revision changed"):
+            launch(self.base)
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            launch(reviewer["source_revision"])
+        self.assertEqual(
+            self.database.get_run_attempt(attempt["id"])["state"], "preparing"
+        )
+
+    def test_plan_currency_blocks_queued_reviewer_and_direct_transition(self) -> None:
+        review, _gate, reviewer = self.drive_build_to_review(
+            self.execution, before="base\n", after="candidate\n"
+        )
+        self.change_delivery_context()
+        with (
+            self.subTest(path="reviewer"),
+            self.assertRaisesRegex(ConflictError, "project context changed"),
+        ):
+            self.database.begin_run_attempt(
+                reviewer["id"],
+                expected_run_version=reviewer["version"],
+                runtime_adapter="command",
+                owner_id="review",
+            )
+        with (
+            self.subTest(path="advance"),
+            self.assertRaisesRegex(ConflictError, "project context changed"),
+        ):
+            self.database.advance_workflow_execution(
+                review["id"],
+                expected_version=review["version"],
+                expected_stage="review",
+                expected_correction_round=0,
+                target_stage="maintainer",
+                target_correction_round=0,
+                event_kind="workflow.maintainer_pending",
+                metadata={},
+            )
+        self.assertEqual(
+            self.database.get_workflow_execution(review["id"])["events"],
+            review["events"],
+        )
+
+    def test_plan_currency_prevents_direct_enqueue_of_stale_candidate(self) -> None:
+        landing, gate = self.drive_approved_to_landing(self.execution)
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.control.enqueue_integration(
+                gate["policy_id"],
+                created_by_handle="operator",
+                initial_revision=self.base,
+            )
+        self.assertEqual(self.database.list_integration_queue(), [])
+        self.assertIsNone(
+            self.database.get_workflow_execution(landing["id"])["landing"]
+        )
+
+    def test_plan_currency_blocks_landing_binding_and_orphan_queue_claim(self) -> None:
+        landing, gate = self.drive_approved_to_landing(self.execution)
+        queue = self.control.enqueue_integration(
+            gate["policy_id"],
+            created_by_handle="operator",
+            initial_revision=self.base,
+        )
+        self.change_delivery_context()
+        with (
+            self.subTest(path="claim"),
+            self.assertRaisesRegex(ConflictError, "project context changed"),
+        ):
+            self.database.claim_integration_item(
+                queue["id"],
+                expected_version=queue["version"],
+                owner_id="owner",
+                lease_seconds=60,
+            )
+        with (
+            self.subTest(path="bind"),
+            self.assertRaisesRegex(ConflictError, "project context changed"),
+        ):
+            self.database.bind_workflow_landing(
+                landing["id"],
+                expected_version=landing["version"],
+                correction_round=0,
+                candidate_id=gate["candidate_id"],
+                policy_id=gate["policy_id"],
+                queue_item_id=queue["id"],
+            )
+        self.assertEqual(self.database.get_integration_queue_item(queue["id"]), queue)
+
+    def test_plan_currency_blocks_manual_issue_after_claim_and_surfaces_reason(
+        self,
+    ) -> None:
+        landing, _ = self.drive_approved_to_landing(self.execution)
+        self.director().advance(landing["id"], expected_version=landing["version"])
+        enqueued = self.database.get_workflow_execution(landing["id"])
+        queue = enqueued["landing"]
+        claimed = self.database.claim_integration_item(
+            queue["queue_item_id"],
+            expected_version=queue["queue_version"],
+            owner_id="operator",
+            lease_seconds=60,
+        )
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.control.issue_landing_plan(
+                claimed["id"],
+                owner_id="operator",
+                expected_version=claimed["version"],
+                issued_by_handle="operator",
+                remote="origin",
+                result_store=self.results,
+                candidate_store=self.candidates,
+                workflow_execution_id=enqueued["id"],
+                workflow_execution_version=enqueued["version"],
+            )
+        self.assertEqual(
+            self.database.get_integration_queue_item(claimed["id"]), claimed
+        )
+        snapshot = ControlRoom(self.database).snapshot()
+        attention = {
+            a["kind"]
+            for a in snapshot["attention"]
+            if a.get("workflow_execution_id") == landing["id"]
+        }
+        self.assertIn("workflow.plan_blocked", attention)
+        self.assertNotIn("workflow.manual_plan_required", attention)
+
+    def test_plan_currency_preserves_manual_receipts_but_blocks_new_nonce_and_close(
+        self,
+    ) -> None:
+        landing, _ = self.drive_approved_to_landing(self.execution)
+        self.director().advance(landing["id"], expected_version=landing["version"])
+        enqueued = self.database.get_workflow_execution(landing["id"])
+        issued = self.control.issue_workflow_manual_landing(
+            enqueued["id"],
+            expected_version=enqueued["version"],
+            remote="origin",
+            issued_by_handle="operator",
+            result_store=self.results,
+            candidate_store=self.candidates,
+        )
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.reissue_landing_plan_nonce(
+                issued["id"], expected_generation=1, reissued_by=self.user["id"]
+            )
+        receipt = self.control.record_landing_receipt(
+            LandingReceiptRequest.from_mapping(
+                {
+                    "schema_version": 1,
+                    "plan_id": issued["id"],
+                    "request_sha256": issued["content_sha256"],
+                    "nonce": issued["nonce"],
+                    "outcome": "landed",
+                    "observed_revision": issued["plan"]["head_revision"],
+                }
+            ).to_dict(),
+            recorded_by_handle="operator",
+        )
+        self.assertEqual(receipt["queue_item"]["state"], "landed")
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.director().advance(
+                enqueued["id"], expected_version=enqueued["version"]
+            )
+        unchanged = self.database.get_workflow_execution(landing["id"])
+        self.assertEqual(unchanged["landing"]["receipt_id"], receipt["receipt"]["id"])
+        self.assertEqual(unchanged["stage"], "landing")
+        self.assertIsNone(unchanged["completion"])
+
+    def test_plan_currency_prevents_new_provider_effects(self) -> None:
+        enqueued, *_ = self.prepare_provider_intent("plan-issue")
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.control.issue_workflow_provider_effect(
+                enqueued["id"],
+                expected_version=enqueued["version"],
+                capability_name="refs.publish",
+                issued_by_handle="operator",
+            )
+        current = self.database.get_workflow_execution(enqueued["id"])
+        self.assertEqual(current["landing"]["provider_intent"]["effects"], {})
+        self.assertEqual(current["responsibility"]["holder"], "owner")
+        self.assertEqual(current["responsibility"]["reason"], "work_plan_blocked")
+
+    def test_plan_currency_stops_issued_publication_at_invoke(self) -> None:
+        enqueued, *_ = self.prepare_provider_intent("plan-publish")
+        effect = self.control.issue_workflow_provider_effect(
+            enqueued["id"],
+            expected_version=enqueued["version"],
+            capability_name="refs.publish",
+            issued_by_handle="operator",
+        )
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.complete_activated_provider_effect(effect)
+        operation = self.database.get_service_operation(effect["service_operation_id"])
+        self.assertEqual(operation["state"], "pending")
+        self.assertEqual(operation["attempts"], [])
+
+    def test_plan_currency_blocks_issued_change_after_publication(self) -> None:
+        enqueued, *_ = self.prepare_provider_intent("plan-open")
+
+        def issue(name: str) -> dict[str, object]:
+            return self.control.issue_workflow_provider_effect(
+                enqueued["id"],
+                expected_version=enqueued["version"],
+                capability_name=name,
+                issued_by_handle="operator",
+            )
+
+        publish = issue("refs.publish")
+        self.complete_activated_provider_effect(publish)
+        self.control.settle_workflow_provider_effect(publish["id"])
+        change = issue("change.open")
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.complete_activated_provider_effect(change)
+        operation = self.database.get_service_operation(change["service_operation_id"])
+        self.assertEqual(operation["attempts"], [])
+
+    def test_plan_currency_reconciles_lost_publication_but_cannot_open_change(
+        self,
+    ) -> None:
+        enqueued, *_ = self.prepare_provider_intent("plan-uncertain")
+        publish = self.control.issue_workflow_provider_effect(
+            enqueued["id"],
+            expected_version=enqueued["version"],
+            capability_name="refs.publish",
+            issued_by_handle="operator",
+        )
+        self.interrupt_and_reconcile_activated_effect(
+            publish,
+            change_id="42",
+            owner_suffix="publication",
+            after_dispatch=self.change_delivery_context,
+        )
+        self.control.settle_workflow_provider_effect(publish["id"])
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.director().advance(
+                enqueued["id"], expected_version=enqueued["version"]
+            )
+        current = self.database.get_workflow_execution(enqueued["id"])
+        effects = current["landing"]["provider_intent"]["effects"]
+        self.assertEqual(effects["refs.publish"]["state"], "confirmed")
+        self.assertNotIn("change.open", effects)
+
+    def test_plan_currency_stops_issued_merge_at_invoke(self) -> None:
+        awaiting, _gate, issued = self.issue_activated_provider_landing(
+            external_id="plan-merge"
+        )
+        self.change_delivery_context()
+        op = issued["operation"]
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.begin_service_operation_attempt(
+                op["id"],
+                phase="invoke",
+                owner_id="controller",
+                expected_version=op["version"],
+                lease_seconds=60,
+            )
+        self.assertEqual(self.database.get_service_operation(op["id"]), op)
+        self.assertEqual(
+            self.database.get_workflow_execution(awaiting["id"])["stage"], "landing"
+        )
+
+    def test_plan_currency_settles_dispatched_merge_before_blocking_completion(
+        self,
+    ) -> None:
+        awaiting, gate, issued = self.issue_activated_provider_landing(
+            external_id="plan-settle"
+        )
+        tree = self.database.get_gate_policy(gate["policy_id"])["tree_revision"]
+        self.complete_activated_landing_operation(
+            issued, expected_tree=tree, observed_tree=tree
+        )
+        self.change_delivery_context()
+        self.assertFalse(
+            self.director().advance(
+                awaiting["id"], expected_version=awaiting["version"]
+            )
+        )
+        landed = self.database.get_workflow_execution(awaiting["id"])
+        self.assertEqual(landed["landing"]["queue_state"], "landed")
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.director().advance(landed["id"], expected_version=landed["version"])
+        self.assertIsNone(
+            self.database.get_workflow_execution(awaiting["id"])["completion"]
+        )
+
+    def test_plan_currency_rechecks_final_seal_after_landing(self) -> None:
+        execution = self.complete_activated_to_closeout(external_id="plan-seal")
+        self.control.declare_workflow_closeout(
+            execution["id"],
+            expected_version=execution["version"],
+            declaration=WorkflowCloseoutDeclaration.from_mapping(
+                {"schema_version": 1, "obligations": []}
+            ),
+            declared_by_handle="operator",
+        )
+        self.change_delivery_context()
+        with self.assertRaisesRegex(ConflictError, "project context changed"):
+            self.database.complete_workflow_execution(
+                execution["id"], expected_version=execution["version"]
+            )
+        current = self.database.get_workflow_execution(execution["id"])
+        self.assertIsNone(current["completion"])
+        self.assertEqual(current["state"], "active")
+
     def test_provider_landing_invoke_rechecks_workflow_cancellation(self) -> None:
         awaiting, _gate, issued = self.issue_activated_provider_landing(
             external_id="landing-cancellation-revalidation"
@@ -6284,7 +6750,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.database.find_workflow_run(cancelled["id"], 0, "producer")
         )
 
-    def test_gate_binding_is_idempotent_and_producer_scoped(self) -> None:
+    def produce_unbound_candidate(self) -> tuple[dict[str, object], dict[str, object]]:
         director = self.director()
         self.assertFalse(
             director.advance(
@@ -6308,9 +6774,11 @@ class WorkflowDirectorTests(unittest.TestCase):
             producer_run_id=producer["id"], limit=2
         )
         self.assertEqual(len(candidates), 1)
-        candidate = candidates[0]
-        policy = self.control.create_gate_policy(
-            candidate["id"],
+        return producer, candidates[0]
+
+    def create_unbound_policy(self, candidate_id: str) -> dict[str, object]:
+        return self.control.create_gate_policy(
+            candidate_id,
             {
                 "schema_version": 1,
                 "review_separation": "different_profile_and_identity",
@@ -6323,6 +6791,9 @@ class WorkflowDirectorTests(unittest.TestCase):
             ),
         )
 
+    def test_gate_binding_is_idempotent_and_producer_scoped(self) -> None:
+        producer, candidate = self.produce_unbound_candidate()
+        policy = self.create_unbound_policy(candidate["id"])
         binding = self.database.bind_workflow_gate(
             self.execution["id"],
             correction_round=0,

@@ -872,6 +872,7 @@ class WorkflowStorageTests(unittest.TestCase):
                 "closeout",
                 "scope_binding",
                 "plan_binding",
+                "plan_blocker",
                 "portable_policy",
                 "responsibility",
             },
@@ -880,6 +881,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self.assertIsNone(execution["completion"])
         self.assertIsNone(execution["closeout"])
         self.assertIsNone(execution["scope_binding"])
+        self.assertIsNone(execution["plan_blocker"])
         self.assertIsNone(execution["workflow_activation_version_id"])
         self.assertEqual(execution["portable_policy"], {"status": "pre_policy"})
         self.assertEqual(execution["responsibility"], {"status": "pre_policy"})
@@ -1210,7 +1212,11 @@ class WorkflowStorageTests(unittest.TestCase):
             stored["roles"]["producer"]["profile_version_id"],
             self.producer["profile_version_id"],
         )
-        self.assertEqual(self.start(), execution)
+        self.assertEqual(
+            stored,
+            {**execution, "plan_blocker": "implementation configuration changed"},
+        )
+        self.assertEqual(self.start(), stored)
         with self.assertRaisesRegex(ConflictError, "configuration version"):
             self.start(idempotency_key="new-start-on-stale-config")
 

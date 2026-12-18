@@ -2927,10 +2927,12 @@ class ControlRoomTests(unittest.TestCase):
         )
         self.assertEqual(len(snapshot["workflows"]), 1)
         projected = snapshot["workflows"][0]
+        self.assertIsNone(projected["plan_blocker"])
         self.assertEqual(
             set(projected),
             {
                 "id",
+                "plan_blocker",
                 "project_key",
                 "template_key",
                 "template_version",

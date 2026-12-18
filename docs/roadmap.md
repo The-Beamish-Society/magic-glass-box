@@ -3785,8 +3785,8 @@ does not certify a new M20B result.
 
 M20C adds [implementation admission](workflow-templates.md#implementation-admission)
 in schema 59. The workflow binds a human-approved disposition at start,
-rechecks the pins before producer execution and carries the plan identity
-through the delivery evidence. The operator surface and live proof remain
+rechecks the pins through review, landing and closeout, and carries the plan
+identity through the delivery evidence. The operator surface and live proof remain
 M20D work.
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints

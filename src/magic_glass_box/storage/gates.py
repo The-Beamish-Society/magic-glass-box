@@ -30,7 +30,11 @@ from ..gates import (
 from ..krab import IDEMPOTENCY_KEY_RE
 from ..reviewer_measurement import ReviewerMeasurement
 from .errors import ConflictError, NotFoundError, StorageError
-from .workflow_plans import candidate_plan_column, candidate_plan_fields
+from .workflow_plans import (
+    candidate_plan_column,
+    candidate_plan_fields,
+    require_candidate_plan,
+)
 
 
 class GateStorage:
@@ -388,6 +392,7 @@ class GateStorage:
                 if existing is not None:
                     connection.commit()
                     return self._policy_record(existing)
+                require_candidate_plan(connection, manifest.candidate_id)
                 separation = manifest.policy.review_separation
                 connection.execute(
                     "INSERT INTO integration_gate_policies "

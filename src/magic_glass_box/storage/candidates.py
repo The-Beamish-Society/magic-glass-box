@@ -8,7 +8,11 @@ from ..candidates import CandidateError, CandidateManifest
 from ..domain import AttemptState, ProjectContext, ValidationError, require_string
 from ..results import ResultError, ResultManifest
 from .errors import ConflictError, NotFoundError, StorageError
-from .workflow_plans import candidate_plan_column, candidate_plan_fields
+from .workflow_plans import (
+    candidate_plan_column,
+    candidate_plan_fields,
+    require_workflow_run_plan,
+)
 
 
 class CandidateStorage:
@@ -270,6 +274,9 @@ class CandidateStorage:
                         )
                     connection.commit()
                     return self._candidate_record(existing)
+                require_workflow_run_plan(
+                    connection, manifest.producer_run_id, manifest.base_revision
+                )
                 connection.execute(
                     "INSERT INTO integration_candidates "
                     "(id, attempt_result_id, schema_version, manifest_json, "

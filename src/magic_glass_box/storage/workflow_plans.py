@@ -44,14 +44,23 @@ def bind_approved_plan(
         "(workflow_execution_id, disposition_id, selection_version) VALUES (?, ?, ?)",
         (execution_id, row["disposition_id"], row["version"]),
     )
-    require_producer_plan(connection, execution_id, 0)
-    return workflow_plan_binding(connection, execution_id)
+    require_workflow_plan(connection, execution_id, producer_round=0)
+    binding = workflow_plan_binding(connection, execution_id)
+    assert binding is not None
+    return binding
 
 
-def require_producer_plan(
-    connection: sqlite3.Connection, execution_id: str, correction_round: int
+def require_workflow_plan(
+    connection: sqlite3.Connection,
+    execution_id: str,
+    *,
+    producer_round: int | None = None,
 ) -> None:
-    """Recheck the original selection under the producer writer's lock."""
+    """Recheck the original approval in the transaction granting new authority.
+
+    A producer must still be in its build round. Review, landing and closeout
+    use the same approval without inheriting that producer-only condition.
+    """
     selection = connection.execute(
         "SELECT s.*, e.state AS execution_state, e.stage, e.correction_round "
         "FROM workflow_plan_bindings b "
@@ -67,10 +76,11 @@ def require_producer_plan(
         raise ConflictError("implementation requires a current approved work plan")
     if selection["execution_state"] != "active":
         raise ConflictError("workflow execution is not active")
-    if selection["stage"] != "build":
-        raise ConflictError("workflow is no longer building")
-    if selection["correction_round"] != correction_round:
-        raise ConflictError("workflow correction round changed")
+    if producer_round is not None:
+        if selection["stage"] != "build":
+            raise ConflictError("workflow is no longer building")
+        if selection["correction_round"] != producer_round:
+            raise ConflictError("workflow correction round changed")
     WorkPlanningStorage._require_current_planning_pins(connection, selection)
     unavailable = connection.execute(
         "SELECT 1 FROM workflow_configuration_role_bindings b "
@@ -83,26 +93,61 @@ def require_producer_plan(
         raise ConflictError("workflow role profile is inactive")
 
 
-def require_producer_launch(
+def workflow_plan_blocker(
+    connection: sqlite3.Connection, execution_id: str, state: str
+) -> str | None:
+    """Expose the reason new work is blocked without invalidating historical reads."""
+    if state != "active":
+        return None
+    try:
+        require_workflow_plan(connection, execution_id)
+    except ConflictError as exc:
+        return str(exc)
+    return None
+
+
+def require_bound_run_plan(
+    connection: sqlite3.Connection, binding: sqlite3.Row
+) -> None:
+    """Only producers are restricted to the current build round."""
+    require_workflow_plan(
+        connection,
+        binding["execution_id"],
+        producer_round=binding["correction_round"]
+        if binding["role"] == "producer"
+        else None,
+    )
+
+
+def require_workflow_run_plan(
     connection: sqlite3.Connection, run_id: str, source_revision: str | None
 ) -> None:
-    """Check both manual transitions and attempt-controlled worker starts."""
-    producer = connection.execute(
-        "SELECT binding.execution_id, binding.correction_round, run.source_revision "
-        "FROM runs run "
+    """Check a worker start or a new candidate against its run's original pin."""
+    binding = connection.execute(
+        "SELECT binding.execution_id, binding.correction_round, binding.role, "
+        "run.source_revision FROM runs run "
         "JOIN workflow_run_bindings binding ON binding.run_id = run.id "
-        "WHERE run.id = ? AND binding.role = 'producer'",
+        "WHERE run.id = ?",
         (run_id,),
     ).fetchone()
-    if producer is None:
+    if binding is None:
         return
-    # A correction may have a different base from the initial producer.
-    # Run creation already pinned the exact candidate from changes requested.
-    if source_revision is not None and producer["source_revision"] != source_revision:
-        raise ConflictError("workflow producer source revision changed")
-    require_producer_plan(
-        connection, producer["execution_id"], producer["correction_round"]
-    )
+    # Corrections and reviewers use the candidate pinned at run creation.
+    if source_revision is not None and binding["source_revision"] != source_revision:
+        raise ConflictError(f"workflow {binding['role']} source revision changed")
+    require_bound_run_plan(connection, binding)
+
+
+def require_candidate_plan(connection: sqlite3.Connection, candidate_id: str) -> None:
+    """Follow the producing run, even before the queue is bound to its workflow."""
+    binding = connection.execute(
+        "SELECT b.execution_id FROM integration_candidates c "
+        "JOIN workflow_run_bindings b ON b.run_id = c.producer_run_id "
+        "WHERE c.id = ?",
+        (candidate_id,),
+    ).fetchone()
+    if binding is not None:
+        require_workflow_plan(connection, binding["execution_id"])
 
 
 # A single projection serves workflow reads and the candidate, policy and

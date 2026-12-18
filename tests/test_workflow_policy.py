@@ -418,6 +418,7 @@ class WorkflowPolicyPublishedSchemaTests(unittest.TestCase):
         validator = Draft202012Validator(schema)
 
         for reason in (
+            "work_plan_blocked",
             "closeout_declaration",
             "provider_effect_mismatch",
             "manual_wake_expired",

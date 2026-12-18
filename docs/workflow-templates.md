@@ -50,16 +50,30 @@ environment and role versions. Both artifact authors must have succeeded,
 including on older records where the readiness and plan runs could differ.
 A replay with the original idempotency key returns the original execution.
 
-MGB checks the bound selection again when queuing a producer, replacing it,
-admitting an attempt and starting its container. The same checks apply to
-manual transitions. Changes to material inputs, a superseding selection,
-an inactive role or cancellation stop new producer work. A retry must keep
-the configured profile and stay in the current build round. A correction
-uses the immediately preceding candidate as its source while retaining the
-original plan. An unrelated work-log append does not change that plan.
-If pins have changed, cancel the stale execution and start a new one after
-replanning. Migration preserves earlier workflows without inferring approval
-from another record. An unbound historical workflow cannot launch a producer.
+Approval must remain current through delivery. MGB checks the bound selection
+when queuing, replacing, admitting and starting producers and reviewers,
+including manual starts. A producer retry must keep the configured profile
+and stay in the current build round. A correction uses the immediately
+preceding candidate as its source while retaining the original plan.
+
+Each writer checks approval again before accepting a new candidate, creating
+or binding its gate, advancing the workflow, granting landing authority or
+closing the work. This includes dispatch of previously queued publication,
+change and merge operations. A continue ruling cannot bypass these checks.
+An unrelated work-log append leaves approval intact. Revising the planner
+profile invalidates it under the same rule used at planning time.
+
+If a material input changes mid-run, MGB keeps the result and original
+binding. Active workflow reads report the reason in `plan_blocker`. The
+control room flags `workflow.plan_blocked`. For an activated workflow the
+owner sees `work_plan_blocked` unless a ruling or target hold takes priority.
+Cancel the stale execution and replan before starting a new one. Earlier
+unbound executions remain readable and cannot advance under a later approval.
+
+MGB cannot withdraw commands already handed to an operator or undo an
+external request already dispatched. Stop using any outstanding manual
+commands. Reconcile uncertain operations and record receipts for work already
+performed. A receipt preserves what happened without authorizing another step.
 
 The producer and reviewer see the same bounded plan through
 [`run.describe`](agent-gateway.md). Candidate, policy, review and validation

@@ -65,7 +65,12 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
-from .workflow_plans import bind_approved_plan, workflow_plan_binding
+from .workflow_plans import (
+    bind_approved_plan,
+    require_workflow_plan,
+    workflow_plan_binding,
+    workflow_plan_blocker,
+)
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 
@@ -1442,6 +1447,7 @@ class WorkflowStorage:
                 "wake_bindings": activation["spec"]["wake_bindings"],
                 "merge_method": activation["spec"]["merge_method"],
             }
+        blocker = workflow_plan_blocker(connection, execution_id, row["state"])
         return {
             **dict(row),
             "template": configuration["template"],
@@ -1456,12 +1462,18 @@ class WorkflowStorage:
             "scope_binding": scope_binding,
             "plan_binding": workflow_plan_binding(connection, execution_id),
             "portable_policy": portable_policy,
-            "responsibility": self._workflow_responsibility(connection, execution_id),
+            "plan_blocker": blocker,
+            "responsibility": self._workflow_responsibility(
+                connection, execution_id, plan_blocker=blocker
+            ),
         }
 
     @staticmethod
     def _workflow_responsibility(
-        connection: sqlite3.Connection, execution_id: str
+        connection: sqlite3.Connection,
+        execution_id: str,
+        *,
+        plan_blocker: str | None = None,
     ) -> dict[str, Any]:
         """Derive one total next-actor fact from durable workflow state."""
 
@@ -1575,6 +1587,13 @@ class WorkflowStorage:
                     "integration_ref_id": hold["integration_ref_id"],
                     "landing_proof_id": hold["landing_proof_id"],
                 },
+            )
+        if plan_blocker is not None:
+            return fact(
+                "action_required",
+                "owner",
+                "work_plan_blocked",
+                {"reason": plan_blocker},
             )
         exhausted_action = connection.execute(
             "SELECT id, kind, version, last_error_code FROM supervisor_actions "
@@ -2641,6 +2660,7 @@ class WorkflowStorage:
                         raise ConflictError(
                             "workflow candidate belongs to another authority scope"
                         )
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_gate_bindings "
                     "(execution_id, correction_round, candidate_id, policy_id, "
@@ -2774,6 +2794,7 @@ class WorkflowStorage:
                     raise ConflictError("workflow landing queue is cancelled")
                 if not self._gate_readiness(connection, policy_id)["ready"]:
                     raise ConflictError("workflow landing gate is not ready")
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_landing_bindings "
                     "(execution_id, correction_round, candidate_id, policy_id, "
@@ -2975,6 +2996,7 @@ class WorkflowStorage:
                         )
                     connection.commit()
                     return self._workflow_provider_intent_record(connection, existing)
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_provider_intents "
                     "(id, workflow_execution_id, workflow_activation_version_id, "
@@ -3154,6 +3176,7 @@ class WorkflowStorage:
                 if existing is not None:
                     connection.commit()
                     return self._workflow_provider_effect_record(existing)
+                require_workflow_plan(connection, execution_id)
                 if capability_name == "change.open":
                     publication = connection.execute(
                         "SELECT state, conforms_intent FROM workflow_provider_effects "
@@ -3458,6 +3481,7 @@ class WorkflowStorage:
                     raise StorageError(
                         "stored workflow provider target source is invalid"
                     ) from exc
+                require_workflow_plan(connection, execution_id)
                 existing = connection.execute(
                     "SELECT target.execution_id, target.queue_item_id, "
                     "target.resource_id, target.merge_method, "
@@ -3720,6 +3744,7 @@ class WorkflowStorage:
                     )
                 if source["queue_state"] not in {"queued", "refold_required"}:
                     raise ConflictError("workflow landing authority is already in use")
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_provider_targets "
                     "(execution_id, queue_item_id, resource_id, merge_method, "
@@ -3863,6 +3888,7 @@ class WorkflowStorage:
                     or row["correction_round"] != expected_correction_round
                 ):
                     raise ConcurrentUpdateError("workflow execution stage changed")
+                require_workflow_plan(connection, execution_id)
                 changed = connection.execute(
                     "UPDATE workflow_executions SET stage = ?, "
                     "correction_round = ?, version = version + 1, updated_at = ? "
@@ -4050,6 +4076,7 @@ class WorkflowStorage:
                     )
                     connection.commit()
                     return result
+                require_workflow_plan(connection, execution_id)
                 connection.execute(
                     "INSERT INTO workflow_closeout_declarations "
                     "(id, workflow_execution_id, workflow_activation_version_id, "
@@ -4439,6 +4466,7 @@ class WorkflowStorage:
                     raise ConcurrentUpdateError("workflow execution version changed")
                 if source["state"] != "active" or source["stage"] != "completion":
                     raise ConflictError("workflow is not ready for completion")
+                require_workflow_plan(connection, execution_id)
                 if (
                     source["queue_state"] != "landed"
                     or source["receipt_id"] is None
@@ -5213,6 +5241,7 @@ class WorkflowStorage:
                 resolution_metadata: dict[str, Any] = {}
                 ceiling_extension: dict[str, Any] | None = None
                 if decision == "continue":
+                    require_workflow_plan(connection, ruling["execution_id"])
                     if execution[
                         "workflow_activation_version_id"
                     ] is not None and execution["stage"] in {

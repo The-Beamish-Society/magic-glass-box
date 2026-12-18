@@ -26,7 +26,11 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
-from .workflow_plans import require_producer_launch, require_producer_plan
+from .workflow_plans import (
+    require_bound_run_plan,
+    require_workflow_plan,
+    require_workflow_run_plan,
+)
 
 
 class RunStorage:
@@ -283,8 +287,10 @@ class RunStorage:
                             raise ConflictError(
                                 "initial workflow producer cannot bind a gate policy"
                             )
-                        require_producer_plan(
-                            connection, workflow_execution_id, workflow_round
+                        require_workflow_plan(
+                            connection,
+                            workflow_execution_id,
+                            producer_round=workflow_round,
                         )
                         if workflow_round > 0 and change_policy_id is None:
                             raise ConflictError(
@@ -295,6 +301,8 @@ class RunStorage:
                         raise ConflictError(
                             "workflow reviewer requires an exact gate policy"
                         )
+                    else:
+                        require_workflow_plan(connection, workflow_execution_id)
                     # Review the candidate from this round. Corrections must
                     # use the immediately preceding round of this execution.
                     if gate_policy_id is not None or change_policy_id is not None:
@@ -1186,8 +1194,6 @@ class RunStorage:
             raise ConflictError("workflow failure ruling run is not current")
         if source["state"] != "failed":
             raise ConflictError("workflow failure retry requires a failed run")
-        if role == "producer":
-            require_producer_plan(connection, execution_id, correction_round)
         if source["failure_class"] not in {"agent_failure", "gateway_timeout"}:
             if source["failure_class"] == "provider_ambiguous":
                 raise ConflictError(
@@ -1576,23 +1582,19 @@ class RunStorage:
                     "WHERE run_id = ?",
                     (run_id,),
                 ).fetchone()
-                if (
-                    workflow_binding is not None
-                    and workflow_binding["role"] == "producer"
-                ):
-                    require_producer_plan(
-                        connection,
-                        workflow_binding["execution_id"],
-                        workflow_binding["correction_round"],
-                    )
-                    if connection.execute(
-                        "SELECT 1 FROM workflow_gate_bindings "
-                        "WHERE execution_id = ? AND correction_round = ?",
-                        (
-                            workflow_binding["execution_id"],
-                            workflow_binding["correction_round"],
-                        ),
-                    ).fetchone():
+                if workflow_binding is not None:
+                    require_bound_run_plan(connection, workflow_binding)
+                    if (
+                        workflow_binding["role"] == "producer"
+                        and connection.execute(
+                            "SELECT 1 FROM workflow_gate_bindings "
+                            "WHERE execution_id = ? AND correction_round = ?",
+                            (
+                                workflow_binding["execution_id"],
+                                workflow_binding["correction_round"],
+                            ),
+                        ).fetchone()
+                    ):
                         raise ConflictError("workflow round already has a gate")
                 if planning_binding is not None:
                     raise ConflictError(
@@ -2239,7 +2241,7 @@ class RunStorage:
                         "paused runs are controlled by provider recovery"
                     )
                 if target in {RunState.QUEUED, RunState.PREPARING, RunState.RUNNING}:
-                    require_producer_launch(connection, run_id, source_revision)
+                    require_workflow_run_plan(connection, run_id, source_revision)
                 open_interactions = connection.execute(
                     "SELECT id, version FROM interactions "
                     "WHERE run_id = ? AND state = 'open'",

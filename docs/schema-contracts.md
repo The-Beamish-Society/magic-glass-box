@@ -529,7 +529,13 @@ seen at start. The disposition identifies the immutable plan revision and
 readiness assessment. The binding cannot be updated or deleted. Migration
 creates an empty table, preserving older executions and their audit records
 without attributing a later approval to them. Those executions remain
-readable and cannot admit a new producer.
+readable and cannot authorize new delivery work.
+
+Workflow and control-room reads compute `plan_blocker` from the current
+selection and its pins. It is a reason string for a blocked active execution
+and null otherwise. This live field can change without a workflow version
+change. It leaves the original binding, events and execution digest intact.
+The corresponding activated responsibility reason is `work_plan_blocked`.
 
 Workflow and assignment reads expose `plan_binding` or null. Candidate and
 gate records include the same identity when their producer has a binding.
