@@ -12,7 +12,6 @@ from magic_glass_box.domain import (
     ProjectContext,
     ValidationError,
     WorkItemEnvelope,
-    WorkLogEntry,
 )
 from magic_glass_box.planning_director import PLANNING_RUN_SUPERVISION
 from magic_glass_box.work_planning import WorkPlan, WorkReadinessAssessment
@@ -263,24 +262,6 @@ class PlannerRunAdmissionFixture(PlanningExecutionFixture):
                     (selection["id"],),
                 )
             ]
-
-    def start_attempt(self, run: dict[str, object]) -> dict[str, object]:
-        preparing = self.database.begin_run_attempt(
-            run["id"],
-            runtime_adapter="command",
-            owner_id="planning-director",
-            expected_run_version=run["version"],
-        )
-        return self.database.start_run_attempt(
-            preparing["id"],
-            owner_id="planning-director",
-            expected_attempt_version=preparing["version"],
-            expected_run_version=preparing["run_version"],
-            source_revision=self.SOURCE_REVISION,
-            container_id=f"container-{run['id']}",
-            container_name=f"planner-{run['id']}",
-            image_id="planner@sha256:abc",
-        )
 
     def author_plan(self, selection: dict[str, object]) -> dict[str, object]:
         """Admit the next planner run and let it author its plan to completion."""
@@ -900,46 +881,6 @@ class PlannerRunPinTests(PlannerRunAdmissionFixture):
         )
 
         self.assert_refused(selected, ConflictError, "work item version changed")
-
-    def complete_work_thread(self, selected: dict[str, object]) -> None:
-        """Seal the selection's work thread the way its owner does.
-
-        A thread is sealed only after a run has recorded its outcome, so an
-        ordinary run on the work item records one and finishes first.
-        """
-
-        run = self.database.create_run(
-            project_key=selected["project_key"],
-            profile_name=selected["planner_profile_name"],
-            work_item_id=selected["work_item_id"],
-            requested_by=self.operator["id"],
-            source_revision=selected["source_revision"],
-        )
-        attempt = self.start_attempt(run)
-        self.database.append_work_log(
-            run["id"],
-            WorkLogEntry.from_mapping(
-                {
-                    "schema_version": 1,
-                    "kind": "outcome",
-                    "summary": "The work item needs no plan after all.",
-                    "details": [],
-                    "artifacts": [],
-                    "related_interaction_ids": [],
-                    "candidate_revision": None,
-                }
-            ),
-            idempotency_key="outcome-recorded",
-        )
-        self.finish_attempt(attempt, workspace_name="outcome")
-        self.database.complete_work_item(
-            selected["work_item_id"],
-            completed_by=self.operator["id"],
-            expected_thread_version=self.work_thread(selected)["version"],
-        )
-
-    def work_thread(self, selected: dict[str, object]) -> dict[str, object]:
-        return self.database.get_work_item(selected["work_item_id"])["work_thread"]
 
     def test_completed_work_thread_is_refused(self) -> None:
         selected = self.select()

@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import http.client
 import json
+import socket
 import threading
 from html.parser import HTMLParser
+from unittest.mock import patch
 from urllib.parse import urlencode
 
 from magic_glass_box.control_room import ControlRoom
-from magic_glass_box.control_room_web import build_control_room_server
+from magic_glass_box.control_room_web import (
+    ControlRoomHTTPServer,
+    _planning_sections,
+    _render_control_room,
+    build_control_room_server,
+)
 from magic_glass_box.db import Database
 from magic_glass_box.service import ControlPlane
 from tests.planning_execution_helpers import (
@@ -30,6 +37,13 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
         )
         self.assertEqual(action["planning_selection_id"], selected["id"])
         self.assertEqual(action["subject_version"], selected["version"])
+        page, _ = _render_control_room(
+            snapshot, root="/", csrf_token="C" * 43, receipt=None
+        )
+        actions = (
+            page.decode().split("<h2>Supervisor actions</h2>")[1].split("</section>")[0]
+        )
+        self.assertIn(f"<td>{selected['id']}</td><td>planning.advance</td>", actions)
         self.assertEqual(
             snapshot["summary"]["planning_selections"], {"total": 1, "selected": 1}
         )
@@ -56,6 +70,7 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
             x for x in snapshot["attention"] if x["subject_id"] == selected["id"]
         )
         self.assertEqual(notice["kind"], "planning.disposition_current_plan")
+        self.assertEqual(notice["severity"], "action")
         self.assertEqual(notice["version"], record["version"])
         self.assertGreaterEqual(notice["age_seconds"], 0)
         for value in [
@@ -90,6 +105,92 @@ class PlanningSnapshotTests(PlanningExecutionFixture):
         )
         self.assertEqual(history["summary"]["planning_selections"]["total"], 2)
         self.assertFalse(history["attention"])
+
+    def test_completed_thread_is_only_visible_as_read_only_history(self):
+        selection = self.select()
+        self.complete_work_thread(selection)
+        hidden = self.snapshot()
+        self.assertEqual(hidden["planning_selections"], [])
+        self.assertFalse(hidden["attention"])
+        visible = self.snapshot(limit=1)
+        (row,) = visible["planning_selections"]
+        self.assertEqual(row["id"], selection["id"])
+        self.assertTrue(row["historical"])
+        self.assertFalse(visible["attention"])
+        self.assertNotIn("<form", "".join(_planning_sections(visible, "/", "test")))
+
+    def test_newest_history_wins_and_superseded_failure_stops_calling_for_action(self):
+        first = self.select()
+        with patch.object(self.database, "now", return_value=self.clock(10)):
+            self.database.fail_work_planning_selection(
+                first["id"],
+                expected_selection_version=first["version"],
+                reason="Unavailable",
+            )
+        (notice,) = self.snapshot()["attention"]
+        self.assertEqual(notice["subject_id"], first["id"])
+        self.assertEqual(notice["kind"], "planning.inspect_failure")
+        self.assertEqual(notice["severity"], "action")
+        with patch.object(self.database, "now", return_value=self.clock(20)):
+            second = self.select(
+                source_revision="b" * 40, idempotency_key="second-selection"
+            )
+        with patch.object(self.database, "now", return_value=self.clock(30)):
+            third = self.select(
+                source_revision="c" * 40, idempotency_key="third-selection"
+            )
+        for limit in (0, 1, 2):
+            with self.subTest(limit=limit):
+                room = self.snapshot(limit)
+                self.assertEqual(
+                    [(s["id"], s["historical"]) for s in room["planning_selections"]],
+                    [(third["id"], False), (second["id"], True), (first["id"], True)][
+                        : limit + 1
+                    ],
+                )
+                self.assertEqual(room["attention"], [])
+
+    def test_selection_form_filters_eligibility_and_escapes_the_imported_title(
+        self,
+    ):
+        snapshot = self.snapshot()
+        (item,) = snapshot["work_items"]
+        (project,) = snapshot["projects"]
+        item["untrusted_title"] = 'One <em>"item"</em> & more'
+        html = "".join(_planning_sections(snapshot, "/", "test"))
+        self.assertIn('action="/actions/planning-select"', html)
+        self.assertIn(
+            "<bdi>One &lt;em&gt;&quot;item&quot;&lt;/em&gt; &amp; more</bdi>", html
+        )
+        self.assertNotIn(item["untrusted_title"], html)
+        for key, value in (
+            ("work_items", item | {"state": "completed"}),
+            ("projects", project | {"active": False}),
+            ("projects", project | {"context_version_id": None}),
+            ("projects", project | {"project_key": "unrelated"}),
+        ):
+            with self.subTest(key=key, value=value):
+                self.assertEqual(
+                    _planning_sections(snapshot | {key: [value]}, "/", "test"), ()
+                )
+
+    def test_history_never_renders_owner_forms_even_with_an_actionable_next_step(self):
+        # Test the renderer guard in isolation. Open rulings stay current in storage.
+        self.select()
+        (row,) = self.snapshot()["planning_selections"]
+        for step, action in (
+            ("disposition_current_plan", "planning-disposition"),
+            ("resolve_ruling", "planning-ruling"),
+        ):
+            with self.subTest(step=step):
+                row["responsibility"]["next_action"] = step
+                data = {"planning_selections": [row]}
+                live = "".join(_planning_sections(data, "/", "test"))
+                self.assertIn(f'action="/actions/{action}"', live)
+                history = {"planning_selections": [row | {"historical": True}]}
+                html = "".join(_planning_sections(history, "/", "test"))
+                self.assertIn("<td>history</td>", html)
+                self.assertNotIn("<form", html)
 
     def test_default_list_bounds_never_truncate_current_threads_in_the_room(self):
         ids = [self.select()["id"]]
@@ -160,9 +261,29 @@ class HiddenInputs(HTMLParser):
 class PlanningBrowserTests(PlanningExecutionFixture):
     def setUp(self):
         super().setUp()
-        self.server = build_control_room_server(
-            ControlPlane(self.database), UnusedCoordinator(), port=0, history_limit=0
-        )
+
+        def server():
+            return build_control_room_server(
+                ControlPlane(self.database),
+                UnusedCoordinator(),
+                port=0,
+                history_limit=0,
+            )
+
+        self.in_process = False
+        try:
+            self.server = server()
+        except PermissionError:
+            # Restricted review hosts deny loopback listeners. Exercise the same
+            # HTTP parser, handler and database over connected local sockets.
+            with (
+                patch.object(ControlRoomHTTPServer, "server_bind"),
+                patch.object(ControlRoomHTTPServer, "server_activate"),
+            ):
+                self.server = server()
+            self.in_process = True
+            self.addCleanup(self.server.server_close)
+            return
         thread = threading.Thread(
             target=self.server.serve_forever,
             kwargs={"poll_interval": 0.02},
@@ -176,6 +297,10 @@ class PlanningBrowserTests(PlanningExecutionFixture):
     def request(self, action="", **fields):
         con = http.client.HTTPConnection(self.server.authority, timeout=10)
         self.addCleanup(con.close)
+        if self.in_process:
+            con.sock, peer = socket.socketpair()
+            con.sock.settimeout(10)
+            self.server.process_request(peer, ("127.0.0.1", 0))
         path = self.server.root_path
         if action:
             con.request(
@@ -190,7 +315,9 @@ class PlanningBrowserTests(PlanningExecutionFixture):
         else:
             con.request("GET", path)
         response = con.getresponse()
-        return response.status, response.read().decode()
+        body = response.read().decode()
+        con.close()
+        return response.status, body
 
     def forms(self):
         status, body = self.request()
