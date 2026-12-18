@@ -371,6 +371,9 @@ class PlanningBrowserTests(PlanningExecutionFixture):
         self.assertEqual(displayed["Plan revision"], str(plan["sequence"]))
         self.assertEqual(displayed["Plan SHA-256"], plan["content_sha256"])
         self.assertEqual(displayed["Effective"], "no")
+        self.assertEqual(
+            displayed["Responsible"], selection["responsibility"]["subject"]
+        )
         self.assertEqual(displayed["Next action"], "disposition_current_plan")
         self.assertNotIn("plan_sha256", fields)
         self.assertEqual(fields["plan_id"], selection["current_plan"]["id"])
@@ -414,7 +417,9 @@ class PlanningBrowserTests(PlanningExecutionFixture):
                     "planning-disposition", **fields, details=invalid
                 )
                 self.assertEqual(status, 400)
-                self.assertIn("distinct", body)
+                self.assertIn("8192 UTF-8 bytes", body)
+                self.assertIn("32 distinct changes", body)
+                self.assertIn("2048 UTF-8 bytes", body)
                 self.assertIn("nonblank", body)
                 self.assertNotIn("private owner text", body)
                 self.assertEqual(self.current(selection), selection)

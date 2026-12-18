@@ -1858,13 +1858,16 @@ class ControlRoomWebTests(unittest.TestCase):
             headers={**origin_headers, "Content-Length": "invalid"},
         )
         self.assertEqual(status, 400)
-        status, _headers, _body = self.raw_request(
+        status, _headers, body = self.raw_request(
             "POST",
             self.path + "actions/retry",
             body=b"",
             headers={**origin_headers, "Content-Length": "16385"},
         )
         self.assertEqual(status, 413)
+        self.assertIn("Invalid form length", body)
+        self.assertNotIn("planning disposition", body)
+        self.assertNotIn("--spec", body)
         status, _headers, _body = self.raw_request(
             "POST",
             self.path + "actions/retry",
