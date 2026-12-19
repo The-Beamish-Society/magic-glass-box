@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import ipaddress
+import re
 import secrets
 import socket
 import threading
@@ -13,9 +14,13 @@ from urllib.parse import parse_qsl, quote, urlsplit
 
 from .db import ConcurrentUpdateError, ConflictError, NotFoundError
 from .domain import ValidationError
+from .work_planning import WorkPlanDisposition
 
 MAX_FORM_BYTES = 16 * 1024
-MAX_FORM_FIELDS = 8
+_DECISION_FORM_LIMIT = (
+    f"The encoded form is limited to {MAX_FORM_BYTES // 1024} KiB. "
+    "For larger decisions use planning disposition with --spec."
+)
 TOKEN_MIN_LENGTH = 32
 TOKEN_MAX_LENGTH = 128
 CONTROL_ROOM_SOCKET_TIMEOUT_SECONDS = 15.0
@@ -67,7 +72,10 @@ th, td {
 }
 th { color: var(--accent); }
 form { display: flex; gap: .4rem; flex-wrap: wrap; margin: .25rem 0; }
-input, select, button {
+details > summary { color: var(--accent); cursor: pointer; }
+section details form { display: grid; min-width: 19rem; }
+section details label { display: grid; gap: .25rem; }
+input, select, textarea, button {
   font: inherit;
   padding: .35rem;
   background: #0f1117;
@@ -84,6 +92,46 @@ button { border-color: var(--accent); cursor: pointer; }
 a { color: var(--accent); }
 """
 ACTION_FIELDS = {
+    "planning-select": frozenset(
+        {
+            "csrf_token",
+            "requested_by",
+            "project",
+            "work_item_id",
+            "planner",
+            "configuration",
+            "source_revision",
+            "expected_configuration_version",
+            "expected_context_version",
+            "expected_work_item_version",
+            "expected_thread_generation",
+            "expected_thread_version",
+            "idempotency_key",
+        }
+    ),
+    "planning-disposition": frozenset(
+        {
+            "csrf_token",
+            "requested_by",
+            "selection_id",
+            "expected_version",
+            "plan_id",
+            "plan_sha256",
+            "decision",
+            "summary",
+            "details",
+        }
+    ),
+    "planning-ruling": frozenset(
+        {
+            "csrf_token",
+            "requested_by",
+            "selection_id",
+            "expected_version",
+            "decision",
+            "reason",
+        }
+    ),
     "answer": frozenset(
         {"csrf_token", "interaction_id", "response_item_id", "expected_version"}
     ),
@@ -112,6 +160,16 @@ class ControlPlaneLike(Protocol):
 
     def control_room_snapshot(
         self, *, history_limit: int, refresh_krab: bool
+    ) -> dict[str, Any]: ...
+
+    def select_work_item_for_planning(self, **kwargs: Any) -> dict[str, Any]: ...
+
+    def record_work_plan_disposition(
+        self, selection_id: str, **kwargs: Any
+    ) -> dict[str, Any]: ...
+
+    def resolve_work_planning_ruling(
+        self, selection_id: str, **kwargs: Any
     ) -> dict[str, Any]: ...
 
     def request_run_cancellation(
@@ -167,6 +225,61 @@ class OperatorActions:
     def __init__(self, control: ControlPlaneLike, coordinator: CoordinatorLike) -> None:
         self.control = control
         self.coordinator = coordinator
+
+    def select_for_planning(self, fields: Mapping[str, str]) -> None:
+        self.control.select_work_item_for_planning(
+            project_key=_required(fields, "project", 128),
+            work_item_id=_required(fields, "work_item_id", 64),
+            configuration_name=_required(fields, "configuration", 128),
+            planner_profile_name=_required(fields, "planner", 128),
+            source_revision=_required(fields, "source_revision", 64),
+            expected_configuration_version=_positive_version(
+                fields["expected_configuration_version"]
+            ),
+            expected_context_version_id=_required(
+                fields, "expected_context_version", 64
+            ),
+            expected_work_item_version_id=_required(
+                fields, "expected_work_item_version", 64
+            ),
+            expected_thread_generation=_positive_version(
+                fields["expected_thread_generation"]
+            ),
+            expected_thread_version=_positive_version(
+                fields["expected_thread_version"]
+            ),
+            selected_by_handle=_required(fields, "requested_by", 128),
+            idempotency_key=_required(fields, "idempotency_key", 128),
+        )
+
+    def disposition(self, fields: Mapping[str, str]) -> None:
+        # Only textarea newlines separate changes. Keep the exact text of
+        # nonblank lines, including Unicode separators within a change.
+        lines = re.split(r"\r\n?|\n", fields["details"])
+        self.control.record_work_plan_disposition(
+            _required(fields, "selection_id", 64),
+            plan_id=_required(fields, "plan_id", 64),
+            plan_sha256=_required(fields, "plan_sha256", 64),
+            expected_selection_version=_positive_version(fields["expected_version"]),
+            recorded_by_handle=_required(fields, "requested_by", 128),
+            disposition=WorkPlanDisposition.from_mapping(
+                {
+                    "schema_version": 1,
+                    "decision": fields["decision"],
+                    "summary": fields["summary"],
+                    "details": [line for line in lines if line.strip()],
+                }
+            ),
+        )
+
+    def resolve_planning_ruling(self, fields: Mapping[str, str]) -> None:
+        self.control.resolve_work_planning_ruling(
+            _required(fields, "selection_id", 64),
+            decision=_required(fields, "decision", 16),
+            reason=_required(fields, "reason", 8192),
+            expected_selection_version=_positive_version(fields["expected_version"]),
+            resolved_by_handle=_required(fields, "requested_by", 128),
+        )
 
     def cancel(
         self,
@@ -315,6 +428,147 @@ def _action_form(
         f'<form method="post" action="{_escape(root)}actions/{_escape(action)}">'
         f"{fields}{controls}<button type=submit>{_escape(label)}</button></form>"
     )
+
+
+def _planning_sections(
+    snapshot: Mapping[str, Any], root: str, csrf: str
+) -> tuple[str, ...]:
+    actor = '<label>Operator handle<input name="requested_by" required></label>'
+    rows = []
+    for row in snapshot.get("planning_selections", []):
+        next_step = row["responsibility"]["next_action"]
+        hidden = {"selection_id": row["id"], "expected_version": row["version"]}
+        form = None
+        if not row["historical"] and next_step == "disposition_current_plan":
+            form = _action_form(
+                root,
+                "planning-disposition",
+                csrf,
+                {**hidden, "plan_id": row["plan_id"]},
+                actor
+                + '<label>Reviewed plan SHA-256<input name="plan_sha256" required '
+                'pattern="[0-9a-f]{64}" autocomplete="off"></label>'
+                '<label>Decision<select name="decision" required>'
+                '<option value="">Choose a decision</option>'
+                '<option value="changes_requested">Request changes</option>'
+                '<option value="approved">Approve plan</option></select></label>'
+                '<label>Summary<input name="summary" required></label>'
+                "<label>Changes requested, one per line (blank lines ignored)"
+                '<textarea name="details"></textarea></label>'
+                f"<p>{_escape(_DECISION_FORM_LIMIT)}</p>",
+                "Record decision",
+            )
+        elif not row["historical"] and next_step == "resolve_ruling":
+            extension = (
+                '<option value="continue">Allow one final correction</option>'
+                if row["can_extend"]
+                else ""
+            )
+            form = _action_form(
+                root,
+                "planning-ruling",
+                csrf,
+                hidden,
+                actor + '<label>Ruling<select name="decision" required>'
+                '<option value="">Choose a ruling</option>'
+                + extension
+                + '<option value="replan">Require a new selection</option>'
+                '<option value="cancel">Cancel planning</option></select></label>'
+                '<label>Reason<input name="reason" required></label>',
+                "Resolve ruling",
+            )
+        rows.append(
+            (
+                row["project_key"],
+                row["id"],
+                row["work_item_id"],
+                row["version"],
+                row["state"],
+                row["readiness_verdict"],
+                row["plan_sequence"],
+                row["plan_sha256"],
+                row["decision"],
+                row["approval_effective"],
+                ", ".join(row["stale_reasons"]),
+                row["responsibility"]["subject"],
+                "history" if row["historical"] else next_step,
+                _markup(
+                    "<details><summary>Review action</summary>" + form + "</details>"
+                )
+                if form
+                else None,
+            )
+        )
+    sections = []
+    if rows:
+        sections.append(
+            _section(
+                "Work planning",
+                "<p>Inspect <code>planning show SELECTION_ID</code> before deciding. "
+                "Plan approval permits implementation only.</p>"
+                + _table(
+                    (
+                        "Project",
+                        "Selection",
+                        "Work item",
+                        "Version",
+                        "State",
+                        "Readiness",
+                        "Plan revision",
+                        "Plan SHA-256",
+                        "Decision",
+                        "Effective",
+                        "Stale pins",
+                        "Responsible",
+                        "Next action",
+                        "Decision form",
+                    ),
+                    rows,
+                ),
+            )
+        )
+    contexts = {
+        p["project_key"]: p
+        for p in snapshot.get("projects", [])
+        if p.get("active") and p.get("context_version_id")
+    }
+    forms = []
+    for item in snapshot.get("work_items", []):
+        project = item.get("project_key")
+        if item.get("state") != "active" or project not in contexts:
+            continue
+        form = _action_form(
+            root,
+            "planning-select",
+            csrf,
+            {
+                "project": project,
+                "work_item_id": item["id"],
+                "expected_context_version": contexts[project]["context_version_id"],
+                "expected_work_item_version": item["work_item_version_id"],
+                "expected_thread_generation": item["generation"],
+                "expected_thread_version": item["thread_version"],
+                "idempotency_key": "select-" + secrets.token_hex(16),
+            },
+            actor + '<label>Planner profile<input name="planner" required></label>'
+            '<label>Configuration<input name="configuration" required></label>'
+            '<label>Configuration version<input type="number" min="1" '
+            'name="expected_configuration_version" required></label>'
+            '<label>Source commit<input name="source_revision" required></label>',
+            "Select for planning",
+        )
+        forms.append(
+            f"<details><summary>{_escape(project)} · {_escape(item['id'])} "
+            f"· Untrusted title <bdi>{_escape(item['untrusted_title'])}</bdi></summary>"
+            f"<p>Item v{_escape(item['version'])} · "
+            f"Context v{_escape(contexts[project]['context_version'])} · "
+            f"Thread {_escape(item['generation'])}, "
+            f"v{_escape(item['thread_version'])}</p>"
+            f"{form}</details>"
+        )
+    if forms:
+        sections.append(_section("Select for planning", "".join(forms)))
+    return tuple(sections)
 
 
 def _render_control_room(
@@ -512,7 +766,8 @@ def _render_control_room(
             row.get("run_id")
             or row.get("workflow_execution_id")
             or row.get("discovery_execution_id")
-            or row.get("advisory_execution_id"),
+            or row.get("advisory_execution_id")
+            or row.get("planning_selection_id"),
             row.get("kind"),
             row.get("state"),
             f"{row.get('attempt_count')} / {row.get('max_attempts')}",
@@ -990,6 +1245,7 @@ def _render_control_room(
                 supervisor_action_rows,
             ),
         ),
+        *_planning_sections(snapshot, root, csrf_token),
         _section(
             "Workflows",
             _table(
@@ -1529,7 +1785,8 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
         except Exception:
             self._plain_error(
                 HTTPStatus.SERVICE_UNAVAILABLE,
-                "The redacted control-room snapshot is unavailable.",
+                "The redacted control-room snapshot is unavailable. "
+                "Run control-room show locally for diagnostics.",
             )
             return
         self._send(HTTPStatus.OK, body, nonce=nonce)
@@ -1556,9 +1813,10 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
             self._plain_error(HTTPStatus.BAD_REQUEST, "Invalid form length.")
             return
         if not 0 < length <= MAX_FORM_BYTES:
-            self._plain_error(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Invalid form length."
-            )
+            message = "Invalid form length."
+            if length > MAX_FORM_BYTES and action == "planning-disposition":
+                message = _DECISION_FORM_LIMIT
+            self._plain_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, message)
             return
         try:
             raw = self.rfile.read(length).decode("utf-8", "strict")
@@ -1566,7 +1824,7 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
                 raw,
                 keep_blank_values=True,
                 strict_parsing=True,
-                max_num_fields=MAX_FORM_FIELDS,
+                max_num_fields=len(ACTION_FIELDS[action]),
             )
             if len({name for name, _value in pairs}) != len(pairs):
                 raise ValidationError("duplicate form field")
@@ -1581,7 +1839,15 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
             self._plain_error(HTTPStatus.BAD_REQUEST, "Form must be UTF-8.")
             return
         except (KeyError, TypeError, ValueError, ValidationError):
-            self._plain_error(HTTPStatus.BAD_REQUEST, "Invalid action request.")
+            message = "Invalid action request."
+            if action == "planning-disposition":
+                message += (
+                    " Check the operator, plan digest and nonblank summary "
+                    "(up to 8192 UTF-8 bytes). Use up to 32 distinct changes "
+                    "of at most 2048 UTF-8 bytes each. Requests for changes "
+                    "need at least one nonblank line."
+                )
+            self._plain_error(HTTPStatus.BAD_REQUEST, message)
             return
         except NotFoundError:
             self._plain_error(HTTPStatus.NOT_FOUND, "Action target was not found.")
@@ -1607,6 +1873,15 @@ class _ControlRoomHandler(BaseHTTPRequestHandler):
         )
 
     def _execute(self, action: str, fields: Mapping[str, str]) -> None:
+        if action == "planning-select":
+            self.server.actions.select_for_planning(fields)
+            return
+        if action == "planning-disposition":
+            self.server.actions.disposition(fields)
+            return
+        if action == "planning-ruling":
+            self.server.actions.resolve_planning_ruling(fields)
+            return
         if action == "reconcile":
             run_id = fields["run_id"] or None
             if run_id is not None:

@@ -353,9 +353,10 @@ leader-safety semantics.
 The bounded implementation workflow needs a saved role configuration and a
 [current, human-approved work plan](docs/workflow-templates.md#implementation-admission).
 Create the configuration first. Select, plan and approve the exact inputs
-before running `workflow start`. Selection and human disposition currently
-use the internal storage API. Operator commands and control-room controls
-are planned for M20D.
+before running `workflow start`. Use the [planning commands](docs/work-planning.md)
+or local control room to select work, request corrections and record a decision.
+Only `planning show` includes the plan text. Project planning grants must
+already exist.
 
 ```console
 PYTHONPATH=src python3.11 -m magic_glass_box \
@@ -910,8 +911,9 @@ runs and remains available.
 For historical reproduction, use the original milestone checkout and its
 instructions with separate state. Keep current databases away from older
 controllers. The [M13 proof record](docs/workflow-templates.md#historical-m13-proof)
-describes the two-process Discovery handoff and its outcome. M20D will exercise
-the current [approval path](docs/workflow-templates.md#implementation-admission).
+describes the two-process Discovery handoff and its outcome. The
+[M20 Docker proof](docs/work-planning.md#local-docker-proof) exercises the
+current approval path through independent review and validation.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the exact scoring rules and workflow.
 

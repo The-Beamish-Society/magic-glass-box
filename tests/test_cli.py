@@ -795,6 +795,7 @@ class CLITests(unittest.TestCase):
                     ("krab", "manage and query Krab connections"),
                     ("project", "manage project context"),
                     ("profile", "manage agent profiles"),
+                    ("planning", "select work and review pinned implementation plans"),
                     ("workflow", "manage bounded workflow prescriptions"),
                     ("discovery", "manage bounded Discovery prescriptions"),
                     ("advisory", "manage bounded advisory review prescriptions"),
@@ -898,6 +899,17 @@ class CLITests(unittest.TestCase):
                 (
                     ("add", "create a versioned agent profile"),
                     ("revise", "append an immutable profile revision"),
+                ),
+            ),
+            ("planning",): (
+                "planning_command",
+                True,
+                (
+                    ("select", "select an exact work item for planning"),
+                    ("show", "inspect one selection and its planning evidence"),
+                    ("list", "list bounded planning summaries for a project"),
+                    ("disposition", "record a decision on an exact plan"),
+                    ("resolve-ruling", "resolve a planning correction limit"),
                 ),
             ),
             ("workflow",): (
@@ -1431,6 +1443,33 @@ class CLITests(unittest.TestCase):
                     "--spec",
                     "--created-by",
                 ),
+                ("planning", "select"): (
+                    "--project",
+                    "--work-item",
+                    "--planner",
+                    "--source-revision",
+                    "--expected-configuration-version",
+                    "--expected-context-version",
+                    "--expected-work-item-version",
+                    "--expected-thread-generation",
+                    "--expected-thread-version",
+                    "--idempotency-key",
+                    "--selected-by",
+                ),
+                ("planning", "list"): ("--project",),
+                ("planning", "disposition"): (
+                    "--plan",
+                    "--plan-sha256",
+                    "--expected-version",
+                    "--recorded-by",
+                    "--spec",
+                ),
+                ("planning", "resolve-ruling"): (
+                    "--decision",
+                    "--reason",
+                    "--expected-version",
+                    "--resolved-by",
+                ),
                 ("workflow", "policy-create"): ("--spec", "--created-by"),
                 ("workflow", "policy-revise"): ("--spec", "--created-by"),
                 ("workflow", "activation-create"): (
@@ -1828,6 +1867,11 @@ class CLITests(unittest.TestCase):
                     "inspect",
                     "cancel",
                     "collect",
+                ),
+                (("planning", "resolve-ruling"), "decision"): (
+                    "continue",
+                    "replan",
+                    "cancel",
                 ),
                 (("workflow", "list"), "state"): (
                     "active",
@@ -3179,6 +3223,7 @@ class CLITests(unittest.TestCase):
                     "manage provider-neutral service sidecars and operations"
                 ),
                 "capability": ("bind project capabilities to explicit controllers"),
+                "planning": "select work and review pinned implementation plans",
                 "workflow": "manage bounded workflow prescriptions",
                 "discovery": "manage bounded Discovery prescriptions",
                 "advisory": "manage bounded advisory review prescriptions",
@@ -3235,6 +3280,13 @@ class CLITests(unittest.TestCase):
             "profile": {
                 "add": "create a versioned agent profile",
                 "revise": "append an immutable profile revision",
+            },
+            "planning": {
+                "select": "select an exact work item for planning",
+                "show": "inspect one selection and its planning evidence",
+                "list": "list bounded planning summaries for a project",
+                "disposition": "record a decision on an exact plan",
+                "resolve-ruling": "resolve a planning correction limit",
             },
             "workflow": {
                 "policy-create": "create a portable workflow policy",

@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "decision": "changes_requested",
+  "summary": "Specify which import failures may be retried.",
+  "details": [
+    "Add a test showing that an invalid work item is refused on the first attempt."
+  ]
+}

@@ -3776,7 +3776,7 @@ unenforced-storage acknowledgement does not complete M19 either.
 
 ## Milestone 20: work readiness and human-approved plans
 
-**M20A accepted. M20B merged. M20C producer admission and provenance in progress.**
+**M20A accepted. M20B and M20C merged. M20D in review preparation.**
 
 M20B's [v4 campaign](../attestations/mutation/m20b-pinned-planner-execution-v4.json)
 measured `272169c` at 89.15%. The roadmap merge changed a measured input.
@@ -3786,8 +3786,13 @@ does not certify a new M20B result.
 M20C adds [implementation admission](workflow-templates.md#implementation-admission)
 in schema 59. The workflow binds a human-approved disposition at start,
 rechecks the pins through review, landing and closeout, and carries the plan
-identity through the delivery evidence. The operator surface and live proof remain
-M20D work.
+identity through the delivery evidence. PR #11 landed at `f46a187`.
+
+M20D adds [operator commands and control-room actions](work-planning.md).
+The [local Docker proof](work-planning.md#local-docker-proof) exercised
+refinement, a human correction, exact approval and production through review
+and validation. The fixture stopped at maintainer approval. Independent
+milestone review remains separate from that fixture's technical review.
 
 M20 is implemented and reviewed as four honest checkpoints. Later checkpoints
 consume the authority established by earlier ones; they do not widen an earlier
@@ -4192,12 +4197,10 @@ item, project context, source baseline, environment, or plan invalidates the
 approval and requires an explicit replan or owner ruling rather than guessed
 continuation.
 
-M20A fails closed when the pinned correction ceiling is exhausted: it neither
-extends the ceiling nor admits another same-pin selection. Until M20B supplies
-the explicit owner-ruling/replan action, the only available retry is a material
-pin change that creates a genuinely new planning selection. M20D must expose
-that later action as bounded operator authority before the planning loop is used
-unattended.
+At the pinned correction ceiling the planner waits for a disposition owner.
+Use `planning resolve-ruling` or the control room to require a materially
+revised selection, cancel planning, or authorize one final correction while
+the pins are current. A second ceiling leaves only replan and cancellation.
 
 Every transition uses optimistic versions and immutable artifact links. A
 restart reconstructs selection, readiness responsibility, the current plan,

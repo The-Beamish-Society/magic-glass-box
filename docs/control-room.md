@@ -49,6 +49,13 @@ contains:
   bounded delay, eligibility timestamp, and active/resumed/cancelled state;
 - current work-item generations and visible, explicitly untrusted titles;
 - local profile-pinned assignments and their visible, untrusted titles;
+- [planning selections](work-planning.md) with pin and artifact identities,
+  current planner run, decision, effective approval, staleness, responsibility,
+  next action and open ruling. The newest selection on an active thread
+  stays visible unless cancelled. Every open ruling stays visible, including
+  those on older selections. Historical rows are read-only.
+  The attention queue includes human decisions, refinement, replanning and
+  failure inspection. Its age uses the last selection update.
 - all active runs plus a bounded number of recent terminal runs;
 - all active workflows plus a bounded number of recent terminal workflows,
   including current stage, correction round, current version-bound supervisor
@@ -101,8 +108,9 @@ contains:
   consistency timestamp.
 
 `--history-limit` accepts 0 through 500 and independently limits terminal runs,
-workflows, Discovery executions, and advisory-review executions. It never
-hides an active object. The same bound selects the attempts, interactions,
+workflows, older planning selections, Discovery executions, and advisory-review
+executions. It never hides an active object. The same bound selects the
+attempts, interactions,
 results, candidates, gate policies, review-run bindings, and authority bindings
 attached to the visible run set. Aggregate counts—including workflow,
 Discovery, advisory, action, and escalation lifecycle states—still describe
@@ -125,6 +133,8 @@ The projection intentionally excludes:
 - Krab and provider credential references or values;
 - work-item briefs, criteria, constraints, and context;
 - assignment objectives and acceptance-check text;
+- readiness rationale and deficiencies, plan text, owner feedback and ruling
+  reasons. Use `planning show` for a deliberate read of a single selection.
 - work-log and checkpoint text;
 - Discovery configuration/request documents, trace and ruling bodies,
   work-ready briefs, and cancellation or failure reasons;
@@ -178,6 +188,12 @@ Visible titles and every other rendered value are HTML-escaped. Errors returned
 to the browser do not include credential, filesystem, upstream, or cleanup
 details.
 
+If a stored plan cannot be read, the browser returns HTTP 503 for the
+snapshot. Run `control-room show` locally with the same database and history
+limit. The CLI identifies the affected selection on a planning storage
+error. The snapshot fails as a whole so that a missing ruling or approval
+cannot be mistaken for an empty queue.
+
 The browser gives Discovery its own table rather than presenting it as an
 implementation workflow. It renders only the bounded projection above; a
 pending `ASK_HUMAN` ruling is represented by disposition, evidence and
@@ -202,12 +218,24 @@ the URL.
 
 | Action | Contract |
 | --- | --- |
+| Select for planning | Pins the displayed item, thread and context. Supply an operator handle, planner profile, configuration name and version, and full source commit. |
+| Record plan decision | Review the plan with `planning show`, enter the reviewed SHA-256 and choose approval or changes requested. Give one requested change per nonblank line. The selection version and plan ID travel with the form. |
+| Resolve planning ruling | The disposition owner can require a new selection, cancel planning or allow one final correction while the pins remain current and the extension is unused. A reason is required. |
 | Answer | Binds one operator-selected Krab response item to an open interaction under optimistic concurrency. The bound local user must still be active. The item is re-fetched and verified as a version-one `open.pending` item created after the question in the pinned project/session by the human sender for the agent recipient; its title and body are neither rendered nor retained. |
 | Cancel | Records an optimistic cancellation request. A queued or waiting run becomes terminal immediately without constructing a Docker runtime; an owned attempt lazily opens the coordinator and stops through its heartbeat path. |
 | Retry | Creates one queued successor to a terminal run with the same immutable context, profile, work-item version, work thread, source revision, Krab route, and exact provider grants. Revoked/expired grants, revoked/missing connectors, and historical direct authority all fail closed. |
 | Reassign | Creates a queued successor to a terminal run with the same work identity and source but an explicitly selected profile's latest revision and current provider grants. |
 | Revoke | Revokes an active provider grant under optimistic concurrency; already-pinned runs observe the live kill switch. |
 | Reconcile | Recovers only expired or orphaned execution ownership using the existing lease-aware coordinator path. |
+
+The browser separates requested changes at CRLF, CR or LF. It skips
+whitespace-only lines and preserves the other lines exactly, including
+interior Unicode separators. A change request needs at least one detail.
+The 16 KiB form limit covers all URL-encoded fields, including hidden
+values. Non-ASCII text can expand significantly. For larger decisions or
+details containing newlines, use [`planning disposition` with a JSON
+file](work-planning.md#review-a-proposal). HTTP 413 leaves the decision
+unrecorded.
 
 Retry and reassignment never reopen or edit the predecessor. The predecessor's
 event stream records the successor ID and acting local user, and the successor

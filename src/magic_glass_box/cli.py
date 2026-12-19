@@ -56,6 +56,7 @@ from .orchestration import (
     RunCoordinator,
     RunOrchestrationError,
 )
+from .planning_cli import add_planning_commands, dispatch_planning
 from .planning_director import PlanningDirector
 from .provider import ProviderError
 from .results import ResultError, WorkspaceResultStore, default_result_root
@@ -260,13 +261,26 @@ def _krab_object(value: object) -> object:
     return value
 
 
+# JSON already escapes C0. Keep ordinary Unicode readable while exposing DEL,
+# C1, line separators and bidi controls in text an operator may review.
+_TERMINAL_ESCAPES = {
+    code: f"\\u{code:04x}"
+    for code in (
+        *range(0x7F, 0xA0),
+        0x061C,
+        0x200E,
+        0x200F,
+        *range(0x2028, 0x202F),
+        *range(0x2066, 0x206A),
+    )
+}
+
+
 def _emit(value: object, *, stream: Any | None = None) -> None:
     if stream is None:
         stream = sys.stdout
-    print(
-        json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True),
-        file=stream,
-    )
+    document = json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
+    print(document.translate(_TERMINAL_ESCAPES), file=stream)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -602,6 +616,7 @@ def build_parser() -> argparse.ArgumentParser:
         profile_action.add_argument("--spec", required=True, type=Path)
         profile_action.add_argument("--created-by", required=True)
 
+    add_planning_commands(commands)
     workflow = commands.add_parser(
         "workflow", help="manage bounded workflow prescriptions"
     )
@@ -2086,6 +2101,8 @@ def _dispatch(
             return control.create_agent_profile(**kwargs)
         if args.profile_command == "revise":
             return control.revise_agent_profile(**kwargs)
+    if args.command == "planning":
+        return dispatch_planning(args, control, _json_file)
     if args.command == "workflow":
         if args.workflow_command in {"policy-create", "policy-revise"}:
             kwargs = {

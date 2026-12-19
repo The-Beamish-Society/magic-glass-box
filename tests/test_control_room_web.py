@@ -83,7 +83,7 @@ class ControlRoomHTMLParser(HTMLParser):
                 "controls": [],
                 "text": [],
             }
-        elif tag in {"input", "select", "option", "button"} and self._form:
+        elif tag in {"input", "select", "option", "button", "textarea"} and self._form:
             controls = self._form["controls"]
             assert isinstance(controls, list)
             controls.append((tag, attributes))
@@ -581,31 +581,66 @@ def snapshot_fixture() -> dict[str, Any]:
     }
 
 
+class ControlRoomConnection(http.client.HTTPConnection):
+    """Run the real HTTP handler even on hosts that deny loopback listeners."""
+
+    def __init__(self, case: unittest.TestCase, control, coordinator, **options):
+        def build():
+            return build_control_room_server(control, coordinator, port=0, **options)
+
+        try:
+            self.server = build()
+        except PermissionError:
+            with (
+                mock.patch.object(ControlRoomHTTPServer, "server_bind"),
+                mock.patch.object(ControlRoomHTTPServer, "server_activate"),
+            ):
+                self.server = build()
+            case.addCleanup(self.server.server_close)
+            self.in_process = True
+        else:
+            self.in_process = False
+            thread = threading.Thread(
+                target=self.server.serve_forever,
+                kwargs={"poll_interval": 0.02},
+                daemon=True,
+            )
+            thread.start()
+            case.addCleanup(thread.join, 2)
+            case.addCleanup(self.server.server_close)
+            case.addCleanup(self.server.shutdown)
+        super().__init__(self.server.authority, timeout=10)
+        case.addCleanup(self.close)
+
+    def open_socket(self, timeout: float = 1) -> socket.socket:
+        if not self.in_process:
+            return socket.create_connection(self.server.server_address, timeout=timeout)
+        client, peer = socket.socketpair()
+        client.settimeout(timeout)
+        self.server.process_request(peer, ("127.0.0.1", 0))
+        return client
+
+    def connect(self) -> None:
+        if self.in_process:
+            self.sock = self.open_socket(timeout=10)
+        else:
+            super().connect()
+
+
 class ControlRoomWebTests(unittest.TestCase):
     def setUp(self) -> None:
         self.control = FakeControlPlane()
         self.coordinator = FakeCoordinator()
-        self.server = build_control_room_server(
+        self.connection = ControlRoomConnection(
+            self,
             self.control,
             self.coordinator,
-            host="127.0.0.1",
-            port=0,
             access_token=ACCESS_TOKEN,
             csrf_token=CSRF_TOKEN,
         )
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self._stop_server)
-        parsed = urlsplit(self.server.control_url)
-        self.connection = http.client.HTTPConnection(parsed.hostname, parsed.port)
-        self.addCleanup(self.connection.close)
-        self.path = parsed.path
-        self.origin = f"{parsed.scheme}://{parsed.netloc}"
-
-    def _stop_server(self) -> None:
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
+        self.server = self.connection.server
+        self.path = self.server.root_path
+        self.origin = self.server.origin
 
     def request(
         self,
@@ -634,13 +669,21 @@ class ControlRoomWebTests(unittest.TestCase):
         request_headers = {"Host": urlsplit(self.origin).netloc}
         if headers is not None:
             request_headers.update(headers)
-        self.connection.request(method, path, body=body, headers=request_headers)
-        response = self.connection.getresponse()
+        try:
+            self.connection.request(method, path, body=body, headers=request_headers)
+        except BrokenPipeError:
+            # A header refusal can close the socket before the client writes
+            # the body. Still require a complete HTTP error and check it below.
+            response = self.connection.getresponse()
+            if response.status < 400:
+                raise
+        else:
+            response = self.connection.getresponse()
         payload = response.read().decode("utf-8")
         return response.status, dict(response.getheaders()), payload
 
     def raw_socket_request(self, request: bytes) -> bytes:
-        with socket.create_connection(self.server.server_address, timeout=1) as client:
+        with self.connection.open_socket() as client:
             client.settimeout(1)
             client.sendall(request)
             response = bytearray()
@@ -1815,13 +1858,16 @@ class ControlRoomWebTests(unittest.TestCase):
             headers={**origin_headers, "Content-Length": "invalid"},
         )
         self.assertEqual(status, 400)
-        status, _headers, _body = self.raw_request(
+        status, _headers, body = self.raw_request(
             "POST",
             self.path + "actions/retry",
             body=b"",
             headers={**origin_headers, "Content-Length": "16385"},
         )
         self.assertEqual(status, 413)
+        self.assertIn("Invalid form length", body)
+        self.assertNotIn("planning disposition", body)
+        self.assertNotIn("--spec", body)
         status, _headers, _body = self.raw_request(
             "POST",
             self.path + "actions/retry",
@@ -2120,7 +2166,7 @@ class ControlRoomWebTests(unittest.TestCase):
 
         with (
             mock.patch.object(_ControlRoomHandler, "timeout", 0.05),
-            socket.create_connection(self.server.server_address, timeout=1) as client,
+            self.connection.open_socket() as client,
         ):
             client.settimeout(1)
             client.sendall(b"POST /incomplete HTTP/1.1\r\nHost: 127.0.0.1")
@@ -2128,7 +2174,7 @@ class ControlRoomWebTests(unittest.TestCase):
 
         with (
             mock.patch.object(_ControlRoomHandler, "timeout", 0.08),
-            socket.create_connection(self.server.server_address, timeout=1) as client,
+            self.connection.open_socket() as client,
         ):
             client.settimeout(1)
             closed = False
