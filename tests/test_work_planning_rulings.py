@@ -5,11 +5,19 @@ from collections.abc import Callable
 from contextlib import closing
 from unittest import mock
 
-from magic_glass_box.db import ConcurrentUpdateError, ConflictError, NotFoundError
+from magic_glass_box.control_room import ControlRoom
+from magic_glass_box.db import (
+    ConcurrentUpdateError,
+    ConflictError,
+    Database,
+    NotFoundError,
+    StorageError,
+)
 from magic_glass_box.domain import ValidationError
 from magic_glass_box.planning_director import PlanningDirector
 from tests.planning_execution_helpers import (
     PlanningExecutionFixture,
+    RecordingCoordinator,
     fail_after_statement,
 )
 
@@ -483,6 +491,101 @@ class RulingOpeningTests(PlanningWriterFixture):
                     at_ceiling,
                     version=version,
                 )
+
+    def test_opening_rechecks_pins_even_when_selection_version_is_current(self) -> None:
+        _, selection = self.at_ceiling()
+        self.change_project_context()
+
+        self.assert_refused(
+            ConflictError, "project context changed", self.open_ruling, selection
+        )
+
+    def test_ruling_races_and_storage_faults_do_not_fail_a_current_selection(
+        self,
+    ) -> None:
+        director, selection = self.at_ceiling()
+        for fault in (ConcurrentUpdateError("version changed"), StorageError("busy")):
+            with (
+                self.subTest(fault=type(fault).__name__),
+                mock.patch.object(
+                    self.database,
+                    "open_work_planning_ruling_if_required",
+                    side_effect=fault,
+                ),
+            ):
+                self.assert_refused(
+                    type(fault),
+                    str(fault),
+                    director.advance,
+                    selection["id"],
+                    expected_version=selection["version"],
+                )
+        self.assertTrue(
+            director.advance(selection["id"], expected_version=selection["version"])
+        )
+        self.assertEqual(self.current(selection)["state"], "ruling_required")
+
+    def test_superseded_selection_at_ceiling_cannot_reopen_owner_attention(
+        self,
+    ) -> None:
+        director, old = self.at_ceiling()
+        replacement = self.select(
+            source_revision="b" * 40, idempotency_key="replacement"
+        )
+        self.assertEqual(self.current(old)["responsibility"]["next_action"], "none")
+
+        for _ in range(2):
+            self.assertTrue(
+                director.advance(old["id"], expected_version=old["version"])
+            )
+
+        failed = self.current(old)
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(failed["version"], old["version"] + 1)
+        self.assertEqual(failed["events"][-1]["kind"], "work_planning.failed")
+        self.assertIn("superseded", failed["events"][-1]["metadata"]["reason"])
+        self.assertEqual(failed["rulings"], [])
+        self.assertEqual(failed["runs"], old["runs"])
+        self.assertEqual(self.current(replacement), replacement)
+        room = ControlRoom(Database(self.database_path)).snapshot(history_limit=0)
+        self.assertEqual(
+            [s["id"] for s in room["planning_selections"]], [replacement["id"]]
+        )
+        self.assertFalse(room["attention"])
+
+    def test_supervisor_records_one_refusal_for_changed_context_at_ceiling(
+        self,
+    ) -> None:
+        _, old = self.at_ceiling()
+        self.change_project_context()
+        coordinator = RecordingCoordinator()
+        supervisor = self.supervisor(coordinator=coordinator)
+
+        supervisor.tick(wait=True)
+        supervisor.tick(wait=True)
+
+        failed = self.current(old)
+        self.assertEqual(failed["state"], "failed")
+        self.assertEqual(failed["rulings"], [])
+        self.assertEqual(failed["runs"], old["runs"])
+        self.assertEqual(coordinator.executed, [])
+        self.assertEqual(failed["version"], old["version"] + 1)
+        self.assertEqual(failed["events"][:-1], old["events"])
+        event = failed["events"][-1]
+        self.assertEqual(event["kind"], "work_planning.failed")
+        self.assertEqual(
+            event["metadata"],
+            {
+                "reason": "planner run could not be admitted: project context changed",
+                "run_id": None,
+            },
+        )
+        (action,) = self.planning_actions(old["id"])
+        self.assertEqual((action["state"], action["attempt_count"]), ("succeeded", 1))
+        room = ControlRoom(Database(self.database_path)).snapshot(history_limit=0)
+        self.assertEqual(
+            [row["kind"] for row in room["attention"]], ["planning.inspect_failure"]
+        )
 
     def test_stale_version_is_refused_even_when_no_ruling_would_open(self) -> None:
         changes = self.in_state("changes_requested")

@@ -116,11 +116,7 @@ class PlanningDirector:
             # has succeeded, so a bound previous run needs no further check.
             if self._run_for_sequence(selection, plan_sequence - 1) is None:
                 return self._fail_unbound(selection, plan_sequence - 1)
-            if self.database.open_work_planning_ruling_if_required(
-                selection["id"], expected_selection_version=selection["version"]
-            ):
-                return True
-            self._create_planner_run(selection, plan_sequence)
+            self._admit_planner_step(selection, plan_sequence)
             return True
         raise RuntimeError("stored work-planning selection state is invalid")
 
@@ -133,7 +129,7 @@ class PlanningDirector:
     ) -> bool:
         run = self._run_for_sequence(selection, plan_sequence)
         if run is None:
-            self._create_planner_run(selection, plan_sequence)
+            self._admit_planner_step(selection, plan_sequence)
             return True
         return self._advance_existing_run(
             selection,
@@ -203,10 +199,10 @@ class PlanningDirector:
         )
         return True
 
-    def _create_planner_run(
+    def _admit_planner_step(
         self, selection: dict[str, Any], plan_sequence: int
     ) -> None:
-        """Admit the bound planner run, or fail the selection with the refusal.
+        """Open a required correction ruling or admit the bound planner run.
 
         A refused admission is a durable outcome, not a supervisor fault: the
         selector must learn why planning cannot start. A lost race or a storage
@@ -215,6 +211,13 @@ class PlanningDirector:
         """
 
         try:
+            if (
+                plan_sequence > 1
+                and self.database.open_work_planning_ruling_if_required(
+                    selection["id"], expected_selection_version=selection["version"]
+                )
+            ):
+                return
             requester = self.database.get_user(selection["selected_by"])
             self.database.create_run(
                 project_key=selection["project_key"],
