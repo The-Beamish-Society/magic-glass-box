@@ -1,0 +1,80 @@
+{
+  "magic_glass_box.planning_director.xǁPlanningDirectorǁadvance__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 173,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 3,
+    "timeout": 0,
+    "total": 176
+  },
+  "magic_glass_box.planning_director.xǁPlanningDirectorǁ_admit_planner_step__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 56,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 1,
+    "timeout": 0,
+    "total": 57
+  },
+  "magic_glass_box.planning_director.xǁPlanningDirectorǁ_advance_awaiting_artifact__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 17,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 0,
+    "timeout": 0,
+    "total": 17
+  },
+  "magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁopen_work_planning_ruling_if_required__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 109,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 16,
+    "timeout": 0,
+    "total": 125
+  },
+  "magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_require_current_planning_pins__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 33,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 0,
+    "timeout": 0,
+    "total": 33
+  },
+  "magic_glass_box.supervision.xǁSupervisorǁ_renew_active_leases__mutmut_*": {
+    "check_was_interrupted_by_user": 0,
+    "caught_by_type_check": 0,
+    "killed": 40,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "suspicious": 0,
+    "survived": 2,
+    "timeout": 0,
+    "total": 42
+  }
+}

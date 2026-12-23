@@ -1,0 +1,13 @@
+{
+  "caught_by_type_check": 0,
+  "check_was_interrupted_by_user": 0,
+  "killed": 428,
+  "no_tests": 0,
+  "not_checked": 0,
+  "segfault": 0,
+  "skipped": 0,
+  "survived": 22,
+  "suspicious": 0,
+  "timeout": 0,
+  "total": 450
+}

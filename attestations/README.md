@@ -15,6 +15,12 @@ An attestation is valid only when all of these conditions hold:
 
 ## M20 integrated review
 
+For the repaired checkout, see the [remediation evidence](m20-remediation.md).
+Its short replay covers the affected behavior. Its [combined check](m20-remediation.md#check-both-records-from-the-repaired-checkout)
+verifies the focused results and reconstructs the original input manifest.
+The direct comparison below is for the original inputs at `b0f4f836` and
+will report a mismatch after the repair.
+
 The [integrated M20 attestation](mutation/m20-integrated-review-v1.json)
 records the clean whole-package campaign at `2243b895`. Mutmut killed
 95,216 of 114,072 mutants (**83.47%**). All 18,776 survivors, 74 timeouts
