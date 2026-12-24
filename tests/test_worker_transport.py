@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest import mock
@@ -66,6 +67,39 @@ class ProviderControl:
                 "protocol": protocol,
             },
         )
+
+
+@contextlib.contextmanager
+def provider_progress_clock() -> Iterator[threading.Event]:
+    """Keep real mailbox traffic and advance worker time only on new progress."""
+    observed = threading.Event()
+    heartbeats: set[int] = set()
+    wall_limit = time.monotonic() + 15
+
+    def read(*args: Any, **kwargs: Any) -> Any:
+        value = _strict_json(*args, **kwargs)
+        if isinstance(value, dict) and value.get("pending") is True:
+            heartbeats.add(value["heartbeat"])
+            if len(heartbeats) >= 2:
+                observed.set()
+        return value
+
+    def now() -> float:
+        if time.monotonic() >= wall_limit:
+            raise AssertionError("provider progress fixture stalled")
+        # Each heartbeat arrives inside the 100 ms budget. The final reply
+        # arrives past the original deadline and requires a real renewal.
+        return 0.075 * min(len(heartbeats), 2)
+
+    with (
+        mock.patch.object(worker_api, "_strict_json", read),
+        mock.patch.object(worker_api, "time", wraps=time) as worker_clock,
+        mock.patch.object(worker_api, "PROVIDER_GATEWAY_TIMEOUT_SECONDS", 0.1),
+    ):
+        worker_clock.monotonic.side_effect = now
+        yield observed
+        if not observed.is_set():
+            raise AssertionError("worker did not observe two distinct heartbeats")
 
 
 class FileGatewayClientTests(unittest.TestCase):
@@ -425,7 +459,7 @@ class FileGatewayClientTests(unittest.TestCase):
             invoke = control.invoke_provider
 
             def delayed_invoke(*args: Any, **kwargs: Any) -> AcceptedProviderResponse:
-                time.sleep(0.25)
+                self.assertTrue(progress.wait(10), "worker never observed progress")
                 return invoke(*args, **kwargs)
 
             control.invoke_provider = delayed_invoke  # type: ignore[method-assign]
@@ -448,10 +482,7 @@ class FileGatewayClientTests(unittest.TestCase):
                     grant="openai-main",
                 )
 
-                with mock.patch(
-                    "magic_glass_box.worker_transport.PROVIDER_GATEWAY_TIMEOUT_SECONDS",
-                    0.1,
-                ):
+                with provider_progress_clock() as progress:
                     response = transport.invoke(
                         "/v1/responses",
                         b'{"input":"slow","model":"worker-model","stream":true}',
@@ -472,7 +503,7 @@ class FileGatewayClientTests(unittest.TestCase):
 
             def delayed_invoke(*args: Any, **kwargs: Any) -> AcceptedProviderResponse:
                 accepted = invoke(*args, **kwargs)
-                time.sleep(0.25)
+                self.assertTrue(progress.wait(10), "worker never observed progress")
                 return AcceptedProviderResponse(
                     invocation_id=accepted.invocation_id,
                     grant_name=accepted.grant_name,
@@ -512,12 +543,9 @@ class FileGatewayClientTests(unittest.TestCase):
                 server_thread = threading.Thread(target=server.serve_forever)
                 server_thread.start()
 
-                with mock.patch(
-                    "magic_glass_box.worker_transport.PROVIDER_GATEWAY_TIMEOUT_SECONDS",
-                    0.1,
-                ):
+                with provider_progress_clock() as progress:
                     connection = http.client.HTTPConnection(
-                        "127.0.0.1", server.server_port, timeout=2
+                        "127.0.0.1", server.server_port, timeout=15
                     )
                     connection.request(
                         "POST",
