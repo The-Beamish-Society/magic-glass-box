@@ -10,6 +10,7 @@ from magic_glass_box.worker_storage_lifecycle import (
     WorkerStorageLifecycle,
     WorkerStorageLifecycleError,
 )
+from scripts.check_live_worker_storage import parse_args
 
 RESERVATION_ID = "wsr_" + "1" * 32
 ATTEMPT_ID = "att_" + "2" * 32
@@ -83,6 +84,15 @@ class WorkerStorageLifecycleTests(unittest.TestCase):
         self.lifecycle = WorkerStorageLifecycle(
             self.database,
             pool_name="local-tmpfs",
+        )
+
+    def test_proof_runtime_defaults_to_python_313_and_accepts_an_override(self) -> None:
+        required = []
+        self.assertEqual(
+            parse_args(required).image, "magic-glass-box/runtime-proof:py313"
+        )
+        self.assertEqual(
+            parse_args([*required, "--image", "runtime:other"]).image, "runtime:other"
         )
 
     def test_reservation_is_exact_and_missing_authority_fails_closed(self) -> None:

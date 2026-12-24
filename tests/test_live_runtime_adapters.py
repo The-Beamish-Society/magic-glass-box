@@ -23,6 +23,7 @@ from scripts.check_live_runtime_adapters import (
     _openai_tool_sse,
     _provider_policy,
     _RuntimeProofKrabClient,
+    parse_args,
 )
 
 
@@ -42,6 +43,15 @@ def _events(raw: bytes) -> list[tuple[str | None, object]]:
 
 
 class LiveRuntimeProofContractTests(unittest.TestCase):
+    def test_proof_runtime_defaults_to_python_313_and_accepts_an_override(self) -> None:
+        required = []
+        self.assertEqual(
+            parse_args(required).image, "magic-glass-box/runtime-proof:py313"
+        )
+        self.assertEqual(
+            parse_args([*required, "--image", "runtime:other"]).image, "runtime:other"
+        )
+
     def test_runtime_proof_krab_fixture_exposes_ordered_request_and_response(
         self,
     ) -> None:

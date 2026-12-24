@@ -13,6 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import magic_glass_box.worker_transport as worker_api
 from magic_glass_box.gateway import (
     GATEWAY_FILE_NAMES,
     GATEWAY_REQUEST_NAME,
@@ -599,6 +600,116 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
                     control_root=self.control,
                     workspace=self.workspace,
                 )
+
+    def test_storage_watchdog_bounds_status_and_relay_even_with_traffic(self) -> None:
+        for stage in ("status", "relay"):
+            with (
+                self.subTest(stage=stage),
+                mock.patch.dict(
+                    os.environ, {"MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS": "2"}
+                ),
+                mock.patch.object(worker_api, "time") as clock,
+                mock.patch.object(
+                    worker_api,
+                    "_read_worker_gateway_commit",
+                    side_effect=[b"a", b"b", b"c"],
+                ),
+            ):
+                clock.monotonic.side_effect = [100, 101, 102]
+                clock.sleep.side_effect = [
+                    None,
+                    AssertionError("poll exceeded its deadline"),
+                ]
+                with self.assertRaisesRegex(WorkerTransportError, "timed out"):
+                    if stage == "status":
+                        _await_worker_storage(control_root=self.control)
+                    else:
+                        worker_api._relay_worker_gateway_requests(
+                            io.BytesIO(),
+                            control_root=self.control,
+                            gateway_root=self.gateway,
+                        )
+                clock.sleep.assert_called_once_with(0.025)
+
+    def test_storage_watchdog_bounds_seed_and_finish_independently(self) -> None:
+        for stage in ("seed", "finish"):
+            if stage == "finish":
+                (self.control / "seed.json").touch()
+            with (
+                self.subTest(stage=stage),
+                mock.patch.dict(
+                    os.environ, {"MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS": "3"}
+                ),
+                mock.patch.object(worker_api, "time") as clock,
+                mock.patch.object(
+                    worker_api.subprocess,
+                    "run",
+                    return_value=subprocess.CompletedProcess(["agent"], 0),
+                ) as run,
+                mock.patch.object(worker_api, "_stop_worker_processes"),
+            ):
+                clock.monotonic.side_effect = (
+                    [5, 50, 53] if stage == "finish" else [5, 8]
+                )
+                clock.sleep.side_effect = AssertionError("poll exceeded its deadline")
+                with self.assertRaisesRegex(WorkerTransportError, "timed out"):
+                    _supervise_worker_storage(
+                        ["agent"],
+                        uid=501,
+                        gid=501,
+                        control_root=self.control,
+                        workspace=self.workspace,
+                    )
+                if stage == "seed":
+                    run.assert_not_called()
+                    self.assertFalse((self.control / "status.json").exists())
+                else:
+                    self.assertEqual(run.call_args.kwargs["timeout"], 3)
+                    self.assertEqual(
+                        json.loads((self.control / "status.json").read_bytes()),
+                        {"exit_code": 0},
+                    )
+
+    def test_timed_out_command_stops_descendants_without_publishing_success(
+        self,
+    ) -> None:
+        (self.control / "seed.json").touch()
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(
+                worker_api.subprocess,
+                "run",
+                side_effect=subprocess.TimeoutExpired("agent", 1),
+            ) as run,
+            mock.patch.object(worker_api, "_stop_worker_processes") as stop,
+            self.assertRaisesRegex(WorkerTransportError, "timed out"),
+        ):
+            _supervise_worker_storage(
+                ["agent"],
+                uid=501,
+                gid=501,
+                control_root=self.control,
+                workspace=self.workspace,
+            )
+        self.assertEqual(run.call_args.kwargs["timeout"], 6 * 3600 + 60)
+        stop.assert_called_once_with(501)
+        self.assertFalse((self.control / "status.json").exists())
+
+    def test_storage_watchdog_refuses_invalid_budgets_before_polling(self) -> None:
+        for raw in ("0", "-1", "nan", "inf", "nonsense"):
+            with (
+                self.subTest(raw=raw),
+                mock.patch.dict(
+                    os.environ, {"MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS": raw}
+                ),
+                mock.patch.object(
+                    worker_api.time,
+                    "sleep",
+                    side_effect=AssertionError("invalid timeout used"),
+                ),
+                self.assertRaisesRegex(WorkerTransportError, "timeout"),
+            ):
+                _await_worker_storage(control_root=self.control)
 
     def test_await_polls_until_a_running_worker_publishes_status(self) -> None:
         def publish() -> None:

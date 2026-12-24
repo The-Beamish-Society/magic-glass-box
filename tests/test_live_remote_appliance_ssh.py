@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -64,6 +66,173 @@ class M19BForcedSSHProofTests(unittest.TestCase):
             ):
                 self.assertEqual(local_proof.main(options), 0)
                 prove.assert_called_once_with(image)
+
+    def exercise_local_controller(
+        self,
+        *,
+        group=988,
+        inspection_failure=False,
+        cleanup_failure=None,
+        destination_mismatch=False,
+        incomplete=False,
+        leftover=False,
+    ):
+        self.commands = []
+        self.teardown = []
+        image_id = "sha256:" + "a" * 64
+        controller_id = "c" * 64
+        metadata = {
+            "User": "65532:65532",
+            "Entrypoint": ["/usr/local/bin/magic-glass-box-remote-runner"],
+            "Cmd": [
+                "controller",
+                "--config",
+                "/etc/magic-glass-box/remote-runner.json",
+            ],
+        }
+        config = {}
+
+        def run(command, **kwargs):
+            args = command[1:]
+            reply = None
+            if kwargs["timeout"] == 30:
+                self.assertIs(kwargs["check"], True)
+                self.teardown.append(args)
+                if cleanup_failure and len(self.teardown) == 1:
+                    raise cleanup_failure
+            elif args[:2] == ["image", "inspect"]:
+                reply = [{"Config": metadata}]
+            elif args[:2] == ["container", "inspect"]:
+                if inspection_failure:
+                    raise local_proof.ProofError("original inspection error")
+                reply = [
+                    {
+                        "Id": controller_id,
+                        "Image": image_id,
+                        "HostConfig": {
+                            "ReadonlyRootfs": True,
+                            "NetworkMode": "none",
+                            "PidsLimit": 128,
+                            "Memory": 536870912,
+                        },
+                    }
+                ]
+            elif args[0] == "run" and kwargs.get("input"):
+                config.update(json.loads(kwargs["input"]))
+            elif args[0] == "exec":
+                self.assertIn(controller_id, args)
+                if "/usr/bin/docker" in args:
+                    reply = {"ID": "proof-engine"}
+                elif "/usr/local/bin/magic-glass-box-remote-runner" in args:
+                    reply = {"status": "configured"}
+                else:
+                    reply = {
+                        "state_identity": "wrong"
+                        if destination_mismatch
+                        else config["deployment"]["state_identity"],
+                        "deployment_sha256": "d" * 64,
+                        "inspection_sha256": "e" * 64,
+                        "engine_mode": "host_authority",
+                    }
+                    if incomplete:
+                        del reply["inspection_sha256"]
+                    if leftover:
+                        (Path(config["state_directory"]) / "unexpected").touch()
+            self.commands.append(args)
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps(reply).encode(), b""
+            )
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            mock.patch.object(local_proof.tempfile, "tempdir", root),
+            mock.patch.object(local_proof, "DOCKER_SOCKET") as sock,
+            mock.patch.object(local_proof, "docker_executable", return_value="docker"),
+            mock.patch.object(local_proof.subprocess, "run", side_effect=run),
+            mock.patch.object(
+                Path, "mkdir", autospec=True, side_effect=Path.mkdir
+            ) as mkdir,
+        ):
+            sock.__str__.return_value = "/var/run/docker.sock"
+            sock.stat.return_value = mock.Mock(st_mode=stat.S_IFSOCK, st_gid=group)
+            try:
+                result = local_proof.prove("custom:proof")
+                state = Path(config["state_directory"])
+                mkdir.assert_any_call(state, mode=0o700)
+                self.assertEqual(result["controller_image_id"], image_id)
+                return result
+            finally:
+                self.leftovers = list(Path(root).iterdir())
+
+    def test_local_controller_verifies_the_exact_deployment_and_removes_its_resources(
+        self,
+    ):
+        for group in (0, 2**31 - 1):
+            with self.subTest(group=group):
+                result = self.exercise_local_controller(group=group)
+                self.assertEqual(result["status"], "passed")
+                self.assertEqual(result["deployment_sha256"], "d" * 64)
+                self.assertEqual(result["inspection_sha256"], "e" * 64)
+                create = next(cmd for cmd in self.commands if cmd[0] == "create")
+                self.assertEqual(create[create.index("--group-add") + 1], str(group))
+                volume = next(
+                    cmd[2] for cmd in self.commands if cmd[:2] == ["volume", "create"]
+                )
+                self.assertEqual(
+                    self.teardown[0],
+                    ["rm", "--force", create[create.index("--name") + 1]],
+                )
+                self.assertEqual(self.teardown[1], ["volume", "rm", volume])
+                self.assertEqual(self.teardown[2][:2], ["run", "--rm"])
+                self.assertIn("os.unlink('/state/.initialized')", self.teardown[2][-1])
+                self.assertEqual(self.leftovers, [])
+
+    def test_local_controller_rejects_mismatched_state_and_still_cleans_up(self):
+        with self.assertRaisesRegex(local_proof.ProofError, "state identity"):
+            self.exercise_local_controller(destination_mismatch=True)
+        self.assertEqual(len(self.teardown), 3)
+        self.assertEqual(self.leftovers, [])
+
+    def test_local_cleanup_failure_preserves_proof_error_and_attempts_every_step(self):
+        for failure in (
+            subprocess.TimeoutExpired("docker", 30),
+            OSError("unavailable"),
+        ):
+            with (
+                self.subTest(failure=type(failure)),
+                mock.patch("sys.stderr", new_callable=io.StringIO) as errors,
+                self.assertRaisesRegex(
+                    local_proof.ProofError, "original inspection error"
+                ),
+            ):
+                self.exercise_local_controller(
+                    inspection_failure=True, cleanup_failure=failure
+                )
+            self.assertIn("cleanup", errors.getvalue())
+            self.assertEqual(
+                [args[0] for args in self.teardown], ["rm", "volume", "run"]
+            )
+            self.assertEqual(self.leftovers, [])
+
+    def test_local_proof_incomplete_receipt_is_not_success(self):
+        with self.assertRaisesRegex(local_proof.ProofError, "deployment inspection"):
+            self.exercise_local_controller(incomplete=True)
+        self.assertEqual(self.leftovers, [])
+
+    def test_local_proof_retains_unexpected_files_and_reports_the_directory(self):
+        with self.assertRaisesRegex(
+            local_proof.ProofError, "cleanup failed.*mgb-appliance-state-"
+        ):
+            self.exercise_local_controller(leftover=True)
+        self.assertEqual(len(self.leftovers), 1)
+
+    def test_failed_cleanup_prevents_successful_proof(self):
+        with self.assertRaisesRegex(local_proof.ProofError, "cleanup"):
+            self.exercise_local_controller(
+                cleanup_failure=subprocess.CalledProcessError(1, "docker")
+            )
+        self.assertEqual(len(self.teardown), 3)
+        self.assertEqual(self.leftovers, [])
 
     def test_local_proof_matches_the_socket_group_and_cleans_up_after_failure(
         self,

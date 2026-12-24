@@ -21,6 +21,10 @@ from .path_safety import (
 )
 
 ARCHIVE_CHUNK_BYTES = 1024 * 1024
+DEFAULT_RUN_TIMEOUT_SECONDS = 6 * 60 * 60
+WORKER_STORAGE_TIMEOUT_ENV = "MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS"
+# Give a live host time to enforce its own timeout and stop the container.
+WORKER_STORAGE_GRACE_SECONDS = 60
 
 
 class WorkerStorageTransportError(RuntimeError):

@@ -17,6 +17,7 @@ import tomllib
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 # LibCST and our development lock select PyYAML-ft on Python 3.13.
@@ -419,6 +420,31 @@ MUTMUT_OUTCOMES = (
     "suspicious",
     "timeout",
 )
+
+
+def runtime_campaign_matches(record: dict[str, Any], current_digest: str) -> bool:
+    """Verify the published exports even when they describe an older checkout."""
+    result = record["result"]
+    data = {}
+    for key in ("stats", "groups"):
+        raw = (ROOT / result[key + "_file"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == result[key + "_sha256"]
+        data[key] = json.loads(raw)
+    stats = data["stats"]
+    for key in (*MUTMUT_OUTCOMES, "total"):
+        assert (
+            stats[key]
+            == result[key]
+            == sum(group[key] for group in data["groups"].values())
+        )
+    assert (
+        stats["total"]
+        == result["selected"]
+        == sum(stats[key] for key in MUTMUT_OUTCOMES)
+    )
+    assert stats["total"] > 0 and stats["killed"] * 100 >= 80 * stats["total"]
+    assert stats["not_checked"] == stats["check_was_interrupted_by_user"] == 0
+    return record["campaign_inputs"]["record_sha256"] == current_digest
 
 
 def scoped_stats(**outcomes: int) -> dict[str, int]:
@@ -989,6 +1015,31 @@ class MutationScoreGateTests(unittest.TestCase):
             current_input_count=len(inputs),
             current_input_sha256=campaign_input_record_sha256(inputs),
         )
+
+    def test_runtime_attestation_rejects_tampering_and_identifies_stale_inputs(self):
+        original = ROOT / "attestations/mutation/m20-5-python-runtime-v1.json"
+        if (
+            not original.is_file()
+            and ROOT.name == "mutants"
+            and not (ROOT / ".git").exists()
+        ):
+            self.skipTest("Mutmut's generated copy omits historical attestations")
+        record = json.loads(original.read_bytes())
+        digest = record["campaign_inputs"]["record_sha256"]
+        self.assertTrue(runtime_campaign_matches(record, digest))
+        self.assertFalse(runtime_campaign_matches(record, "0" * 64))
+        for key in ("stats_sha256", "groups_sha256", "killed", "total"):
+            changed = record | {"result": record["result"] | {key: "altered"}}
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                runtime_campaign_matches(changed, "0" * 64)
+        current = campaign_input_record_sha256(tracked_mutation_campaign_inputs())
+        for path in sorted(original.parent.glob("m20-5-python-runtime-v*.json")):
+            with self.subTest(record=path.name):
+                if not runtime_campaign_matches(json.loads(path.read_bytes()), current):
+                    print(
+                        f"{path.stem} is historical. Inputs differ from this checkout.",
+                        file=sys.stderr,
+                    )
 
     def test_mutmut_runner_pins_pyjwt_crypto_before_entering_mutmut(self) -> None:
         spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)

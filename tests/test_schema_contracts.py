@@ -343,6 +343,10 @@ class ArtifactSchemaContractTests(unittest.TestCase):
     def test_gate_policy_and_evidence_examples_match_runtime_contracts(self) -> None:
         request_validator, request = self.load("gate-policy-request")
         request_validator.validate(request)
+        self.assertRegex(
+            request["validations"][0]["image"],
+            r"^python:3[.]13-bookworm@sha256:[0-9a-f]{64}$",
+        )
         resolved = resolve_gate_policy_request(
             request,
             image_resolver=lambda _reference: DockerImage("sha256:" + "c" * 64, ()),

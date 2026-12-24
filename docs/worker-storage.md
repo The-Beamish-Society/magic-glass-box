@@ -81,6 +81,16 @@ host's non-root numeric identity. No host workspace or gateway path is mounted
 into the enforced worker. Committed gateway requests cross a bounded framed
 stdout relay; responses retain the existing root-owned stdin delivery.
 
+The host enforces the configured run timeout. If the host dies, the
+image-owned helpers also limit each wait for seeding, command completion,
+status and final export acknowledgement. Each phase gets the run timeout
+plus 60 seconds for host cleanup. The request relay has the same fixed
+deadline even while requests arrive. An adapter cannot override the
+reserved timeout setting. Invoked directly, the helpers default to six
+hours plus 60 seconds. A timed-out command triggers descendant cleanup
+and publishes no success marker. Expired leases and storage reservations
+still require host reconciliation.
+
 When the agent exits, the supervisor kills and waits out every remaining
 process with the worker UID before publishing an atomic status marker. A
 copy-on-write tree is then scanned, archived, and validated within the admitted
