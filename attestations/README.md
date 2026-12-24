@@ -13,6 +13,68 @@ An attestation is valid only when all of these conditions hold:
   the recorded campaign input; and
 - every tracked change after the campaign commit is outside that input set.
 
+## M20 integrated review
+
+For the repaired checkout, see the [remediation evidence](m20-remediation.md).
+Its short replay covers the affected behavior. Its [combined check](m20-remediation.md#check-both-records-from-the-repaired-checkout)
+verifies the focused results and reconstructs the original input manifest.
+The direct comparison below is for the original inputs at `b0f4f836` and
+will report a mismatch after the repair.
+
+The [integrated M20 attestation](mutation/m20-integrated-review-v1.json)
+records the clean whole-package campaign at `2243b895`. Mutmut killed
+95,216 of 114,072 mutants (**83.47%**). All 18,776 survivors, 74 timeouts
+and six mutants without tests count against the score. The
+[module counts](mutation/m20-integrated-review-v1/modules.csv) come from
+the 87 generated metadata files. They include the M20C admission and
+M20D operator modules.
+
+From the repository root, check the original
+[Mutmut export](mutation/m20-integrated-review-v1/stats.json) against the
+80% floor.
+
+```console
+python scripts/check_mutation_score.py --stats attestations/mutation/m20-integrated-review-v1/stats.json --minimum 80
+```
+
+To compare the checkout with the measured inputs, run the following in the
+development environment. It also checks both published files against their
+recorded digests. The operator retains the raw metadata and campaign log.
+
+```sh
+python - <<'PY'
+import hashlib
+import json
+from pathlib import Path
+from tests.test_quality_gate import (
+    campaign_input_record_sha256,
+    tracked_mutation_campaign_inputs,
+)
+
+attestation = Path("attestations/mutation/m20-integrated-review-v1.json")
+record = json.loads(attestation.read_bytes())
+result = record["result"]
+for name in ("stats", "modules"):
+    path = Path(result[name + "_file"])
+    if hashlib.sha256(path.read_bytes()).hexdigest() != result[name + "_sha256"]:
+        raise SystemExit(f"Digest mismatch for {path}")
+inputs = tracked_mutation_campaign_inputs()
+expected = record["campaign_inputs"]
+if (
+    len(inputs) != expected["file_count"]
+    or campaign_input_record_sha256(inputs) != expected["record_sha256"]
+):
+    raise SystemExit("This checkout differs from the measured M20 inputs.")
+print("Both summaries and the M20 campaign inputs match.")
+PY
+```
+
+This result applies only to the measured inputs. Later repairs need their
+own evidence. The [M20B v4 record](mutation/m20b-pinned-planner-execution-v4.json)
+still lists its separate focused v5 campaign as pending.
+
+## M20B focused campaign chain
+
 The repository verifier reconstructs the current input record from tracked
 files only, using Mutmut's declared source and copy roots plus the pinned
 release's implicit `pyproject.toml` and `uv.lock` inputs. It hashes that
@@ -33,6 +95,8 @@ A checkout must contain the chain. Removing its latest version or its entire
 directory fails verification. Only the generated Mutmut workspace omits the
 checkout integration check. Its tests still validate synthetic current and
 pending chains, including incorrect counts, digests and scores.
+
+## Retained evidence
 
 The retained detailed artifacts may remain in the operator's gitignored
 `docs/internal/` archive. Their digests, counts, command, source commit, and

@@ -1,0 +1,80 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20-integrated-review",
+  "campaign_commit": "65d2a03329cb82fb4da3674fc847425a8a79bb6c",
+  "campaign_tree": "f742938294bfebb578e1a5617574fa54d4fa7fa4",
+  "scope": "Focused remediation only. Clean result directory. Each key in groups.json is one exact function filter. All six filters ran together.",
+  "command": "python scripts/run_mutmut.py resume-scoped-run --max-children 6 'magic_glass_box.planning_director.xǁPlanningDirectorǁadvance__mutmut_*' 'magic_glass_box.planning_director.xǁPlanningDirectorǁ_admit_planner_step__mutmut_*' 'magic_glass_box.planning_director.xǁPlanningDirectorǁ_advance_awaiting_artifact__mutmut_*' 'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁopen_work_planning_ruling_if_required__mutmut_*' 'magic_glass_box.storage.work_planning.xǁWorkPlanningStorageǁ_require_current_planning_pins__mutmut_*' 'magic_glass_box.supervision.xǁSupervisorǁ_renew_active_leases__mutmut_*'",
+  "environment": {
+    "platform": "Linux aarch64",
+    "python": "3.11.16",
+    "mutmut": "3.8.1",
+    "MGB_MUTMUT_ONLY": "src/magic_glass_box/storage/work_planning.py:src/magic_glass_box/planning_director.py:src/magic_glass_box/supervision.py",
+    "PYTEST_ADDOPTS": "-k \"RulingOpeningTests or test_work_planning_execution or PlanningDirectorWaitTests or test_every_run_admission_refusal or test_lost_races_and_storage_faults or test_pin_change_before or test_new_selection_cannot_hide or test_lease_renewal_skips_inactive or test_active_supervisor_worker_renews or test_overdue_action_stops_renewal or test_lease_loss_and_outcome_races or test_finished_legacy or test_unbound_in_flight_selection or test_changed_project_context_is_refused or test_changed_work_item_version_is_refused or test_completed_work_thread_is_refused or test_superseded_selection_is_refused or test_revised_planner_profile_is_refused or test_revised_implementation_configuration_is_refused\"",
+    "selected_tests": 52,
+    "selected_names_sha256": "162dbe6167284fcd14edefdf6632553a68771341714f8aca98139316747dac9d"
+  },
+  "campaign_timing": {
+    "started_at": "2026-12-23T01:06:54Z",
+    "ended_at": "2026-12-23T01:27:16Z",
+    "wall_clock_seconds": 1222,
+    "exit_code": 0
+  },
+  "campaign_inputs": {
+    "file_count": 424,
+    "record_sha256": "5140c162aaf5d5dcbd511f3c23c982dbcebcab4a00920b14b450b5e49c4d3af3",
+    "changed_from_campaign_commit": 0,
+    "missing_from_campaign_commit": 0
+  },
+  "previous_input_digests": {
+    "src/magic_glass_box/planning_director.py": "524eb985b33129a05e72117c9a65e49f5aee9ca8b3063a4cfab480c207f9826a",
+    "src/magic_glass_box/storage/work_planning.py": "771e255bfdd5e621b80a5baa02be75fe762163d604429b2622560d1bd38aa5a4",
+    "tests/test_supervision.py": "558d3db7f5e8f74991bd056f4d14fa9a01e90b131f985b7df9adab4afa2dcce0",
+    "tests/test_work_planning_rulings.py": "33e33d562eb4b25cee4bf600d408ec94d37bf94a73e54637356e8a3edd7dc0b3"
+  },
+  "result": {
+    "generated_in_three_modules": 3934,
+    "selected": 450,
+    "killed": 428,
+    "survived": 22,
+    "total": 450,
+    "timeout": 0,
+    "no_tests": 0,
+    "not_checked": 0,
+    "other_outcomes": 0,
+    "score_percent": "95.11",
+    "required_percent": "80.00",
+    "stats_file": "attestations/mutation/m20-integrated-remediation-v1/stats.json",
+    "stats_sha256": "4bb703400ddda213b946b22e09593cfca6785228dedbe67fbf56bf74a17b0d07",
+    "groups_file": "attestations/mutation/m20-integrated-remediation-v1/groups.json",
+    "groups_sha256": "c022285839d3dddbc1fda3a1706e59aa47d536c60907d811833ef949a7590e93"
+  },
+  "artifact_location": "docs/internal/m20-closeout/r3/forge/",
+  "artifact_inventory_sha256": "559e6613805c764dc7c8b3c2ef26509417a33a43b8c61ed9a9018c14917bbf52",
+  "campaign_log_sha256": "a7c3b6aa9c3d4d20340ec904a1fde333c74312ec8339792d7359db8d678ecf30",
+  "builder_quality": {
+    "command": "make quality",
+    "python": "3.11.15",
+    "ruff": "0.17.3",
+    "coverage": "7.17.1",
+    "timing": {
+      "started_at": "2026-12-23T01:05:25Z",
+      "ended_at": "2026-12-23T01:22:00Z",
+      "wall_clock_seconds": 995,
+      "exit_code": 0
+    },
+    "tests_passed": 2413,
+    "branch_aware_percent": "89.48",
+    "covered_lines": 31637,
+    "num_statements": 34838,
+    "covered_branches": 10365,
+    "num_branches": 12100,
+    "log_sha256": "7f2ae028d3d8e99096aa366829d1c1d4e53187f2b958b976b501bafd7161c5f5",
+    "coverage_json_sha256": "d5fd2f773032dbf124b0e5a2656b1e8e9ce23d3ab219f39df23b52699f0f49ec"
+  },
+  "limitations": [
+    "The 3,484 generated variants outside the selected functions were not scored. The whole-package result applies only to the earlier merge.",
+    "Separate manual fault injections are excluded. All selected survivors count against the score."
+  ]
+}

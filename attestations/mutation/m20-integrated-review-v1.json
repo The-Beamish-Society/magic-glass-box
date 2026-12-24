@@ -1,0 +1,66 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20-integrated-review",
+  "campaign_commit": "2243b8952adb1d56a13ce534863b25ce73f14a72",
+  "campaign_tree": "5f73f4016b639c5651fe37edd55bcaf6695889b8",
+  "command": "make PYTHON=/home/mike/mgb-m20-2243b89-clean/stats-env/bin/python MUTMUT_RUN_ARGS='--max-children 12' mutation-clean",
+  "campaign_timing": {
+    "started_at": "2026-12-19T09:12:15Z",
+    "ended_at": "2026-12-22T22:24:03Z",
+    "wall_clock_seconds": 306708,
+    "exit_code": 0
+  },
+  "campaign_inputs": {
+    "file_count": 424,
+    "record_sha256": "35ee2728d9e15692b01a79815f372d7f45232eb4ffd84a0e9aeb9781e23eb76f",
+    "changed_from_campaign_commit": 0,
+    "missing_from_campaign_commit": 0
+  },
+  "result": {
+    "generated": 114072,
+    "killed": 95216,
+    "survived": 18776,
+    "total": 114072,
+    "score_percent": "83.47",
+    "required_percent": "80.00",
+    "other_outcomes": 80,
+    "timeout": 74,
+    "no_tests": 6,
+    "not_checked": 0,
+    "stats_file": "attestations/mutation/m20-integrated-review-v1/stats.json",
+    "stats_sha256": "da59b98cc6c0e55aa7bc8d2a87c6b22b115b9845a1dd7ff3e88ffe2e8c0d66dd",
+    "module_count": 87,
+    "modules_file": "attestations/mutation/m20-integrated-review-v1/modules.csv",
+    "modules_sha256": "4c4b4df9af295db01477333b39c7529758cf66035083cf53157f76345e20198d",
+    "outcomes_sha256": "97b6ad370e689d33d1eaf77884e072ff15c7c03748f5a7cd31be638169ccb727"
+  },
+  "campaign_log_sha256": "35ad49be20c665a41d364eefdff1d8543dcfd0f2f6286b62ad4d902f91b86b37",
+  "artifact_inventory_sha256": "bcd12e8c39c01ce64bf7f3865b2b8be9f0f064afc15e578d7120b73b2334a970",
+  "artifact_location": "docs/internal/m20-closeout/forge/final/",
+  "artifact_location_status": "operator-retained and gitignored",
+  "scope": "M20A through M20D. Clean whole-package run over covered lines with no module, mutant or test filters.",
+  "environment": {
+    "platform": "Linux aarch64",
+    "python": "3.11.16",
+    "mutmut": "3.8.1",
+    "launcher_sha256": "6dc0a364c76f4ea2ade11c55faa3a8c9dd6679fe07d1e0dd0576c5fa190f980c",
+    "stats_helper_sha256": "4dae866013a639697f8df9dd91e1b8ea56182b9b3de211ea103c7127390a28fd",
+    "compile_helper_sha256": "be5229733c3db5add613d5afa3b7115b476cfea36406dbad4f9b52800054cb46",
+    "generated_record_sha256": "cb60cd23b9147facbc777e4211a698b27632056928779f287b13abd7386b7b58"
+  },
+  "limitations": [
+    "The retained log includes two earlier preflight attempts. Only the attempt labeled instrumented produced scored outcomes.",
+    "The Forge precompiled fresh generated modules with checked hashes. A helper loaded the project configuration for Mutmut statistics subprocesses in empty working directories. Test timeouts and score rules were unchanged.",
+    "The first failed preflight generated one additional variant in Supervisor._renew_active_leases that replaced continue with break. The scored generation omitted it. A separate two-worker replay exposed a missing assertion and is outside these totals."
+  ],
+  "roadmap_gate": {
+    "satisfied_at_campaign_commit": true,
+    "status": "measured_commit_only",
+    "statement": "The integrated mutation gate passed for the recorded inputs at 2243b895. This record leaves the M20B focused chain and later remediation candidates separate."
+  },
+  "input_boundary": {
+    "definition": "Mutmut 3.8.1 source_paths and also_copy, including the implicit pyproject.toml and uv.lock inputs.",
+    "statement": "All 424 inputs matched the measured commit before and after scoring. The attestation and public summaries are outside those inputs."
+  }
+}

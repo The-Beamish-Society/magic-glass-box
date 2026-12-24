@@ -1893,6 +1893,9 @@ class WorkPlanningStorage:
                 if allowed:
                     connection.commit()
                     return False
+                # A replacement can supersede this selection without changing
+                # its version. Check the pins in the transaction opening the ruling.
+                self._require_current_planning_pins(connection, selection)
                 ruling_sequence = connection.execute(
                     "SELECT COALESCE(MAX(sequence), 0) + 1 "
                     "FROM work_planning_rulings WHERE selection_id = ?",

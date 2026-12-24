@@ -1371,6 +1371,55 @@ class SupervisionDatabaseTests(unittest.TestCase):
             release.set()
             supervisor.drain(timeout=1)
 
+    def test_lease_renewal_skips_inactive_workers_without_skipping_later_claims(
+        self,
+    ) -> None:
+        from magic_glass_box.supervision import Supervisor, _ClaimWorker
+
+        supervisor = Supervisor(
+            self.database, FakeCoordinator(), FakeEscalationTransport()
+        )
+        finished = mock.Mock(spec=threading.Thread)
+        finished.is_alive.return_value = False
+        live = mock.Mock(spec=threading.Thread)
+        live.is_alive.return_value = True
+        for first in (
+            _ClaimWorker(finished, "finished", 1, None),
+            _ClaimWorker(live, "expired", 2, 10.0),
+        ):
+            with (
+                self.subTest(first=first.claim_id),
+                mock.patch(
+                    "magic_glass_box.supervision.time.monotonic", return_value=10.0
+                ),
+                mock.patch.object(
+                    self.database, "renew_supervisor_action_lease"
+                ) as action,
+                mock.patch.object(
+                    self.database, "renew_supervisor_escalation_lease"
+                ) as escalation,
+            ):
+                supervisor._action_workers = {
+                    first.claim_id: first,
+                    "active": _ClaimWorker(live, "active", 3, None),
+                }
+                supervisor._escalation_workers = {
+                    first.claim_id: first,
+                    "pending": _ClaimWorker(live, "pending", 4, 11.0),
+                }
+                supervisor._renew_active_leases()
+
+                for renew, claim_id, version in (
+                    (action, "active", 3),
+                    (escalation, "pending", 4),
+                ):
+                    renew.assert_called_once_with(
+                        claim_id,
+                        owner_id=supervisor.supervisor_id,
+                        expected_version=version,
+                        lease_seconds=supervisor.action_lease_seconds,
+                    )
+
     def test_drain_waits_for_healthy_workers_after_detecting_an_overdue_one(
         self,
     ) -> None:
