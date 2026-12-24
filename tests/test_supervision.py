@@ -1436,7 +1436,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
         healthy_done = threading.Event()
 
         def finish_overdue() -> None:
-            release_overdue.wait(2)
+            release_overdue.wait(15)
             overdue_done.set()
 
         overdue = threading.Thread(
@@ -1445,10 +1445,11 @@ class SupervisionDatabaseTests(unittest.TestCase):
         )
 
         def finish_healthy() -> None:
-            time.sleep(0.1)
-            release_overdue.set()
-            overdue_done.wait(1)
-            healthy_done.set()
+            # Drain must observe the overdue worker before either worker exits.
+            if supervisor._stop.wait(10):
+                release_overdue.set()
+                if overdue_done.wait(5):
+                    healthy_done.set()
 
         healthy = threading.Thread(target=finish_healthy, daemon=True)
         overdue.start()
@@ -1465,13 +1466,15 @@ class SupervisionDatabaseTests(unittest.TestCase):
                     healthy,
                     "healthy",
                     1,
-                    time.monotonic() + 1,
+                    time.monotonic() + 10,
                 ),
             }
         try:
-            self.assertFalse(supervisor.drain(timeout=0.5))
+            self.assertFalse(supervisor.drain(timeout=5))
+            self.assertEqual(supervisor.last_loop_error, "SupervisorActionTimeout")
             self.assertTrue(healthy_done.is_set())
         finally:
+            supervisor.stop()
             release_overdue.set()
             overdue.join(1)
             healthy.join(1)
