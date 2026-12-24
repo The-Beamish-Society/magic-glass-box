@@ -13,6 +13,12 @@ An attestation is valid only when all of these conditions hold:
   the recorded campaign input; and
 - every tracked change after the campaign commit is outside that input set.
 
+## M20.5 Python runtime
+
+The [runtime verification](m20-5-runtime.md) covers Python 3.13,
+the rebuilt images, smoke tests and a clean focused mutation campaign.
+It includes an input and result check for the measured checkout.
+
 ## M20 integrated review
 
 For the repaired checkout, see the [remediation evidence](m20-remediation.md).
