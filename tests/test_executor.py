@@ -242,6 +242,16 @@ class SandboxPlanTests(unittest.TestCase):
             worker_storage=authority,
         )
 
+        quick = build_sandbox_plan(
+            request,
+            DockerImage(IMAGE_ID, ()),
+            uid=os.getuid(),
+            gid=os.getgid(),
+            worker_storage=authority,
+            run_timeout=0.5,
+        )
+        flag = quick.create_args.index("MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS=60.5")
+        self.assertEqual(quick.create_args[flag - 1], "--env")
         self.assertIn("MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS=21660", plan.create_args)
         for invalid in (True, 0, -1, "1", float("inf"), float("nan")):
             with (

@@ -523,6 +523,11 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
         completed = subprocess.CompletedProcess(["agent"], 17)
 
         with (
+            mock.patch.object(
+                worker_api,
+                "_storage_poll",
+                side_effect=AssertionError("marker already present"),
+            ),
             mock.patch(
                 "magic_glass_box.worker_transport.subprocess.run",
                 return_value=completed,
@@ -533,8 +538,8 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
         ):
             result = _supervise_worker_storage(
                 ["agent", "--headless"],
-                uid=os.getuid(),
-                gid=os.getgid(),
+                uid=501,
+                gid=502,
                 control_root=self.control,
                 workspace=self.workspace,
             )
@@ -550,8 +555,10 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
         self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertIs(run.call_args.kwargs["check"], False)
         self.assertTrue(run.call_args.kwargs["start_new_session"])
-        self.assertTrue(callable(run.call_args.kwargs["preexec_fn"]))
-        stop_processes.assert_called_once_with(os.getuid())
+        with mock.patch.object(worker_api, "_drop_worker_identity") as drop:
+            run.call_args.kwargs["preexec_fn"]()
+            drop.assert_called_once_with(501, 502)
+        stop_processes.assert_called_once_with(501)
 
     def test_supervisor_accepts_exact_exit_boundaries_and_maps_signals(self) -> None:
         for index, (returncode, expected) in enumerate(((0, 0), (255, 255), (-9, 137))):
@@ -562,6 +569,11 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
             completed = subprocess.CompletedProcess(["agent"], returncode)
             with (
                 self.subTest(returncode=returncode),
+                mock.patch.object(
+                    worker_api,
+                    "_storage_poll",
+                    side_effect=AssertionError("marker already present"),
+                ),
                 mock.patch(
                     "magic_glass_box.worker_transport.subprocess.run",
                     return_value=completed,
@@ -638,7 +650,7 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
             with (
                 self.subTest(stage=stage),
                 mock.patch.dict(
-                    os.environ, {"MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS": "3"}
+                    os.environ, {"MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS": "0.5"}
                 ),
                 mock.patch.object(worker_api, "time") as clock,
                 mock.patch.object(
@@ -649,9 +661,12 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
                 mock.patch.object(worker_api, "_stop_worker_processes"),
             ):
                 clock.monotonic.side_effect = (
-                    [5, 50, 53] if stage == "finish" else [5, 8]
+                    [5, 50, 50.25, 50.5] if stage == "finish" else [5, 5.25, 5.5]
                 )
-                clock.sleep.side_effect = AssertionError("poll exceeded its deadline")
+                clock.sleep.side_effect = [
+                    None,
+                    AssertionError("poll exceeded its deadline"),
+                ]
                 with self.assertRaisesRegex(WorkerTransportError, "timed out"):
                     _supervise_worker_storage(
                         ["agent"],
@@ -660,11 +675,12 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
                         control_root=self.control,
                         workspace=self.workspace,
                     )
+                clock.sleep.assert_called_once_with(0.025)
                 if stage == "seed":
                     run.assert_not_called()
                     self.assertFalse((self.control / "status.json").exists())
                 else:
-                    self.assertEqual(run.call_args.kwargs["timeout"], 3)
+                    self.assertEqual(run.call_args.kwargs["timeout"], 0.5)
                     self.assertEqual(
                         json.loads((self.control / "status.json").read_bytes()),
                         {"exit_code": 0},

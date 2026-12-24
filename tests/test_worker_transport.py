@@ -1308,8 +1308,11 @@ class WorkerBoundaryTests(unittest.TestCase):
                 (self.root / worker_api.WORKER_STORAGE_STATUS_NAME).touch()
             return value
 
-        with mock.patch.object(
-            worker_api, "_read_worker_gateway_commit", side_effect=next_frame
+        with (
+            mock.patch.object(
+                worker_api, "_read_worker_gateway_commit", side_effect=next_frame
+            ),
+            mock.patch.object(worker_api, "_storage_poll", side_effect=[None] * 5),
         ):
             worker_api._relay_worker_gateway_requests(
                 output, control_root=self.root, gateway_root=self.root
