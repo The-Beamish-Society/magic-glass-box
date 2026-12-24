@@ -1490,29 +1490,29 @@ class SupervisionDatabaseTests(unittest.TestCase):
             action_timeout=1,
         )
         release = threading.Event()
-        worker_thread = threading.Thread(
-            target=lambda: release.wait(2),
-            daemon=True,
-        )
+        # Keep the worker live until the exact-deadline decision is observed.
+        worker_thread = threading.Thread(target=release.wait, daemon=True)
         worker_thread.start()
         with supervisor._threads_lock:
             supervisor._action_workers = {
                 "exact": _ClaimWorker(worker_thread, "exact", 1, 100.0)
             }
-        timer = threading.Timer(0.05, release.set)
-        timer.start()
         try:
             with (
                 mock.patch(
                     "magic_glass_box.supervision.time.monotonic",
                     return_value=100.0,
                 ),
-                mock.patch.object(supervisor, "_renew_active_leases"),
+                mock.patch.object(
+                    worker_thread,
+                    "join",
+                    side_effect=AssertionError("overdue worker must not be joined"),
+                ),
             ):
                 self.assertFalse(supervisor.drain(timeout=1))
+                self.assertEqual(supervisor.last_loop_error, "SupervisorActionTimeout")
         finally:
             release.set()
-            timer.cancel()
             worker_thread.join(1)
             supervisor._reap()
 
