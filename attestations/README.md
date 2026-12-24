@@ -15,9 +15,10 @@ An attestation is valid only when all of these conditions hold:
 
 ## M20.5 Python runtime
 
-The [runtime verification](m20-5-runtime.md) covers Python 3.13,
-the rebuilt images, smoke tests and a clean focused mutation campaign.
-It includes an input and result check for the measured checkout.
+Use the [review fixes and verification](m20-5-remediation.md) to check
+the current M20.5 inputs, runtime proofs and expanded focused mutation
+campaign at `7773656c`. The [original verification](m20-5-runtime.md)
+applies to `1275bb2e` before the worker and appliance fixes.
 
 ## M20 integrated review
 

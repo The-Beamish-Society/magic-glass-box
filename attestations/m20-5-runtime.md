@@ -1,5 +1,8 @@
 # M20.5 runtime verification
 
+This is the first record. Run its checkout comparison at `1275bb2e`.
+For the repaired checkout use the [second record](m20-5-remediation.md).
+
 The builder tested `841de498b1a83e17b5dca0d854c7c445547f9de8` against
 the [M20.5 exit criteria](../docs/roadmap.md#milestone-205-python-313-runtime-baseline).
 The [verification record](mutation/m20-5-python-runtime-v1.json) contains
