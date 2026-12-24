@@ -1,12 +1,73 @@
 # H-CI review record
 
-The builder measured `52df87ad722b4690b22b90f5c3c4053532a5b8e1` on top of the
+## Review fixes since `9b279361`
+
+Five Gates returned two medium findings. The builder tested
+`98d55f9495e610b70fa7d2de5e5297fefb7be478`. Only files under
+`attestations/` changed after measurement. The [short replay](#short-replay)
+covers the repairs. Independent review is separate.
+
+- **G3-1**. The [wheel check](../scripts/check_wheel.py) now gives the
+  offline build 120 seconds, installation 60 seconds and the isolated
+  import 30 seconds. Each command still has 30 seconds to print help.
+  The [tests](../tests/test_ci_contract.py) first failed on a missing
+  build timeout. Removing each deadline separately then failed the
+  corresponding assertion. Both a timeout and a nonzero exit stop the
+  check at the failed stage.
+- **G4-1**. Replacing `.resolve()` on the module file with `.parent`
+  passed the old tests. The new test runs the actual import probe in a
+  temporary virtual environment. It accepts a local module and rejects
+  a symlink to the same file outside the environment. With the reviewer's
+  change the second import incorrectly succeeded and the test failed.
+  The original probe passed both cases. Its code is unchanged.
+
+### Verification of the fixes
+
+Both Linux arm64 runs used the hashed lock. Ruff, the eight installed
+commands and the delayed scheduling checks passed on both interpreters.
+Each suite skipped the optional Imitation Krab integration because the
+separate checkout was absent.
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,438 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,438 tests, 1 skipped | Measured on 3.13 only |
+
+On macOS, the CI contract, quality gate, supervisor and worker transport
+modules passed together on both Python versions (144 tests each) outside
+the review sandbox. These tests need writable temporary storage and
+loopback sockets. The initial 3.15 packaging attempt lacked setuptools.
+After installing the hashed development lock, both versions built and
+installed the wheel offline and exercised all eight commands.
+
+The pinned Beamish plan and verdict replay, actionlint and the offline
+zizmor check passed again. GitHub still reported only `quality` as
+required on `main`, with the [documented settings](../CONTRIBUTING.md#repository-policy).
+Live cancellation of a superseded PR run and credential handling on the
+GitHub runner still need observation before H-CI closes.
+
+### Focused mutation rerun
+
+A clean rerun with the [same selection](#initial-focused-mutation-check)
+killed 132 of 134 mutations (98.51%). Both survivors replaced diagnostic
+text with `None`, one in the help error and one in the success message.
+No import-probe mutation survived. No other outcomes were recorded.
+
+The [export](mutation/h-ci-wheel-v2/stats.json) and
+[raw outcomes](mutation/h-ci-wheel-v2/check_wheel.py.meta) are unchanged
+from Mutmut. The [checksums](mutation/h-ci-wheel-v2/digests.txt) cover
+both and the principal checker, test and configuration files. The measured
+commit pins the full checkout.
+
+## Initial review candidate
+
+The initial run measured `52df87ad722b4690b22b90f5c3c4053532a5b8e1` on top of the
 [PR #14 merge](https://github.com/The-Beamish-Society/magic-glass-box/pull/14).
-The subsequent evidence commit changes only files under `attestations/`.
+The initial evidence commit `9b279361` changed only `attestations/`.
 The [CI contract](../CONTRIBUTING.md#github-quality-check) describes the
 protected context and the observed repository settings.
 
-## Why the progress tests changed
+### Why the progress tests changed
 
 The [post-merge run](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51651748744)
 timed out while waiting for a provider response. A 200 ms delay before the
@@ -30,7 +91,7 @@ macOS (84 tests). All four scheduling regressions passed three delayed
 repetitions on each Linux interpreter. Production timeout and retry
 behavior are unchanged.
 
-## Builder checks
+### Builder checks
 
 Both Linux arm64 checkouts used the hashed development lock and the CI
 dispatch in `make test`. Each ran Ruff and installed the wheel without
@@ -56,7 +117,7 @@ The workflow configuration and local replays cannot prove live GitHub
 cancellation or on-runner credential handling. Inspect those on a real
 superseding PR run before closing H-CI. No branch settings changed.
 
-## Focused mutation check
+### Initial focused mutation check
 
 The [unmodified Mutmut export](mutation/h-ci-wheel-v1/stats.json)
 reports 117 of 125 killed (93.60%). All eight survivors count against
@@ -83,8 +144,10 @@ The package smoke additionally requires the locked build backend.
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
 PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v1/stats.json --minimum 80
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v2/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v2/stats.json --minimum 80
 ```
 
-Run `make package` in the development environment for the actual wheel
-build, isolated install and console checks.
+Run `make package` after `make setup` for the actual wheel build, isolated
+install and console checks. With the lock installed in another environment,
+run `python3 -I scripts/check_wheel.py` using that environment's interpreter.
