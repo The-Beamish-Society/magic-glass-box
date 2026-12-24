@@ -168,17 +168,17 @@ fail closed.
 
 ## Quick start
 
-The control plane has no Python runtime dependencies beyond Python 3.11 or
+The control plane has no Python runtime dependencies beyond Python 3.13 or
 newer. Executing agents also requires the Git and Docker CLIs plus a reachable
 Docker engine. The local `init`, user, and status commands work without Krab;
 project registration, identity verification, interactions, and live metadata
 require a reachable `imitation-krab` instance and an appropriate user token.
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box init
-PYTHONPATH=src python3.11 -m magic_glass_box user add operator \
+PYTHONPATH=src python3.13 -m magic_glass_box init
+PYTHONPATH=src python3.13 -m magic_glass_box user add operator \
   --display-name "Local Operator"
-PYTHONPATH=src python3.11 -m magic_glass_box status
+PYTHONPATH=src python3.13 -m magic_glass_box status
 ```
 
 These commands use the platform state directory. Passing `--db` is supported,
@@ -190,9 +190,9 @@ Backups use SQLite's online snapshot semantics and retain every authoritative
 result bundle referenced by that snapshot:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   backup create /absolute/private/backups/mgb-2026-11-03
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   backup verify /absolute/private/backups/mgb-2026-11-03
 ```
 
@@ -212,10 +212,10 @@ Start an inference connector with its credentials in its own private state,
 then register only its credential-free authority and a connector-bound grant:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   inference-connector register openai-personal \
   --spec examples/inference-connector-v2.json --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   provider connector-add openai-main-sidecar \
   --policy examples/inference-grant-budgeted.json --created-by operator
 ```
@@ -235,13 +235,13 @@ Registering a service sidecar similarly stores only credential-free authority.
 The provider add-on itself is launched separately and owns its credential:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   service-sidecar register example-sidecar \
   --spec examples/service-sidecar.json --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   capability bind demo-project change.open --version 1 \
   --sidecar example-sidecar --mapping primary --bound-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   service-sidecar operation-create \
   --request examples/service-operation.json --binding cpb_<id> \
   --created-by operator
@@ -271,10 +271,10 @@ The optional OpenAI connector owns its own Sign in with ChatGPT profile. Keep
 that profile outside both the checkout and MGB state:
 
 ```console
-python3.11 -m pip install '.[openai-connector]'
-PYTHONPATH=src python3.11 scripts/openai_chatgpt_connector.py \
+python3.13 -m pip install '.[openai-connector]'
+PYTHONPATH=src python3.13 scripts/openai_chatgpt_connector.py \
   login --profile-dir /absolute/private/openai-chatgpt-profile
-PYTHONPATH=src python3.11 scripts/openai_chatgpt_connector.py \
+PYTHONPATH=src python3.13 scripts/openai_chatgpt_connector.py \
   models --profile-dir /absolute/private/openai-chatgpt-profile
 ```
 
@@ -292,33 +292,33 @@ Once a project, gateway-only profile, and run have been registered, execute or
 recover its lifecycle with:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   work-item import examples/work-item.json \
   --project box-project --imported-by operator
 # Or, after an explicitly bound work.get operation succeeds:
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   work-item import-operation sop_<id> \
   --project box-project --imported-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   run create --project box-project --profile Worker \
   --work-item wki_<id> --requested-by operator \
   --supervision-policy examples/supervision-policy.json
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   worker-storage pool-add local-tmpfs --backend docker_tmpfs_v1 \
   --capacity-bytes 2147483648 --capacity-inodes 131072 \
   --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   supervisor run --worker-storage-pool local-tmpfs
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   run execute run_<id> --runtime-adapter codex \
   --worker-storage-pool local-tmpfs
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   run cancel run_<id> --expected-version <version> \
   --requested-by operator --reason "Stop requested"
-PYTHONPATH=src python3.11 -m magic_glass_box run reconcile
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box run reconcile
+PYTHONPATH=src python3.13 -m magic_glass_box \
   control-room show --refresh-krab
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   control-room serve --worker-storage-pool local-tmpfs
 ```
 
@@ -359,12 +359,12 @@ Only `planning show` includes the plan text. Project planning grants must
 already exist.
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow config-create default --project box-project \
   --producer Producer --reviewer Reviewer \
   --spec examples/workflow-configuration.json --created-by operator
 # After planning and human disposition for these exact pins
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow start default --project box-project --work-item wki_<id> \
   --source-revision <full-object-id> \
   --expected-configuration-version 1 \
@@ -393,33 +393,33 @@ refold and fresh gates.
 
 ```console
 # Manual mode: inspect the workflow version, then issue its exact plan.
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow manual-plan wfx_<id> --expected-version <version> \
   --remote origin --issued-by operator
 
 # Activated provider mode: record project-local proposal intent. The director
 # durably publishes the candidate, opens the change, and derives its identity.
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow provider-intent wfx_<id> --expected-version <version> \
   --head-ref refs/heads/mgb/<candidate> --title '<pinned work-item title>' \
   --body-file /absolute/proposal.md --configured-by operator
 
 # Pre-policy compatibility only: bind an already-open provider resource.
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow provider-target wfx_<id> --expected-version <version> \
   --resource-id <pull-number> --merge-method squash \
   --configured-by operator
 
 # Activated completion: declare exact closeout and any bounded follow-ups.
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow closeout-declare wfx_<id> --expected-version <version> \
   --spec examples/workflow-closeout-declaration.json \
   --declared-by operator
 
 # Follow-up obligations remain visible after delivery and close independently.
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow obligation-list --execution wfx_<id> --open-only
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow obligation-resolve wco_<id> --expected-version 1 \
   --resolution-file /absolute/resolution.md --resolved-by operator
 ```
@@ -450,9 +450,9 @@ effect. Other failed stages and an exhausted correction budget likewise open
 a durable ruling instead of guessing:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow ruling-show wri_<id>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow ruling-resolve wri_<id> --expected-version 1 \
   --decision continue --resolved-by operator
 ```
@@ -463,7 +463,7 @@ instead record an exact `changes_requested` maintainer review and name it while
 resolving the ruling:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   workflow ruling-resolve wri_<id> --expected-version 1 \
   --decision continue --resolved-by operator \
   --validation-correction-review-id mrv_<id>
@@ -488,7 +488,7 @@ bodies, work-log text, handoffs, result paths, or credential references.
 The same answer boundary is available from the CLI:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   interaction answer int_<id> --response-item itm_<id> \
   --expected-version <version>
 ```
@@ -503,9 +503,9 @@ is never treated as reply authority.
 After an attempt exits, verify or explicitly apply its retained changes:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   result show att_<id>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   result apply att_<id> --repository /absolute/path/to/checkout
 ```
 
@@ -517,11 +517,11 @@ failure after mutation begins can therefore require operator recovery. To
 create an isolated Git candidate instead of modifying the checkout:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   candidate create att_<id> --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   candidate show cnd_<id>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   candidate list --project project-key --limit 25
 ```
 
@@ -533,16 +533,16 @@ pull request, contact a hosting service, or hold GitHub/GitLab credentials. See
 Pin and evaluate gates for an immutable candidate without contacting a forge:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate policy-create cnd_<id> --policy examples/gate-policy-request.json \
   --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate review-create gpl_<id> --profile Reviewer --requested-by operator \
   --expected-policy-revision <sha256>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate validate gpl_<id> unit --recorded-by operator \
   --expected-policy-revision <sha256>
-PYTHONPATH=src python3.11 -m magic_glass_box gate readiness gpl_<id>
+PYTHONPATH=src python3.13 -m magic_glass_box gate readiness gpl_<id>
 ```
 
 A reviewer first appends a v2 candidate-pinned `review` work-log entry with a
@@ -551,10 +551,10 @@ authority. The operator can then return that exact candidate and actionable
 note to a developer run:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate review-record gpl_<id> --reviewer-attempt att_<id> --outcome failed \
   --recorded-by operator --expected-policy-revision <sha256>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate changes-create gpl_<id> --review-evidence gev_<id> \
   --review-entry wle_<id> --profile Producer --requested-by operator \
   --expected-policy-revision <sha256>
@@ -569,10 +569,10 @@ set `"maintainer_approval": true` in the gate-policy request. Record the bounded
 disposition separately from agent evidence:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate maintainer-record gpl_<id> --review maintainer-review.json \
   --recorded-by operator --expected-policy-revision <sha256>
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   gate maintainer-list gpl_<id>
 ```
 
@@ -598,12 +598,12 @@ Once the exact policy is ready, queue and manually land it without giving MGB
 a remote credential:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   integration enqueue gpl_<id> --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   integration claim iqm_<id> --owner supervisor-1 \
   --expected-version <version> --lease-seconds 60
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   integration plan iqm_<id> --owner supervisor-1 \
   --expected-version <claimed-version> --remote origin --issued-by operator
 ```
@@ -618,10 +618,10 @@ After all runs and assignments are terminal and the final work-log entry is an
 `outcome`, seal or later reopen the local work cycle with:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   work-item complete wki_<id> --expected-thread-version <version> \
   --completed-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   work-item reopen wki_<id> --expected-thread-version <version> \
   --reopened-by operator
 ```
@@ -685,14 +685,11 @@ only for migration and interrupted-run cleanup; new configuration uses the
 `MAGIC_GLASS_BOX_` prefix and `io.magicglassbox` labels.
 
 Development uses RED-first tests, an 85% aggregate coverage floor with branch
-measurement enabled, and an 80% mutation kill-rate floor. The repeatable gates
-are:
+measurement enabled, and an 80% mutation kill-rate floor. Choose the gates
+that apply to the change and its release stage.
 
 ```console
 make quality
-make mutation-clean
-make mutation-work-planning
-make mutation-work-planning-execution
 make candidate-test
 make gate-test
 make integration-test
@@ -720,11 +717,13 @@ files on disk. The record holds content digests, so putting a named file back
 as it was lets the resume continue. The resume then exports the selected
 outcomes and enforces the floor as the clean target does, and it fails before
 that step if any selected mutant still has no result. Both focused gates
-enforce the same 80% kill floor. Full clean mutation campaigns are
-milestone/release evidence rather than per-PR GitHub jobs: their multi-hour
-runtime and memory profile are deliberately kept outside the fast `quality`
-check, but a milestone cannot close without the applicable mutation gate
-clearing the floor.
+enforce the same 80% kill floor.
+
+Follow the [mutation testing cadence](CONTRIBUTING.md#mutation-testing-cadence).
+Focus on changed behavior between milestones. At milestone closeout, run
+a clean campaign over the changed subsystems and affected dependencies.
+For a major release, run `make mutation-clean` with no filters. These campaigns
+run separately from the fast GitHub `quality` check.
 
 The M20B targets run two workers by default. On a larger host, set
 `WORK_PLANNING_EXECUTION_MUTATION_WORKERS`:
@@ -737,7 +736,7 @@ With the sister repository checked out beside this one, the repeatable live
 transport proof is:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_krab_transport.py
+PYTHONPATH=src python3.13 scripts/check_live_krab_transport.py
 ```
 
 Use `--krab-source /path/to/imitation-krab/src` for another checkout layout.
@@ -746,13 +745,15 @@ The network-isolation and gateway-carrier proof uses a local Python image and
 the real Docker executor:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_gateway.py \
+docker pull python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+PYTHONPATH=src python3.13 scripts/check_live_gateway.py \
   --allow-unenforced-worker-storage
-PYTHONPATH=src python3.11 scripts/check_live_provider_gateway.py \
+PYTHONPATH=src python3.13 scripts/check_live_provider_gateway.py \
   --allow-unenforced-worker-storage
 ```
 
-Use `--image` to select another local, volume-free image with Python installed.
+Use `--image` to select another local, volume-free image with Python 3.13 or
+newer installed.
 
 The quota-backed storage proof builds the checked-in runtime image and drives
 the complete durable lifecycle through the real local Docker daemon. It proves
@@ -761,7 +762,7 @@ and a hard-killed coordinator whose live lease is preserved before restart
 cleanup releases a labeled conservative upper bound:
 
 ```console
-docker build --tag magic-glass-box/runtime-proof:m19a3-dev \
+docker build --tag magic-glass-box/runtime-proof:py313 \
   --file docker/runtime-proof.Dockerfile .
 make live-worker-storage
 ```
@@ -770,11 +771,14 @@ The proof needs no credential and makes no provider request. See
 [docs/worker-storage.md](docs/worker-storage.md) for the authority and recovery
 contract.
 
-The M19B controller appliance has retained local packaging and identity proofs:
+Run the M19B packaging and identity proof on a native Linux host with a
+local rootful Docker engine. This disposable controller gets access to
+`/var/run/docker.sock`, which grants host authority. Use a trusted test host.
+Docker Desktop rewrites the mount sources and fails the identity check.
 
 ```console
 docker build --file docker/remote-runner-appliance.Dockerfile \
-  --tag magic-glass-box/remote-runner:m19b-dev .
+  --tag magic-glass-box/remote-runner:py313 .
 make live-remote-appliance
 ```
 
@@ -849,7 +853,7 @@ GitHub account, and an explicit acknowledgment; it leaves a merged pull request
 and proof branch as audit artifacts:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_github_provider.py \
+PYTHONPATH=src python3.13 scripts/check_live_github_provider.py \
   --gh-config-dir /absolute/private/gh-config \
   --repository owner/sacrificial-repository \
   --source-repository /absolute/clean/sacrificial-clone \
@@ -872,7 +876,7 @@ that a generated ignored dependency tree is excluded while the worker's
 retained file is captured, and Claude Code proves the second runtime seam:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_runtime_adapters.py --build \
+PYTHONPATH=src python3.13 scripts/check_live_runtime_adapters.py --build \
   --allow-unenforced-worker-storage
 ```
 
@@ -887,7 +891,7 @@ to the developer seat, runs a fresh review and full-suite gate on the child,
 and emits only suggested Git/PR commands:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_imitation_krab_beta.py \
+PYTHONPATH=src python3.13 scripts/check_live_imitation_krab_beta.py \
   --profile-dir /absolute/private/openai-profile \
   --repository /absolute/imitation-krab \
   --state-dir /absolute/private/short-beta-state \

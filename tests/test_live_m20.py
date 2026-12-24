@@ -11,6 +11,20 @@ from scripts import m20_proof_worker as worker
 
 
 class PlannerTests(unittest.TestCase):
+    def test_prepare_selects_the_python_313_image_or_an_explicit_override(self):
+        for extra, image in (
+            ([], "magic-glass-box/m20-proof:py313"),
+            (["--image", "worker:other"], "worker:other"),
+        ):
+            with (
+                self.subTest(image=image),
+                patch("sys.argv", ["proof", "prepare", "--state", "state", *extra]),
+                patch.object(proof, "prepare", return_value={}) as prepare,
+                patch("builtins.print"),
+            ):
+                proof.main()
+                prepare.assert_called_once_with(Path("state").absolute(), image)
+
     def test_refinement_names_the_missing_decision_and_cannot_produce_a_plan(self):
         incomplete = worker.assess({"acceptance_criteria": []})
         parsed = WorkReadinessAssessment.from_mapping(incomplete)

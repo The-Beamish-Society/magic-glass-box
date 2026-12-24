@@ -5,11 +5,11 @@ than a second source of truth. It combines one consistent local SQLite snapshot
 with an optional, explicitly non-atomic live view from Imitation Krab.
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   control-room show
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   control-room show --history-limit 100 --refresh-krab
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   control-room serve --host 127.0.0.1 --port 8766
 ```
 
@@ -261,12 +261,12 @@ opted in.
 Equivalent answer and successor commands are available without the browser:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   interaction answer int_<id> --response-item itm_<id> \
   --expected-version <version>
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   run retry run_<id> --expected-version <version> --requested-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   run reassign run_<id> --profile Reviewer --expected-version <version> \
   --requested-by operator
 ```

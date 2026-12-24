@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import unittest
+from contextlib import closing
 from unittest import mock
 
 from magic_glass_box.db import (
@@ -1092,7 +1093,8 @@ class WorkPlanningExecutionTests(PlanningExecutionFixture):
         self.assertEqual(cancelled["rulings"][-1]["decision"], "cancel")
         ruling_id = cancelled["rulings"][-1]["id"]
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(
                 sqlite3.IntegrityError,
                 "resolved work-planning rulings are immutable",

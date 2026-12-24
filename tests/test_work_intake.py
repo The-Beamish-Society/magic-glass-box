@@ -725,7 +725,7 @@ class WorkItemServiceImportTests(unittest.TestCase):
 
     def test_schema_forty_two_migrates_to_the_import_ledger_once(self) -> None:
         path = self.root / "schema-v42.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.executescript(SCHEMA_V42)
             connection.execute("PRAGMA user_version = 42")
         path.chmod(0o600)

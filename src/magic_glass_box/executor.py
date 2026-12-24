@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import binascii
 import json
+import math
 import os
 import re
 import selectors
@@ -44,6 +45,9 @@ from .gateway import (
 )
 from .runtime import RuntimeLaunch
 from .worker_storage_transport import (
+    DEFAULT_RUN_TIMEOUT_SECONDS,
+    WORKER_STORAGE_GRACE_SECONDS,
+    WORKER_STORAGE_TIMEOUT_ENV,
     WorkerStorageTransportError,
     replace_workspace_from_archive,
     write_workspace_archive,
@@ -56,7 +60,6 @@ CONTAINER_WORKER_TRANSPORT_EXECUTABLE = "/usr/local/bin/magic-glass-box-worker"
 CONTAINER_WORKER_STORAGE_ROOT = "/run/magic-glass-box-storage"
 MAX_DOCKER_OUTPUT_BYTES = 1024 * 1024
 MAX_DOCKER_LOG_BYTES = 24 * 1024 * 1024
-DEFAULT_RUN_TIMEOUT_SECONDS = 6 * 60 * 60
 MIN_MEMORY_BYTES = 64 * 1024 * 1024
 MAX_MEMORY_BYTES = 64 * 1024 * 1024 * 1024
 MIN_TMPFS_BYTES = 16 * 1024 * 1024
@@ -72,6 +75,7 @@ RUN_ID_LABEL = "io.magicglassbox.run-id"
 LEGACY_MANAGED_LABEL = "io.hexadecapus.managed"
 LEGACY_RUN_ID_LABEL = "io.hexadecapus.run-id"
 RESERVED_RUNTIME_ENVIRONMENT = {
+    WORKER_STORAGE_TIMEOUT_ENV,
     "CI",
     "HOME",
     "KRAB_TOKEN_FILE",
@@ -332,6 +336,7 @@ def build_sandbox_plan(
     gid: int,
     limits: DockerLimits | None = None,
     worker_storage: WorkerStorageAuthority | None = None,
+    run_timeout: float = DEFAULT_RUN_TIMEOUT_SECONDS,
 ) -> SandboxPlan:
     if (
         not isinstance(request.run_id, str)
@@ -522,6 +527,15 @@ def build_sandbox_plan(
         f"MAGIC_GLASS_BOX_RUN_ID={request.run_id}",
     ]
     if storage is not None:
+        if (
+            isinstance(run_timeout, bool)
+            or not isinstance(run_timeout, (int, float))
+            or not math.isfinite(run_timeout)
+            or run_timeout <= 0
+        ):
+            raise ExecutionError("agent run timeout must be positive and finite")
+        watchdog = run_timeout + WORKER_STORAGE_GRACE_SECONDS
+        args.extend(("--env", f"{WORKER_STORAGE_TIMEOUT_ENV}={watchdog}"))
         capability_position = args.index("--security-opt")
         args[capability_position:capability_position] = [
             "--cap-add",
@@ -715,6 +729,9 @@ class DockerExecutor:
             gid=self.gid,
             limits=self.limits,
             worker_storage=storage_authority,
+            run_timeout=getattr(
+                self.engine, "run_timeout", DEFAULT_RUN_TIMEOUT_SECONDS
+            ),
         )
         container_id = self.engine.create(plan)
         try:
@@ -881,9 +898,10 @@ class DockerCLI:
             if value is not None and (
                 isinstance(value, bool)
                 or not isinstance(value, (int, float))
+                or not math.isfinite(value)
                 or value <= 0
             ):
-                raise ExecutionError(f"{label} must be positive")
+                raise ExecutionError(f"{label} must be positive and finite")
         self.binary = Path(binary)
         self.runner = runner
         self.command_timeout = float(command_timeout)

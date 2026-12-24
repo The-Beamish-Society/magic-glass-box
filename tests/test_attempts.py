@@ -316,7 +316,7 @@ class RunAttemptTests(unittest.TestCase):
         )
         for event in events:
             self.assertEqual(set(event), {"sequence", "kind", "metadata", "created_at"})
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 connection.execute(
                     "UPDATE worker_storage_reservation_events "
@@ -408,7 +408,8 @@ class RunAttemptTests(unittest.TestCase):
             {pool["name"]: "revoked"},
         )
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"),
         ):
             connection.execute(

@@ -389,7 +389,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
             for _ in range(8)
         ]
         interaction_ids: list[str] = []
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             for index, run in enumerate(runs):
                 interaction_id = "int_" + f"{index + 100:032x}"
                 interaction_ids.append(interaction_id)
@@ -1145,7 +1145,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
                 created_by=self.user["id"],
             )
             run = self.create_run(self.automatic_policy())
-            with self.database.connect() as connection:
+            with closing(self.database.connect()) as connection, connection:
                 connection.execute(
                     "INSERT INTO run_provider_grants "
                     "(run_id, authority_name, provider_grant_id, created_at) "

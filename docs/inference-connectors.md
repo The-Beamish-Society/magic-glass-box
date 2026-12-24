@@ -38,15 +38,15 @@ provider grant to one exact connector deployment, route, scope fingerprint,
 semantic protocol, model, and set of limits:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   inference-connector register openai-personal \
   --spec examples/inference-connector-v2.json --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   provider connector-add openai-main \
   --policy examples/inference-grant-budgeted.json --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   inference-connector list
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   inference-connector show openai-personal
 ```
 
@@ -339,12 +339,12 @@ Install the optional connector dependency, then create a dedicated profile
 outside the source checkout and the MGB state directory:
 
 ```console
-python3.11 -m pip install '.[openai-connector]'
-PYTHONPATH=src python3.11 scripts/openai_chatgpt_connector.py \
+python3.13 -m pip install '.[openai-connector]'
+PYTHONPATH=src python3.13 scripts/openai_chatgpt_connector.py \
   login --profile-dir /absolute/private/openai-chatgpt-profile
-PYTHONPATH=src python3.11 scripts/openai_chatgpt_connector.py \
+PYTHONPATH=src python3.13 scripts/openai_chatgpt_connector.py \
   status --profile-dir /absolute/private/openai-chatgpt-profile
-PYTHONPATH=src python3.11 scripts/openai_chatgpt_connector.py \
+PYTHONPATH=src python3.13 scripts/openai_chatgpt_connector.py \
   models --profile-dir /absolute/private/openai-chatgpt-profile
 ```
 
@@ -425,7 +425,7 @@ For a disposable real-account proof after sign-in, first select a slug from
 `models`, then run exactly one explicitly opted-in attempt:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_openai_chatgpt.py \
+PYTHONPATH=src python3.13 scripts/check_live_openai_chatgpt.py \
   --profile-dir /absolute/private/openai-chatgpt-profile \
   --model MODEL_SLUG --build --max-invocations 6 --run-timeout 300 \
   --allow-unenforced-worker-storage \

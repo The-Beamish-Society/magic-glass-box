@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from jsonschema import Draft202012Validator
@@ -677,7 +678,7 @@ class DiscoveryConfigurationStorageTests(unittest.TestCase):
             )
 
     def test_schema_thirty_three_adds_discovery_without_rewriting_m12(self) -> None:
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             downgrade_workflow_policy_activation(connection)
             connection.executescript(
                 """

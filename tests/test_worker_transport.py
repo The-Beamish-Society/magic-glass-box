@@ -179,6 +179,37 @@ class FileGatewayClientTests(unittest.TestCase):
 
             self.assertEqual((directory / GATEWAY_RESPONSE_NAME).read_bytes(), prior)
 
+    def test_mailbox_reader_caps_the_read_and_refuses_hard_links(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "response"
+            path.write_bytes(b"abcd")
+            self.assertEqual(worker_api._read_file(path, 4), b"abcd")
+            path.write_bytes(b"abcdefgh")
+            reader = mock.Mock(wraps=io.BytesIO(path.read_bytes()))
+            with (
+                mock.patch.object(
+                    os, "fdopen", return_value=contextlib.nullcontext(reader)
+                ),
+                self.assertRaisesRegex(WorkerTransportError, "size limit"),
+            ):
+                worker_api._read_file(path, 4)
+            reader.read.assert_called_once_with(5)
+            (path.parent / "alias").hardlink_to(path)
+            with self.assertRaisesRegex(WorkerTransportError, "unsafe file"):
+                worker_api._read_file(path, 8)
+
+    def test_strict_json_bounds_apply_to_encoded_bytes(self) -> None:
+        raw = '"é"'.encode()
+        self.assertEqual(_strict_json(raw, subject="reply", limit=len(raw)), "é")
+        with self.assertRaisesRegex(WorkerTransportError, "size limit"):
+            _strict_json(raw, subject="reply", limit=len(raw) - 1)
+        for invalid in (b'{"x":1,"x":2}', b"NaN", b'"\xff"'):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(WorkerTransportError, "invalid JSON"),
+            ):
+                _strict_json(invalid, subject="reply", limit=64)
+
     def test_strict_json_rejects_nonfinite_exponent_numbers(self) -> None:
         for raw in (b'{"value":1e999}', b'{"value":-1e999}'):
             with (
@@ -1277,8 +1308,11 @@ class WorkerBoundaryTests(unittest.TestCase):
                 (self.root / worker_api.WORKER_STORAGE_STATUS_NAME).touch()
             return value
 
-        with mock.patch.object(
-            worker_api, "_read_worker_gateway_commit", side_effect=next_frame
+        with (
+            mock.patch.object(
+                worker_api, "_read_worker_gateway_commit", side_effect=next_frame
+            ),
+            mock.patch.object(worker_api, "_storage_poll", side_effect=[None] * 5),
         ):
             worker_api._relay_worker_gateway_requests(
                 output, control_root=self.root, gateway_root=self.root

@@ -242,6 +242,31 @@ class SandboxPlanTests(unittest.TestCase):
             worker_storage=authority,
         )
 
+        quick = build_sandbox_plan(
+            request,
+            DockerImage(IMAGE_ID, ()),
+            uid=os.getuid(),
+            gid=os.getgid(),
+            worker_storage=authority,
+            run_timeout=0.5,
+        )
+        flag = quick.create_args.index("MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS=60.5")
+        self.assertEqual(quick.create_args[flag - 1], "--env")
+        self.assertIn("MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS=21660", plan.create_args)
+        for invalid in (True, 0, -1, "1", float("inf"), float("nan")):
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(ExecutionError, "agent run timeout"),
+            ):
+                build_sandbox_plan(
+                    request,
+                    DockerImage(IMAGE_ID, ()),
+                    uid=os.getuid(),
+                    gid=os.getgid(),
+                    worker_storage=authority,
+                    run_timeout=invalid,  # type: ignore[arg-type]
+                )
+
         joined = "\n".join(plan.create_args)
         self.assertNotIn(str(self.workspace.resolve()), joined)
         self.assertNotIn(str(request.gateway_directory.resolve()), joined)
@@ -639,7 +664,7 @@ class SandboxPlanTests(unittest.TestCase):
 
     def test_runtime_environment_cannot_override_sandbox_policy(self) -> None:
         base = self.request(credential_names=(), credential_files={})
-        for name in ("HOME", "TMPDIR"):
+        for name in ("HOME", "TMPDIR", "MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS"):
             request = SandboxRequest(
                 run_id=base.run_id,
                 profile=base.profile,
@@ -1146,6 +1171,7 @@ class DockerExecutorTests(unittest.TestCase):
             gid=os.getgid(),
             storage_admission=admission,
         )
+        self.engine.run_timeout = 43200.5
         result = admitted.execute(writable)
         admission.assert_called_once_with(writable)
         assert result.worker_storage_evidence is not None
@@ -1153,6 +1179,9 @@ class DockerExecutorTests(unittest.TestCase):
             value for operation, value in self.engine.calls if operation == "create"
         )
         assert isinstance(admitted_plan, SandboxPlan)
+        self.assertIn(
+            "MAGIC_GLASS_BOX_STORAGE_TIMEOUT_SECONDS=43260.5", admitted_plan.create_args
+        )
         storage_plan = admitted_plan.worker_storage
         assert storage_plan is not None
         self.assertEqual(
@@ -1578,7 +1607,7 @@ class DockerCLITests(unittest.TestCase):
             DockerCLI(runner=self.runner)
         with self.assertRaisesRegex(ExecutionError, "absolute"):
             DockerCLI(binary=Path("docker"), runner=self.runner)
-        for timeout in (0, -1, True, "30"):
+        for timeout in (0, -1, True, "30", float("inf"), float("nan")):
             with (
                 self.subTest(timeout=timeout),
                 self.assertRaisesRegex(ExecutionError, "timeout must be positive"),

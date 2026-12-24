@@ -196,7 +196,7 @@ The destructive proof harness requires an exact clean clone, base revision,
 repository, account, branch namespace, and explicit acknowledgment:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_github_provider.py \
+PYTHONPATH=src python3.13 scripts/check_live_github_provider.py \
   --gh-config-dir /absolute/private/gh-config \
   --repository owner/sacrificial-repository \
   --source-repository /absolute/clean/sacrificial-clone \

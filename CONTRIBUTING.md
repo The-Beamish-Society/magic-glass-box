@@ -74,43 +74,58 @@ percentages remain useful review signals, but they are not silently promoted
 into a different release policy; low-risk diagnostics and high-risk authority
 boundaries do not become equivalent merely because they occupy one module.
 
-Run mutation testing before merging a substantial behavior change:
+## Mutation testing cadence
+
+Choose the scope before running Mutmut. **Clean** means starting from a
+fresh generated workspace. A focused campaign can be clean.
+
+| When | Required scope |
+| --- | --- |
+| Substantial behavior changes, checkpoints, and review fixes | Before merge, focus on the changed behavior and the authority checks it affects. |
+| Milestone closeout | Run a clean campaign over the changed subsystems and their affected dependencies, including relevant shared code outside the diff. |
+| Major release | Run `make mutation-clean` across the whole package with no target or test filters. |
+
+For example, a change to who may approve a plan needs focused mutation tests
+of the decision. At milestone closeout, include the storage and producer
+admission paths that enforce it.
+
+Use a matching target such as `make mutation-work-planning` or
+`make mutation-work-planning-execution` when it covers the required scope.
+For a clean run over specific modules, set `MGB_MUTMUT_ONLY` for that
+command only. This example selects the planning view and CLI.
 
 ```console
-make mutation
+MGB_MUTMUT_ONLY=src/magic_glass_box/planning_view.py:src/magic_glass_box/planning_cli.py make mutation-clean
 ```
 
-For the final end-of-phase gate, start from a fresh generated workspace:
+The ordinary `make mutation` reuses generated state for iteration.
 
-```console
-make mutation-clean
-```
+Record the measured commit, campaign inputs, selected targets, any test
+filters, and the complete outcome counts. Resume only with unchanged inputs
+and selection. A changed test, helper, or other campaign input requires a
+fresh run for the applicable scope. A focused score describes only its
+selection.
 
-The clean target removes only ignored Mutmut output and Python bytecode caches
-before running the same score gate. This prevents covered-line discovery from
-observing stale transformed modules after source layout changes; the ordinary
-target remains useful for faster iteration.
-
-Mutmut is limited to source lines exercised by tests. Its exported result must
-have a literal kill rate of at least **80%**: `killed / total`. Untested,
-skipped, suspicious, timed-out, and surviving mutants therefore lower the
-score. Equivalent mutants should be documented and excluded narrowly in code;
-do not weaken the project-wide threshold.
+Mutmut generates mutants on covered source lines. Every required campaign
+must finish and kill at least **80%** of all selected mutants
+(`killed / total`). Untested, skipped, suspicious, timed-out, and surviving
+mutants count against the score. Document equivalent mutants and exclude
+them narrowly in code.
 
 ## End-of-phase review gate
 
-A milestone is not complete when its implementation first goes green. At the
-end of each phase:
-
-1. Run the quality, clean-mutation, and applicable live-proof gates.
-2. Freeze the candidate at one exact Git commit.
-3. Have an independent reviewer inspect the whole milestone scope at that
-   commit, including its architecture, security boundaries, failure behavior,
-   and tests.
-4. Treat unresolved severity 0 or severity 1 findings as release blockers.
+1. Pin the candidate to one Git commit. Run quality, focused mutation, and
+   applicable live proofs on that commit.
+2. Have an independent reviewer inspect the whole milestone scope, including
+   architecture, security boundaries, failure behavior, and tests.
+3. Treat unresolved severity 0 or severity 1 findings as release blockers.
    Record any deliberately accepted lower-severity findings and their rationale.
-5. Start fixes with a RED regression test, rerun the affected gates, and review
-   the resulting commit again before marking the milestone complete.
+4. Start fixes with a RED regression test, rerun the affected gates, and
+   review the resulting commit again.
+5. Run the applicable clean campaign on the final candidate after review
+   and remediation where possible. If a review gate needs the result, run
+   it before that gate. Verify the evidence still matches the candidate
+   before closing the milestone or release.
 
 Review working notes belong in the ignored `docs/internal/` directory. The
 tracked product and contributor documentation must still contain every durable

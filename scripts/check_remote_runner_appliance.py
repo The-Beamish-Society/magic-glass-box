@@ -5,11 +5,14 @@ import argparse
 import json
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+
+DOCKER_SOCKET = Path("/var/run/docker.sock")
 
 
 class ProofError(RuntimeError):
@@ -144,16 +147,27 @@ def write_config_volume(image: str, volume: str, config: bytes) -> None:
 
 
 def prove(image: str) -> dict[str, object]:
+    try:
+        socket = DOCKER_SOCKET.stat()
+    except OSError as exc:
+        raise ProofError("Docker socket is unavailable") from exc
+    if not stat.S_ISSOCK(socket.st_mode) or not 0 <= socket.st_gid <= 2**31 - 1:
+        raise ProofError("Docker socket or group is invalid")
     suffix = secrets.token_hex(8)
     container = f"mgb-appliance-proof-{suffix}"
     config_volume = f"mgb-appliance-config-{suffix}"
-    state_directory = Path(
+    # The controller owns only the child. Keep the parent caller-owned so
+    # cleanup can remove that child even under a sticky /tmp.
+    proof_root = Path(
         tempfile.mkdtemp(prefix=f"mgb-appliance-state-{suffix}-")
     ).resolve()
-    state_directory.chmod(0o700)
+    state_directory = proof_root / "state"
     created = False
+    initialization_started = False
+    completed = False
     volumes: list[str] = []
     try:
+        state_directory.mkdir(mode=0o700)
         metadata = exact_json(
             docker(["image", "inspect", image]), subject="image inspection"
         )
@@ -175,6 +189,7 @@ def prove(image: str) -> dict[str, object]:
 
         docker(["volume", "create", config_volume])
         volumes.append(config_volume)
+        initialization_started = True
         initialize_state_directory(image, state_directory)
         docker(
             [
@@ -191,7 +206,7 @@ def prove(image: str) -> dict[str, object]:
                 "--user",
                 "65532:65532",
                 "--group-add",
-                "0",
+                str(socket.st_gid),
                 "--cpus",
                 "2.000",
                 "--memory",
@@ -207,7 +222,7 @@ def prove(image: str) -> dict[str, object]:
                 "--mount",
                 f"type=bind,src={state_directory},dst={state_directory}",
                 "--mount",
-                "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
+                f"type=bind,src={DOCKER_SOCKET},dst=/var/run/docker.sock",
                 image,
             ]
         )
@@ -299,8 +314,14 @@ def prove(image: str) -> dict[str, object]:
         )
         if not isinstance(deployment, dict):
             raise ProofError("appliance deployment inspection is invalid")
-        if deployment["state_identity"] != state_identity:
+        if deployment.get("state_identity") != state_identity:
             raise ProofError("runner state identity does not match")
+        if not all(
+            isinstance(deployment.get(key), str) and deployment[key]
+            for key in ("deployment_sha256", "engine_mode", "inspection_sha256")
+        ):
+            raise ProofError("appliance deployment inspection is invalid")
+        completed = True
         return {
             "controller_image_id": controller_image_id,
             "deployment_sha256": deployment["deployment_sha256"],
@@ -311,52 +332,61 @@ def prove(image: str) -> dict[str, object]:
             "runtime_user": "65532:65532",
             "status": "passed",
         }
+    except OSError as exc:
+        raise ProofError("appliance proof filesystem operation failed") from exc
     finally:
+        failures: list[str] = []
+
+        def cleanup(label: str, *arguments: str) -> None:
+            try:
+                subprocess.run(  # noqa: S603 - fixed commands on proof-owned resources.
+                    [docker_executable(), *arguments],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=True,
+                    timeout=30,
+                )
+            except (OSError, subprocess.SubprocessError, ProofError):
+                failures.append(label)
+
         if created:
-            subprocess.run(  # noqa: S603 - exact proof-owned container only.
-                [docker_executable(), "rm", "--force", container],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=30,
+            cleanup(container, "rm", "--force", container)
+        for volume in volumes:
+            cleanup(volume, "volume", "rm", volume)
+        if initialization_started:
+            cleanup(
+                "state marker",
+                "run",
+                "--rm",
+                "--user",
+                "0:0",
+                "--network",
+                "none",
+                "--entrypoint",
+                "/usr/local/bin/python",
+                "--mount",
+                f"type=bind,src={state_directory},dst=/state",
+                image,
+                "-c",
+                "import os; os.unlink('/state/.initialized')",
             )
-        for volume in reversed(volumes):
-            subprocess.run(  # noqa: S603 - exact proof-owned volumes only.
-                [docker_executable(), "volume", "rm", volume],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=30,
-            )
-        if state_directory.exists():
-            subprocess.run(  # noqa: S603 - exact proof-owned state only.
-                [
-                    docker_executable(),
-                    "run",
-                    "--rm",
-                    "--user",
-                    "0:0",
-                    "--network",
-                    "none",
-                    "--entrypoint",
-                    "/usr/local/bin/python",
-                    "--mount",
-                    f"type=bind,src={state_directory},dst=/state",
-                    image,
-                    "-c",
-                    "import os; os.unlink('/state/.initialized')",
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
-                timeout=30,
-            )
-            state_directory.rmdir()
+        for directory in (state_directory, proof_root):
+            try:
+                directory.rmdir()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                failures.append(str(directory))
+        if failures:
+            message = "appliance cleanup failed for " + ", ".join(failures)
+            if completed:
+                raise ProofError(message)
+            print(message, file=sys.stderr)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--image", default="magic-glass-box/remote-runner:m19b-dev")
+    parser.add_argument("--image", default="magic-glass-box/remote-runner:py313")
     args = parser.parse_args(argv)
     try:
         result = prove(args.image)

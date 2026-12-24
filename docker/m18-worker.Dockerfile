@@ -1,5 +1,7 @@
-ARG RUNTIME_PROOF_IMAGE=magic-glass-box/runtime-proof:m18r13-14582ae
+ARG RUNTIME_PROOF_IMAGE=magic-glass-box/runtime-proof:py313
 FROM ${RUNTIME_PROOF_IMAGE}
+
+RUN python3 -c 'import sys; sys.version_info[:2] == (3, 13) or sys.exit(sys.version)'
 
 RUN python3 -m venv /opt/mgb-worker-tools \
     && /opt/mgb-worker-tools/bin/pip install --no-cache-dir \

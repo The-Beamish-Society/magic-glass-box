@@ -4,6 +4,7 @@ import os
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest import mock
 
@@ -748,7 +749,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
     def test_schema_fifty_seven_migrates_once_and_preserves_prior_state(self) -> None:
         legacy_path = Path(self.temporary.name) / "schema-v56.db"
         timestamp = "2026-12-02T12:00:00.000000+00:00"
-        with sqlite3.connect(legacy_path) as connection:
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
             connection.executescript(SCHEMA_V56)
             connection.execute(
                 "INSERT INTO users "
@@ -815,7 +816,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
         self.assertEqual(first["counts"]["work_items"], 1)
         self.assertEqual(first["counts"]["work_threads"], 1)
         self.assertEqual(first["counts"]["work_planning_selections"], 0)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             tables = {
                 row[0]
                 for row in connection.execute(
@@ -939,7 +940,8 @@ class WorkPlanningStorageTests(unittest.TestCase):
             )
 
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "identity is immutable"),
         ):
             connection.execute(
@@ -1055,7 +1057,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 idempotency_key="no-gateway-planner-selection",
             )
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE agent_profiles SET active = 0 WHERE name = 'Producer'"
             )
@@ -1625,7 +1627,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
             recorded_by=self.operator["id"],
         )
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             for statement, target, message in (
                 (
                     "UPDATE work_readiness_assessments "
@@ -2083,7 +2085,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
 
     def test_completed_work_thread_makes_the_selection_stale(self) -> None:
         selected = self.select()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE work_threads SET state = 'completed', completed_at = ? "
                 "WHERE id = ?",
@@ -2161,7 +2163,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
     def test_author_attempt_must_be_running_at_the_selected_source(self) -> None:
         selected = self.select()
         run, attempt = self.planner_attempt(selected)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE run_attempts SET source_revision = ? WHERE id = ?",
                 ("b" * 40, attempt["id"]),
@@ -2175,7 +2177,7 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 expected_selection_version=2,
             )
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE run_attempts SET source_revision = ?, state = 'preparing' "
                 "WHERE id = ?",

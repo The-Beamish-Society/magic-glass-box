@@ -10,7 +10,7 @@ from scripts.check_live_gateway import RUN_ID, ProofControl, _assert_proof, pars
 class LiveGatewayProofContractTests(unittest.TestCase):
     def test_parser_defaults_and_accepts_explicit_overrides(self) -> None:
         defaults = parse_args([])
-        self.assertEqual(defaults.image, "python:3.12-slim")
+        self.assertRegex(defaults.image, r"^python:3[.]13-slim@sha256:[a-f0-9]{64}$")
         self.assertEqual(defaults.docker_timeout, 60.0)
 
         overridden = parse_args(["--image", "proof:test", "--docker-timeout", "12.5"])

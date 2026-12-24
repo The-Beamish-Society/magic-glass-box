@@ -13,11 +13,21 @@ An attestation is valid only when all of these conditions hold:
   the recorded campaign input; and
 - every tracked change after the campaign commit is outside that input set.
 
+## M20.5 Python runtime
+
+Use the [review fixes and verification](m20-5-remediation.md) to check
+the current M20.5 inputs, runtime proofs and expanded focused mutation
+campaign at `7773656c`. The [original verification](m20-5-runtime.md)
+applies to `1275bb2e` before the worker and appliance fixes.
+
 ## M20 integrated review
 
 For the repaired checkout, see the [remediation evidence](m20-remediation.md).
-Its short replay covers the affected behavior. Its [combined check](m20-remediation.md#check-both-records-from-the-repaired-checkout)
-verifies the focused results and reconstructs the original input manifest.
+Run its [combined check](m20-remediation.md#check-both-records-from-the-repaired-checkout)
+at `20f2b498` or its identical merge tree at `0d5f05b`. It verifies the
+focused results and reconstructs the original input manifest. The cadence
+update changed the copied roadmap, so a later checkout will report an input
+mismatch even if the application code is unchanged.
 The direct comparison below is for the original inputs at `b0f4f836` and
 will report a mismatch after the repair.
 

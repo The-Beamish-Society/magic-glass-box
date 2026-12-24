@@ -17,10 +17,20 @@ from scripts.check_live_openai_chatgpt import (
     _serialize_sandbox_plans,
     _session_secrets,
     _verified_failure_diagnostic,
+    parse_args,
 )
 
 
 class LiveOpenAIChatGPTProofContractTests(unittest.TestCase):
+    def test_proof_runtime_defaults_to_python_313_and_accepts_an_override(self) -> None:
+        required = ["--profile-dir", "/private/profile", "--model", "model"]
+        self.assertEqual(
+            parse_args(required).image, "magic-glass-box/runtime-proof:py313"
+        )
+        self.assertEqual(
+            parse_args([*required, "--image", "runtime:other"]).image, "runtime:other"
+        )
+
     def test_live_proof_uses_v2_with_a_five_dollar_hard_ceiling(self) -> None:
         self.assertEqual(BUDGET_CEILING_MICROUSD, 5_000_000)
         connector = _connector_spec(

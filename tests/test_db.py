@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -180,7 +181,7 @@ class DatabaseTests(unittest.TestCase):
             ],
             [(1, None, 7), (2, 7, 8), (3, 8, 9)],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 connection.execute(
                     "UPDATE krab_instance_contract_events "
@@ -296,7 +297,7 @@ class DatabaseTests(unittest.TestCase):
             (selected["schema_contract"], selected["contract_version"]),
             (9, 3),
         )
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             self.assertIsNone(connection.execute("PRAGMA foreign_key_check").fetchone())
             self.assertEqual(
                 connection.execute(
@@ -441,6 +442,53 @@ class DatabaseTests(unittest.TestCase):
         finally:
             lock.rollback()
             lock.close()
+
+    def test_migration_restores_foreign_key_mode_on_success_and_failure(self) -> None:
+        for enabled in (0, 1):
+            for version in (SCHEMA_VERSION, SCHEMA_VERSION + 1):
+                with (
+                    self.subTest(enabled=enabled, version=version),
+                    closing(sqlite3.connect(":memory:")) as connection,
+                ):
+                    connection.execute(f"PRAGMA foreign_keys = {enabled}")
+                    connection.execute(f"PRAGMA user_version = {version}")
+                    if version > SCHEMA_VERSION:
+                        with self.assertRaisesRegex(StorageError, "newer"):
+                            Database._migrate(connection, SCHEMA_VERSION - 1)
+                    else:
+                        Database._migrate(connection, SCHEMA_VERSION - 1)
+                    self.assertFalse(connection.in_transaction)
+                    self.assertEqual(
+                        connection.execute("PRAGMA foreign_keys").fetchone()[0], enabled
+                    )
+
+    def test_database_setup_retries_only_locked_until_the_deadline(self) -> None:
+        for reason, times, attempts in (
+            ("database is LOCKED", [10.0, 14.99, 15.0], 2),
+            ("disk I/O error", [10.0], 1),
+        ):
+            connection = mock.Mock(spec=sqlite3.Connection)
+            failures = [sqlite3.OperationalError(reason)] * attempts
+
+            def configure(statement: str, pending=failures) -> None:
+                if statement == "PRAGMA synchronous = FULL" and pending:
+                    raise pending.pop()
+
+            connection.execute.side_effect = configure
+            with (
+                self.subTest(reason=reason),
+                mock.patch(
+                    "magic_glass_box.storage.core.sqlite3.connect",
+                    return_value=connection,
+                ),
+                mock.patch("magic_glass_box.storage.core.time") as clock,
+            ):
+                clock.monotonic.side_effect = times
+                with self.assertRaisesRegex(StorageError, "cannot open database"):
+                    self.database.connect()
+                self.assertEqual(failures, [])
+                self.assertEqual(clock.sleep.call_count, attempts - 1)
+                connection.close.assert_called_once_with()
 
     def test_stale_migration_version_is_rechecked_under_exclusive_lock(self) -> None:
         connection = sqlite3.connect(self.database.path)
@@ -1174,7 +1222,7 @@ class DatabaseTests(unittest.TestCase):
             expires_at=None,
             created_by=self.user["id"],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active = 0 WHERE id = ?", (self.user["id"],)
             )

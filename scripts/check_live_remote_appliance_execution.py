@@ -1007,9 +1007,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--administrative-host", default="forge")
     parser.add_argument(
         "--controller-image",
-        default="magic-glass-box/remote-runner:m19b4-dev",
+        default="magic-glass-box/remote-runner:py313",
     )
-    parser.add_argument("--proof-image", default="magic-glass-box/m15-proof:m19b4-dev")
+    parser.add_argument("--proof-image", default="magic-glass-box/m15-proof:py313")
     parser.add_argument(
         "--engine-mode",
         choices=("rootless", "host_authority"),

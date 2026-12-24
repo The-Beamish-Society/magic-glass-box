@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 from magic_glass_box.advisory import (
@@ -892,7 +893,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
                 "advisory.completed",
             ],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             gate_rows = connection.execute(
                 "SELECT COUNT(*) FROM integration_gate_policies WHERE candidate_id = ?",
                 (self.candidate["id"],),
@@ -1387,7 +1388,8 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         with self.assertRaises(ConflictError):
             self.create_role_run(cancelled, "blind_review", "reviewer_two")
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaises(sqlite3.IntegrityError),
         ):
             connection.execute(
@@ -1812,7 +1814,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         )
 
     def test_schema_thirty_seven_adds_advisory_ledger_once(self) -> None:
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             downgrade_workflow_policy_activation(connection)
             connection.executescript(
                 """
@@ -1836,7 +1838,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         self.assertEqual(SCHEMA_VERSION, 59)
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             tables = {
                 row[0]
                 for row in connection.execute(
@@ -1858,7 +1860,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
 
     def test_schema_thirty_eight_adds_advisory_supervisor_binding_once(self) -> None:
         legacy_path = self.root / "schema-v37.db"
-        with sqlite3.connect(legacy_path) as connection:
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
             connection.executescript(SCHEMA_V37)
             connection.execute("PRAGMA user_version = 37")
         legacy_path.chmod(0o600)
@@ -1869,7 +1871,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             columns = {
                 row[1]
                 for row in connection.execute("PRAGMA table_info(supervisor_actions)")

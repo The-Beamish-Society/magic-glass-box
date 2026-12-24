@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 from magic_glass_box.db import Database
@@ -226,7 +227,7 @@ class DestructiveReplacementRecoveryTests(unittest.TestCase):
         worker.communicate(timeout=5)
         self.assertNotEqual(worker.returncode, 0)
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE run_attempts SET lease_expires_at = ? WHERE id = ?",
                 ("2000-01-01T00:00:00.000000+00:00", running["id"]),

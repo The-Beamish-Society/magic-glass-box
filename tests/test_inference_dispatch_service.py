@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -415,7 +416,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
         self.control.invoke_provider(
             run["id"], grant_name="example-main", request={"input": "count me"}
         )
-        with sqlite3.connect(self.database.path) as connection:
+        with closing(sqlite3.connect(self.database.path)) as connection, connection:
             downgrade_workflow_policy_activation(connection)
             connection.executescript(
                 """
@@ -721,7 +722,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             run["id"], grant_name="budget-main", request={"input": "bounded"}
         )
         statements: list[str] = []
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.set_trace_callback(statements.append)
             budgets = ControlRoom._provider_budgets(connection, [run["id"]])
             connection.set_trace_callback(None)
@@ -879,7 +880,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
 
         invocation = self.database.list_provider_invocations(run["id"])[-1]
         attempt = self.database.get_run(run["id"])["attempts"][-1]
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 self.database._failure_class_from_provider_ledger(
                     connection, run["id"]
@@ -1138,7 +1139,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             [(item["outcome"], item["error_code"]) for item in invocations],
             [("failed", "connector_unavailable")],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             active = connection.execute(
                 "SELECT COUNT(*) FROM provider_dispatch_reservations"
             ).fetchone()[0]
@@ -1687,7 +1688,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             [(item["outcome"], item["error_code"]) for item in invocations],
             [("dispatching", None)],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             reservations = connection.execute(
                 "SELECT COUNT(*) FROM provider_dispatch_reservations"
             ).fetchone()[0]
@@ -1810,7 +1811,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             )
         pending = self.database.list_provider_invocations(run["id"])[0]
         attempt = self.database.get_run(run["id"])["attempts"][-1]
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE run_attempts SET lease_expires_at = ? WHERE id = ?",
                 (pending["started_at"], attempt["id"]),
@@ -1852,7 +1853,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             expires_at=(datetime.now(UTC) + timedelta(days=1)).isoformat(),
             created_by=self.user["id"],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO run_provider_grants "
                 "(run_id, authority_name, provider_grant_id, created_at) "
@@ -1889,7 +1890,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             expires_at=None,
             created_by=self.user["id"],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO run_provider_grants "
                 "(run_id, authority_name, provider_grant_id, created_at) "
@@ -1902,7 +1903,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             )
         invocation_id = self.database.list_provider_invocations(run["id"])[0]["id"]
 
-        with sqlite3.connect(self.database.path) as connection:
+        with closing(sqlite3.connect(self.database.path)) as connection, connection:
             downgrade_workflow_policy_activation(connection)
             connection.executescript(
                 """

@@ -539,7 +539,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self.assertEqual(counts["workflow_configurations"], 1)
         self.assertEqual(counts["workflow_configuration_versions"], 1)
         self.assertEqual(counts["workflow_configuration_role_bindings"], 2)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             columns = {
                 row["name"]
                 for row in connection.execute(
@@ -1013,7 +1013,7 @@ class WorkflowStorageTests(unittest.TestCase):
             "roles": roles,
         }
         now = self.database.now()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO workflow_template_definitions "
                 "(id, template_key, version, schema_version, definition_json, "
@@ -1489,7 +1489,7 @@ class WorkflowStorageTests(unittest.TestCase):
         execution = self.start()
         expected_configuration = dict(configuration)
 
-        with sqlite3.connect(self.database.path) as connection:
+        with closing(sqlite3.connect(self.database.path)) as connection, connection:
             connection.executescript(
                 """
                 PRAGMA foreign_keys = OFF;
@@ -1588,7 +1588,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_schema_thirty_nine_adds_workflow_scope_binding_once(self) -> None:
         legacy_path = Path(self.temporary.name) / "schema-v38.db"
-        with sqlite3.connect(legacy_path) as connection:
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
             connection.executescript(SCHEMA_V38)
             connection.execute("PRAGMA user_version = 38")
         legacy_path.chmod(0o600)
@@ -1599,7 +1599,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             tables = {
                 row[0]
                 for row in connection.execute(
@@ -1624,7 +1624,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_schema_forty_adds_workflow_scope_review_once(self) -> None:
         legacy_path = Path(self.temporary.name) / "schema-v39.db"
-        with sqlite3.connect(legacy_path) as connection:
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
             connection.executescript(SCHEMA_V39)
             connection.execute("PRAGMA user_version = 39")
         legacy_path.chmod(0o600)
@@ -1635,7 +1635,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             tables = {
                 row[0]
                 for row in connection.execute(
@@ -1660,7 +1660,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_schema_thirty_migrates_schema_twenty_seven_once(self) -> None:
         path = Path(self.temporary.name) / "schema-27.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.executescript(SCHEMA[: SCHEMA.index(WORKFLOW_TEMPLATE_SCHEMA)])
             connection.execute("PRAGMA user_version = 27")
         path.chmod(0o600)
@@ -1679,7 +1679,7 @@ class WorkflowStorageTests(unittest.TestCase):
 
     def test_schema_thirty_one_adds_correction_chain_authority_once(self) -> None:
         path = Path(self.temporary.name) / "schema-30.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.executescript(
                 SCHEMA[: SCHEMA.index(WORKFLOW_LANDING_CHAIN_SCHEMA)]
             )
@@ -1693,7 +1693,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
         self.assertEqual(repeated, first)
         self.assertEqual(first["counts"]["workflow_landing_chains"], 0)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             event_schema = connection.execute(
                 "SELECT sql FROM sqlite_schema WHERE type = 'table' "
                 "AND name = 'integration_queue_events'"
@@ -1704,7 +1704,7 @@ class WorkflowStorageTests(unittest.TestCase):
         self,
     ) -> None:
         path = Path(self.temporary.name) / "schema-28.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             connection.executescript(SCHEMA[: SCHEMA.index(WORKFLOW_DIRECTOR_SCHEMA)])
             connection.execute("PRAGMA user_version = 28")
         path.chmod(0o600)
@@ -1801,7 +1801,7 @@ class WorkflowStorageTests(unittest.TestCase):
         }
         request_json = canonical_json(request)
         now = historical.now()
-        with historical.connect() as connection:
+        with closing(historical.connect()) as connection, connection:
             thread = connection.execute(
                 "SELECT id FROM work_threads WHERE work_item_id = ?",
                 (item["id"],),
@@ -1882,7 +1882,7 @@ class WorkflowStorageTests(unittest.TestCase):
                     }
                 ),
             )
-        with historical.connect() as connection:
+        with closing(historical.connect()) as connection, connection:
             run_id = connection.execute("SELECT id FROM runs").fetchone()["id"]
             now = historical.now()
             connection.execute(
@@ -1976,7 +1976,7 @@ class WorkflowStorageTests(unittest.TestCase):
             idempotency_key="schema-29-progress",
         )
 
-        with sqlite3.connect(self.database.path) as connection:
+        with closing(sqlite3.connect(self.database.path)) as connection, connection:
             connection.executescript(
                 """
                 PRAGMA foreign_keys = OFF;

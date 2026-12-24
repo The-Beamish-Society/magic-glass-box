@@ -231,7 +231,7 @@ class InteractionDatabaseTests(unittest.TestCase):
     ) -> None:
         run = self.running_run()
         interaction = self.open_interaction(run)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active = 0 WHERE id = ?", (self.reviewer["id"],)
             )
@@ -511,7 +511,7 @@ class InteractionDatabaseTests(unittest.TestCase):
         self,
     ) -> None:
         run = self.running_run()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             for index in range(300):
                 interaction_id = "int_" + f"{index:032x}"
                 request_item_id = "itm_" + f"{index:032x}"

@@ -46,6 +46,9 @@ from .gateway import (
 )
 from .inference import MAX_PROVIDER_RETRY_AFTER_SECONDS
 from .worker_storage_transport import (
+    DEFAULT_RUN_TIMEOUT_SECONDS,
+    WORKER_STORAGE_GRACE_SECONDS,
+    WORKER_STORAGE_TIMEOUT_ENV,
     WorkerStorageTransportError,
     extract_workspace_archive,
     write_workspace_archive,
@@ -248,12 +251,33 @@ def _read_storage_status(control_root: Path) -> int:
     return exit_code
 
 
+def _storage_timeout() -> float:
+    raw = os.environ.get(WORKER_STORAGE_TIMEOUT_ENV)
+    if raw is None:
+        return DEFAULT_RUN_TIMEOUT_SECONDS + WORKER_STORAGE_GRACE_SECONDS
+    try:
+        seconds = float(raw)
+    except ValueError as exc:
+        raise WorkerTransportError("worker storage timeout is invalid") from exc
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise WorkerTransportError("worker storage timeout is invalid")
+    return seconds
+
+
+def _storage_poll(deadline: float, phase: str) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise WorkerTransportError(f"worker storage timed out waiting for {phase}")
+    time.sleep(min(WORKER_STORAGE_POLL_SECONDS, remaining))
+
+
 def _await_worker_storage(*, control_root: Path = WORKER_STORAGE_CONTROL_ROOT) -> int:
+    deadline = time.monotonic() + _storage_timeout()
     while True:
         try:
             return _read_storage_status(control_root)
         except FileNotFoundError:
-            time.sleep(WORKER_STORAGE_POLL_SECONDS)
+            _storage_poll(deadline, "status")
 
 
 def _export_worker_storage(
@@ -487,8 +511,10 @@ def _supervise_worker_storage(
     ):
         raise WorkerTransportError("worker storage identity is invalid")
     control = _storage_directory(control_root, label="worker storage control root")
+    timeout = _storage_timeout()
+    deadline = time.monotonic() + timeout
     while not (control / WORKER_STORAGE_SEED_NAME).exists():
-        time.sleep(WORKER_STORAGE_POLL_SECONDS)
+        _storage_poll(deadline, "seed")
     try:
         completed = subprocess.run(  # noqa: S603 - operator-pinned runtime command
             command,
@@ -497,7 +523,11 @@ def _supervise_worker_storage(
             check=False,
             start_new_session=True,
             preexec_fn=lambda: _drop_worker_identity(uid, gid),
+            timeout=timeout,
         )
+    except subprocess.TimeoutExpired as exc:
+        _stop_worker_processes(uid)
+        raise WorkerTransportError("worker storage command timed out") from exc
     except OSError as exc:
         raise WorkerTransportError("worker storage command could not start") from exc
     _stop_worker_processes(uid)
@@ -511,8 +541,9 @@ def _supervise_worker_storage(
         control / WORKER_STORAGE_STATUS_NAME,
         (canonical_json(status) + "\n").encode("ascii"),
     )
+    deadline = time.monotonic() + timeout
     while not (control / WORKER_STORAGE_FINISH_NAME).exists():
-        time.sleep(WORKER_STORAGE_POLL_SECONDS)
+        _storage_poll(deadline, "finish")
     return exit_code
 
 
@@ -538,6 +569,7 @@ def _relay_worker_gateway_requests(
 ) -> None:
     control = _storage_directory(control_root, label="worker storage control root")
     last_frame: bytes | None = None
+    deadline = time.monotonic() + _storage_timeout()
     while not (control / WORKER_STORAGE_STATUS_NAME).exists():
         frame = _read_worker_gateway_commit(gateway_root=gateway_root)
         if frame is not None and frame != last_frame:
@@ -549,7 +581,7 @@ def _relay_worker_gateway_requests(
                     "worker gateway request relay is unavailable"
                 ) from exc
             last_frame = frame
-        time.sleep(WORKER_STORAGE_POLL_SECONDS)
+        _storage_poll(deadline, "gateway completion")
 
 
 class GatewayClient(Protocol):

@@ -39,7 +39,7 @@ from magic_glass_box.workspace import GitSnapshotter, WorkspaceManager
 
 PROOF_TEXT = "MGB_OPENAI_GOLDEN_OK\n"
 PROOF_PATH = "golden-proof.txt"
-RUNTIME_IMAGE = "magic-glass-box/runtime-proof:local"
+RUNTIME_IMAGE = "magic-glass-box/runtime-proof:py313"
 ROUTE_NAME = "openai-chatgpt"
 GRANT_NAME = "openai-chatgpt"
 CONNECTOR_NAME = "openai-chatgpt"

@@ -45,10 +45,10 @@ examples; they are not MGB provider-grant documents.
 MGB registers only the credential-free connector and inference grant:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   inference-connector register openai-personal \
   --spec examples/inference-connector.json --created-by operator
-PYTHONPATH=src python3.11 -m magic_glass_box \
+PYTHONPATH=src python3.13 -m magic_glass_box \
   provider connector-add openai-main \
   --policy examples/inference-grant.json --created-by operator
 ```
@@ -111,7 +111,7 @@ Run the deterministic isolation proof with a real Docker worker and a separate
 fake connector:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_provider_gateway.py \
+PYTHONPATH=src python3.13 scripts/check_live_provider_gateway.py \
   --allow-unenforced-worker-storage
 ```
 

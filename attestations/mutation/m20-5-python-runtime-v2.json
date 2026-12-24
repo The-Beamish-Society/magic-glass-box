@@ -1,0 +1,238 @@
+{
+  "format_version": 1,
+  "kind": "mutation_campaign_attestation",
+  "unit": "m20-5-python-runtime",
+  "campaign_commit": "7773656c794d8bdb3be52976e61ec08466a3d7ec",
+  "campaign_tree": "6040251b2301fb37d90308951ed7ba5507bcc740",
+  "scope": "Clean focused run over 21 functions in five modules, including the original 13. Supplemental fault checks are excluded from these results.",
+  "command": "python scripts/run_mutmut.py resume-scoped-run --max-children 8 'magic_glass_box.storage.core.xǁDatabaseCoreǁnow__mutmut_*' 'magic_glass_box.storage.core.xǁDatabaseCoreǁ_migrate__mutmut_*' 'magic_glass_box.storage.core.xǁDatabaseCoreǁ_connect__mutmut_*' 'magic_glass_box.remote_appliance.x__assert_controller_mounts__mutmut_*' 'magic_glass_box.remote_appliance.x__assert_controller_runtime__mutmut_*' 'magic_glass_box.remote_appliance.x__engine_identity__mutmut_*' 'magic_glass_box.worker_transport.x__safe_file__mutmut_*' 'magic_glass_box.worker_transport.x__read_file__mutmut_*' 'magic_glass_box.worker_transport.x__strict_json__mutmut_*' 'magic_glass_box.worker_transport.x__stop_worker_processes__mutmut_*' 'magic_glass_box.worker_storage_transport.x__safe_path__mutmut_*' 'magic_glass_box.worker_storage_transport.x__safe_target__mutmut_*' 'magic_glass_box.worker_storage_transport.x_extract_workspace_archive__mutmut_*' 'magic_glass_box.worker_transport.x__storage_timeout__mutmut_*' 'magic_glass_box.worker_transport.x__storage_poll__mutmut_*' 'magic_glass_box.worker_transport.x__supervise_worker_storage__mutmut_*' 'magic_glass_box.worker_transport.x__await_worker_storage__mutmut_*' 'magic_glass_box.worker_transport.x__relay_worker_gateway_requests__mutmut_*' 'magic_glass_box.executor.x_build_sandbox_plan__mutmut_*' 'magic_glass_box.executor.xǁDockerCLIǁ__init____mutmut_*' 'magic_glass_box.executor.xǁDockerExecutorǁexecute__mutmut_*'",
+  "environment": {
+    "platform": "Linux aarch64",
+    "python": "3.13.15",
+    "sqlite": "3.53.1",
+    "mutmut": "3.8.1",
+    "MGB_MUTMUT_ONLY": "src/magic_glass_box/storage/core.py:src/magic_glass_box/remote_appliance.py:src/magic_glass_box/worker_transport.py:src/magic_glass_box/worker_storage_transport.py:src/magic_glass_box/executor.py",
+    "PYTEST_ADDOPTS": "-k \"test_executor.py or test_relay_deduplicates or test_remote_appliance.py or test_worker_storage_transport.py or test_database_timestamps_are_explicitly_utc or test_migration_restores_foreign_key_mode or test_database_setup_retries_only or test_mailbox_reader_caps or test_strict_json_bounds_apply or test_schema_55_migration or test_schema_53_migration or test_schema_54_migration or test_stale_migration_version or test_provider_effect_conformance_migration or test_concurrent_initializers_converge or test_database_is_private_and_reports_counts or test_ordinary_connections_do_not_reissue or test_sqlite_operational_failures or test_snapshot_transaction_failures or test_composite_read_rolls_back or test_status_counts_share or test_status_rejects_broken_foreign or test_database_symlink_is_rejected or test_strict_json_rejects or test_exchange_commits_and_verifies or test_missing_or_unsafe_mailbox or test_invalid_client_inputs_and_an_unserved or test_split_response_mailbox or test_delivery_frame_is_verified or test_published_hyphenated_operation\"",
+    "selected_tests": 124,
+    "selected_names_sha256": "47166545e2ae8c7f22ccc86c76f0cc1c502a9245196fb79f901e98188acaf42f"
+  },
+  "campaign_timing": {
+    "started_at": "2026-12-24T08:06:00Z",
+    "ended_at": "2026-12-24T08:08:28Z",
+    "wall_clock_seconds": 148,
+    "exit_code": 0
+  },
+  "campaign_inputs": {
+    "file_count": 424,
+    "record_sha256": "c079e90cb31122e9dc55f093f7b520c562583f1124d757e3f0092fc93b58bd5f",
+    "changed_from_campaign_commit": 0,
+    "missing_from_campaign_commit": 0
+  },
+  "result": {
+    "generated_in_five_modules": 4716,
+    "selected": 1601,
+    "caught_by_type_check": 0,
+    "check_was_interrupted_by_user": 0,
+    "killed": 1395,
+    "no_tests": 0,
+    "not_checked": 0,
+    "segfault": 0,
+    "skipped": 0,
+    "survived": 205,
+    "suspicious": 0,
+    "timeout": 1,
+    "total": 1601,
+    "score_percent": "87.13",
+    "required_percent": "80.00",
+    "stats_file": "attestations/mutation/m20-5-python-runtime-v2/stats.json",
+    "stats_sha256": "241d4ae9419fe9e39c60e6509132801529613b00bb92d9e26ce699b175aeff95",
+    "groups_file": "attestations/mutation/m20-5-python-runtime-v2/groups.json",
+    "groups_sha256": "7710651a68864b1e97d5f87d508e2cd3e79cdbf1f445fbdb11ab2e6cee95f205"
+  },
+  "artifact_location": "docs/internal/m20-5/remediation/hardening/focused/forge/",
+  "artifact_inventory_sha256": "284b9a6bb5d9a5c1b92c1e9b8c58165b1e93827901504d7ce7ba0ee927c6dce7",
+  "campaign_log_sha256": "1cabf93e5cd27b4b5d9c9913bc06610062a8d68eedac8401328703dc5d56da87",
+  "runtime_proof": {
+    "locks_sha256": {
+      "uv.lock": "3a8fd184a76175332f34b54aa4d40dd609f3d9445b2e2744740a12b453501857",
+      "requirements-development.lock": "a25dcda822af311afd68214ae039c62b8b33f60f0ec4178458f56dc55f3123d1"
+    },
+    "wheel_sha256": "6e3542c72d39076d3d5eb7399edb96c750e4e088d530dbd75c7532ae577ed180",
+    "wheel_installed": "3.13.13",
+    "wheel_rejected": "3.12.10",
+    "optional_connector": {
+      "PyJWT": "2.15.1",
+      "cryptography": "51.0.1"
+    },
+    "images_built_at": "9b1bea4b25f02842ca56ddcfa97e0c1808b4999d",
+    "local_images": {
+      "m15-proof": {
+        "id": "sha256:a4eb8b0d11acd24704fa06125bb82de1069cdf76ed246bae6401df5be8d468c5",
+        "python": "3.13.18",
+        "sqlite": "3.46.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      },
+      "m20-proof": {
+        "id": "sha256:8362e4737eb6c61c69a8d14f0cf6976e3966acad199998ec844b9721ff1f2ec0",
+        "python": "3.13.18",
+        "sqlite": "3.40.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      },
+      "remote-runner": {
+        "id": "sha256:3f70277388cd06e32610e134774e6d025168ae6d4ef80c564f0d1925a25e546a",
+        "python": "3.13.18",
+        "sqlite": "3.46.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      },
+      "runtime-proof": {
+        "id": "sha256:86aa5c3c0626b1ea980508b70459577554745e345ce27304bd02b729f51483e9",
+        "python": "3.13.5",
+        "sqlite": "3.46.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      },
+      "validation": {
+        "id": "sha256:6d9399d4ea19cb64501d8ed45c5ccc9967f869344712b9a94a01440e6ad17e1d",
+        "python": "3.13.5",
+        "sqlite": "3.46.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      },
+      "worker": {
+        "id": "sha256:68af62b4a84a02d6c128290312e9c5f689dd59727a0845d70e51364b0e9e062e",
+        "python": "3.13.5",
+        "sqlite": "3.46.1",
+        "machine": "aarch64",
+        "system": "Linux"
+      }
+    },
+    "proofs_run_at": "9b1bea4b25f02842ca56ddcfa97e0c1808b4999d",
+    "gateway_image_id": "sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534",
+    "gateway_storage_quota_enforced": false,
+    "gateway": {
+      "catalog_discovered": true,
+      "direct_network": "denied",
+      "image_id": "sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534",
+      "status": "passed",
+      "transport": "committed-file-mailbox",
+      "ungranted_operation": "denied",
+      "worker_gateway_exchanges": 3
+    },
+    "provider_gateway_fake": {
+      "audited_invocations": 1,
+      "connector_dispatch": "exclusive",
+      "credential_exposure": "none",
+      "direct_network": "denied",
+      "permitted_provider": "reached through connector",
+      "status": "passed",
+      "undeclared_authority": "denied",
+      "worker_selected_destination": "denied",
+      "worker_selected_model": "denied"
+    },
+    "enforced_storage": {
+      "backend": "docker_tmpfs_v1",
+      "byte_exhaustion": {
+        "escaped": false,
+        "measured_bytes": 16773125
+      },
+      "concurrent_admission": {
+        "outcomes": [
+          "capacity-refused",
+          "succeeded"
+        ],
+        "oversubscribed": false
+      },
+      "crash_reconciliation": {
+        "measurement_kind": "upper_bound",
+        "released_after_cleanup": true
+      },
+      "happy_path": {
+        "measured_bytes": 14,
+        "measured_inodes": 1,
+        "result_retained": true
+      },
+      "image_id": "sha256:86aa5c3c0626b1ea980508b70459577554745e345ce27304bd02b729f51483e9",
+      "inode_exhaustion": {
+        "escaped": false,
+        "measured_inodes": 127
+      },
+      "status": "passed"
+    },
+    "storage_timeout_probes": [
+      {
+        "stage": "await",
+        "elapsed_seconds": 1.136,
+        "exit": 2,
+        "message": "magic-glass-box-worker: worker storage timed out waiting for status"
+      },
+      {
+        "stage": "seed",
+        "elapsed_seconds": 1.217,
+        "exit": 2,
+        "message": "magic-glass-box-worker: worker storage timed out waiting for seed"
+      },
+      {
+        "stage": "relay",
+        "elapsed_seconds": 0.856,
+        "exit": 2,
+        "message": "magic-glass-box-worker: worker storage timed out waiting for gateway completion"
+      },
+      {
+        "stage": "finish",
+        "elapsed_seconds": 0.816,
+        "exit": 2,
+        "message": "magic-glass-box-worker: worker storage timed out waiting for finish"
+      },
+      {
+        "stage": "command",
+        "elapsed_seconds": 0.804,
+        "exit": 2,
+        "message": "magic-glass-box-worker: worker storage command timed out"
+      }
+    ],
+    "dependency_audit": "No known vulnerabilities found",
+    "forge_controller": {
+      "platform": "Linux aarch64",
+      "python": "3.13.18",
+      "sqlite": "3.46.1",
+      "controller_image_id": "sha256:da12f9919dc1f248d5d5e9caa7402b64b0e703385e5e9e1533cf833c91484323",
+      "deployment_sha256": "a0659a40cc28b3742eee2cfadca43e2b636fccc0efcf41a13d80008047107c4a",
+      "engine_mode": "host_authority",
+      "inspection_sha256": "af84fcab5c6decf55e732e2f6bb7f57246165b53b13f0ec6707683529d242df3",
+      "network": "none",
+      "read_only_root": true,
+      "runtime_user": "65532:65532",
+      "status": "passed"
+    }
+  },
+  "builder_quality": {
+    "command": "make quality",
+    "platform": "macOS 26.4.1 arm64",
+    "python": "3.13.13",
+    "sqlite": "3.50.4",
+    "ruff": "0.17.3",
+    "coverage": "7.17.1",
+    "mutmut": "3.8.1",
+    "PyYAML-ft": "8.0.0",
+    "LibCST": "1.9.0",
+    "pytest": "9.2.0",
+    "tests": 2440,
+    "skipped": 0,
+    "aggregate_statement_and_branch_coverage": 89.52,
+    "coverage_floor": 85,
+    "statements": 34869,
+    "branches": 12108,
+    "started_at": "2026-12-24T08:05:47Z",
+    "ended_at": "2026-12-24T08:17:10Z",
+    "separate_review_interpreter_tests": 304
+  },
+  "supplemental_fault_trials": {
+    "appliance": 6,
+    "image_defaults": 7,
+    "watchdog_and_worker": 9,
+    "included_in_score": false
+  }
+}

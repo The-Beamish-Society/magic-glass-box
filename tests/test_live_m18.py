@@ -89,6 +89,21 @@ class LiveM18ContractTests(unittest.TestCase):
         )
 
         self.assertEqual(parsed.budget_ceiling_microusd, 10_000_000)
+        self.assertEqual(parsed.worker_image, "magic-glass-box/worker:py313")
+        self.assertEqual(parsed.validation_image, "magic-glass-box/validation:py313")
+        override = live_m18.parse_args(
+            [
+                *required,
+                "--worker-image",
+                "worker:other",
+                "--validation-image",
+                "validation:other",
+            ]
+        )
+        self.assertEqual(
+            (override.worker_image, override.validation_image),
+            ("worker:other", "validation:other"),
+        )
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
             live_m18.parse_args(
                 [

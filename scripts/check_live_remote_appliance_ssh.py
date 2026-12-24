@@ -1408,7 +1408,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run the explicitly authorized M19B forced-SSH appliance proof"
     )
     parser.add_argument("--administrative-host", default="forge")
-    parser.add_argument("--image", default="magic-glass-box/remote-runner:m19b-dev")
+    parser.add_argument("--image", default="magic-glass-box/remote-runner:py313")
     parser.add_argument("--proof-id", required=True)
     parser.add_argument("--proof-root", required=True, type=Path)
     parser.add_argument("--confirmation", required=True)

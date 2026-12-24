@@ -152,7 +152,10 @@ if model["ok"] or model["error"]["code"] != "invalid_request":
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image", default="python:3.12-slim")
+    parser.add_argument(
+        "--image",
+        default="python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534",
+    )
     parser.add_argument("--docker-timeout", type=float, default=60.0)
     parser.add_argument(
         "--allow-unenforced-worker-storage",

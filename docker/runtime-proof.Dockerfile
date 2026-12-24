@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-slim@sha256:83f487e0a63425e5b4d146fb5e5be574bcbe1b7b843d3ebafdd95eaf7767a7e5
+FROM node:22-trixie-slim@sha256:45721e27b64d8e502e2f73c1662ecc4ec1e21da6c750402cbff7b508b4e42298
 
 ARG CODEX_VERSION=0.161.0
 ARG CLAUDE_CODE_VERSION=2.1.296
@@ -15,6 +15,8 @@ RUN apt-get update \
         python3-coverage \
         python3-venv \
     && rm -rf /var/lib/apt/lists/*
+
+RUN python3 -c 'import sys; sys.version_info[:2] == (3, 13) or sys.exit(sys.version)'
 
 RUN npm install --global --omit=dev \
         "@openai/codex@${CODEX_VERSION}" \

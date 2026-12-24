@@ -17,6 +17,7 @@ import tomllib
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 # LibCST and our development lock select PyYAML-ft on Python 3.13.
@@ -183,7 +184,7 @@ def assert_required_quality_aggregator(workflow: str) -> str:
         or not re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", setup.get("uses", ""))
         or setup.get("with")
         != {
-            "python-version": "3.11",
+            "python-version": "3.13",
             "cache": "pip",
             "cache-dependency-path": "requirements-development.lock",
         }
@@ -421,6 +422,31 @@ MUTMUT_OUTCOMES = (
 )
 
 
+def runtime_campaign_matches(record: dict[str, Any], current_digest: str) -> bool:
+    """Verify the published exports even when they describe an older checkout."""
+    result = record["result"]
+    data = {}
+    for key in ("stats", "groups"):
+        raw = (ROOT / result[key + "_file"]).read_bytes()
+        assert hashlib.sha256(raw).hexdigest() == result[key + "_sha256"]
+        data[key] = json.loads(raw)
+    stats = data["stats"]
+    for key in (*MUTMUT_OUTCOMES, "total"):
+        assert (
+            stats[key]
+            == result[key]
+            == sum(group[key] for group in data["groups"].values())
+        )
+    assert (
+        stats["total"]
+        == result["selected"]
+        == sum(stats[key] for key in MUTMUT_OUTCOMES)
+    )
+    assert stats["total"] > 0 and stats["killed"] * 100 >= 80 * stats["total"]
+    assert stats["not_checked"] == stats["check_was_interrupted_by_user"] == 0
+    return record["campaign_inputs"]["record_sha256"] == current_digest
+
+
 def scoped_stats(**outcomes: int) -> dict[str, int]:
     """The scoped exporter's payload for the given non-zero outcome counts."""
     return {
@@ -616,6 +642,8 @@ class MutationScoreGateTests(unittest.TestCase):
     ) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
         for original, replacement in (
+            ('python-version: "3.13"', 'python-version: "3.12"'),
+            ('python-version: "3.13"', 'python-version: "3.14"'),
             ("--require-hashes ", ""),
             (
                 "cache-dependency-path: requirements-development.lock",
@@ -988,6 +1016,31 @@ class MutationScoreGateTests(unittest.TestCase):
             current_input_sha256=campaign_input_record_sha256(inputs),
         )
 
+    def test_runtime_attestation_rejects_tampering_and_identifies_stale_inputs(self):
+        original = ROOT / "attestations/mutation/m20-5-python-runtime-v1.json"
+        if (
+            not original.is_file()
+            and ROOT.name == "mutants"
+            and not (ROOT / ".git").exists()
+        ):
+            self.skipTest("Mutmut's generated copy omits historical attestations")
+        record = json.loads(original.read_bytes())
+        digest = record["campaign_inputs"]["record_sha256"]
+        self.assertTrue(runtime_campaign_matches(record, digest))
+        self.assertFalse(runtime_campaign_matches(record, "0" * 64))
+        for key in ("stats_sha256", "groups_sha256", "killed", "total"):
+            changed = record | {"result": record["result"] | {key: "altered"}}
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                runtime_campaign_matches(changed, "0" * 64)
+        current = campaign_input_record_sha256(tracked_mutation_campaign_inputs())
+        for path in sorted(original.parent.glob("m20-5-python-runtime-v*.json")):
+            with self.subTest(record=path.name):
+                if not runtime_campaign_matches(json.loads(path.read_bytes()), current):
+                    print(
+                        f"{path.stem} is historical. Inputs differ from this checkout.",
+                        file=sys.stderr,
+                    )
+
     def test_mutmut_runner_pins_pyjwt_crypto_before_entering_mutmut(self) -> None:
         spec = importlib.util.spec_from_file_location("mgb_run_mutmut", MUTMUT_RUNNER)
         self.assertIsNotNone(spec)
@@ -1173,6 +1226,39 @@ class MutationScoreGateTests(unittest.TestCase):
             self.assertEqual(
                 configuration["build-system"]["requires"], ["setuptools>=77"]
             )
+
+    def test_package_and_development_tools_use_the_same_python_floor(self) -> None:
+        config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+        self.assertEqual(config["project"]["requires-python"], ">=3.13")
+        self.assertEqual(lock["requires-python"], ">=3.13")
+        self.assertEqual(config["tool"]["ruff"]["target-version"], "py313")
+        self.assertIn("$(UV) lock --python 3.13", MAKEFILE.read_text(encoding="utf-8"))
+
+    def test_python_image_bases_are_digest_pinned_at_the_support_floor(self) -> None:
+        for name in ("m15-remote-proof", "m20-proof", "remote-runner-appliance"):
+            with self.subTest(image=name):
+                path = ROOT / "docker" / f"{name}.Dockerfile"
+                bases = [
+                    line
+                    for line in path.read_text().splitlines()
+                    if line.startswith("FROM ")
+                ]
+                self.assertEqual(len(bases), 1)
+                self.assertRegex(
+                    bases[0], r"^FROM python:3[.]13(-[a-z-]+)?@sha256:[a-f0-9]{64}$"
+                )
+
+    def test_derived_images_check_the_interpreter_they_inherit(self) -> None:
+        for name in ("runtime-proof", "m18-worker", "m18-validation"):
+            with self.subTest(image=name):
+                path = ROOT / "docker" / f"{name}.Dockerfile"
+                dockerfile = path.read_text(encoding="utf-8")
+                self.assertIn("sys.version_info[:2] == (3, 13)", dockerfile)
+                if name == "runtime-proof":
+                    self.assertRegex(
+                        dockerfile, r"(?m)^FROM node:[^@ ]+@sha256:[a-f0-9]{64}$"
+                    )
 
     def test_development_lock_is_hashed_and_auditable(self) -> None:
         lock = DEVELOPMENT_LOCK.read_text(encoding="utf-8")
