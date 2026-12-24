@@ -1115,7 +1115,7 @@ class ControlRoomTests(unittest.TestCase):
                 created_by=self.user["id"],
             )
             run = self.create_run()
-            with self.database.connect() as connection:
+            with closing(self.database.connect()) as connection, connection:
                 connection.execute(
                     "INSERT INTO run_provider_grants "
                     "(run_id, authority_name, provider_grant_id, created_at) "

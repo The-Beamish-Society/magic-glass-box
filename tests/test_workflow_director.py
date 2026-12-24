@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from collections.abc import Callable
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -1017,7 +1018,8 @@ class WorkflowDirectorTests(unittest.TestCase):
         ):
             with (
                 self.subTest(statement=statement),
-                self.database.connect() as connection,
+                closing(self.database.connect()) as connection,
+                connection,
                 self.assertRaises(sqlite3.IntegrityError),
             ):
                 connection.execute(statement, (accepted["id"],))
@@ -2372,7 +2374,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             f"github:{request.mapping.host}/{request.mapping.repository}/pull/"
             f"{change_id}"
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             intent_row = connection.execute(
                 "SELECT intent.intent_json FROM workflow_provider_intents intent "
                 "JOIN workflow_landing_bindings landing "
@@ -2700,7 +2702,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.director().advance(landing["id"], expected_version=landing["version"])
         )
         enqueued = self.database.get_workflow_execution(execution["id"])
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO workflow_provider_targets "
                 "(execution_id, queue_item_id, resource_id, merge_method, "
@@ -2763,7 +2765,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.director().advance(landing["id"], expected_version=landing["version"])
         )
         enqueued = self.database.get_workflow_execution(execution["id"])
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO workflow_provider_targets "
                 "(execution_id, queue_item_id, resource_id, merge_method, "
@@ -3687,7 +3689,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             "SELECT proof_json, content_sha256 FROM workflow_closeout_proofs "
             "WHERE workflow_execution_id = ?"
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             proof, digest = connection.execute(query, (execution_id,)).fetchone()
             self.assertNotIn("plan_binding", json.loads(proof))
             self.assertEqual(content_sha256(proof), digest)
@@ -3701,7 +3703,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertIsNone(closed["plan_binding"])
         self.assertEqual(closed["proof_sha256"], digest)
         self.closeout_validator().validate(closed)
-        with reopened.connect() as connection:
+        with closing(reopened.connect()) as connection, connection:
             self.assertEqual(
                 tuple(connection.execute(query, (execution_id,)).fetchone()),
                 (proof, digest),
@@ -3718,7 +3720,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         )
         sealed = self.database.get_workflow_execution(execution_id)["closeout"]
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             # Supply inconsistent readback on this connection only. The sealed
             # proof, its triggers and the original approval stay intact.
             connection.execute(
@@ -3817,7 +3819,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         for name, record in records.items():
             with self.subTest(name=name):
                 self.assertEqual(record.get("plan_binding"), binding)
-        with reopened.connect() as connection:
+        with closing(reopened.connect()) as connection, connection:
             proof = connection.execute(
                 "SELECT proof_json FROM workflow_closeout_proofs WHERE "
                 "workflow_execution_id = ?",
@@ -3856,7 +3858,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             unchanged["landing"]["proof"]["readback"]["title"],
             "Provider-mutated title",
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             thread = connection.execute(
                 "SELECT state FROM work_threads WHERE id = ?",
                 (unchanged["work_thread_id"],),
@@ -4614,7 +4616,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         self,
     ) -> None:
         landing, _gate = self.drive_approved_to_landing(self.execution)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "CREATE TRIGGER test_reject_landing_event "
                 "BEFORE INSERT ON workflow_execution_events "
@@ -4629,7 +4631,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         queued = self.control.list_integration_queue(project_key="workflow-project")
         self.assertEqual(len(queued), 1)
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute("DROP TRIGGER test_reject_landing_event")
         self.assertTrue(
             self.director().advance(landing["id"], expected_version=landing["version"])
@@ -5957,7 +5959,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             error_code="provider_unavailable",
         )
         self.assertEqual(retryable["state"], "retryable")
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE service_operations SET eligible_at = ? WHERE id = ?",
                 ("2000-01-01T00:00:00.000000+00:00", operation["id"]),
@@ -6416,7 +6418,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         with self.assertRaises(ConcurrentUpdateError):
             self.reconcile_landed(landed, reason="Different decision")
         self.assertEqual(self.database.get_workflow_execution(landed["id"]), finished)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(
                     "SELECT state FROM work_threads WHERE id=?",
@@ -6447,7 +6449,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         finished = self.reconcile_landed(landed)
         self.assertEqual(self.reconcile_landed(landed), finished)
 
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active=0 WHERE id=?", (self.user["id"],)
             )
@@ -6762,7 +6764,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.assertEqual(
             decision["current_work_item_version_id"], new_item["work_item_version_id"]
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             thread = connection.execute(
                 "SELECT state,log_sequence FROM work_threads WHERE id=?",
                 (landed["work_thread_id"],),
@@ -6810,13 +6812,13 @@ class WorkflowDirectorTests(unittest.TestCase):
         self.record_issued_manual_receipt(issued)
         self.change_delivery_context()
         landed = self.database.get_workflow_execution(execution["id"])
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE projects SET active=0 WHERE id=?", (landed["project_id"],)
             )
         with self.assertRaisesRegex(ConflictError, "active project"):
             self.reconcile_landed(landed)
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE projects SET active=1 WHERE id=?", (landed["project_id"],)
             )
@@ -6825,12 +6827,12 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         with self.assertRaisesRegex(ConflictError, "inactive"):
             self.reconcile_landed(landed)
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active=1 WHERE id=?", (self.user["id"],)
             )
         # An unbound historical execution cannot acquire a plan via an owner decision.
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.executescript(
                 "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
             )
@@ -7094,7 +7096,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         awaiting, _gate, issued = self.issue_activated_provider_landing(
             external_id="landing-queue-revalidation"
         )
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE integration_queue_items SET state = 'queued' WHERE id = ?",
                 (awaiting["landing"]["queue_item_id"],),
@@ -7333,7 +7335,7 @@ class WorkflowDirectorTests(unittest.TestCase):
         # A genuine external advance is not a correction chain. It must remain
         # on the ordinary refold path instead of inheriting the workflow's gates.
         drifted = "f" * 40
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE integration_refs SET current_revision = ? WHERE id = ?",
                 (drifted, queue["integration_ref_id"]),
@@ -7349,7 +7351,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.database.get_integration_queue_item(queue["id"])["state"],
             "refold_required",
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE integration_refs SET current_revision = ? WHERE id = ?",
                 (self.base, queue["integration_ref_id"]),

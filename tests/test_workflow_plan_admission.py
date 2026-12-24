@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from typing import Any
 from unittest import mock
 
@@ -95,7 +96,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         )
 
     def assert_no_execution(self) -> None:
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(
                     "SELECT COUNT(*) FROM workflow_executions"
@@ -243,7 +244,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             changed_by=self.operator["id"],
         )
         self.assertTrue(self.current(approved)["approval_effective"])
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active = 0 WHERE id = ?", (self.operator["id"],)
             )
@@ -307,7 +308,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.assertEqual(self.database.get_run(run["id"])["state"], "queued")
 
     def set_project_active(self, active: bool) -> None:
-        with self.database.connect() as connection, connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE projects SET active = ? WHERE id = ?",
                 (int(active), self.project["id"]),
@@ -510,7 +511,8 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         ):
             with (
                 self.subTest(statement=statement),
-                self.database.connect() as connection,
+                closing(self.database.connect()) as connection,
+                connection,
                 self.assertRaises(sqlite3.IntegrityError),
             ):
                 connection.execute(statement)
@@ -528,7 +530,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
     def test_inactive_bound_reviewer_blocks_the_new_producer(self) -> None:
         self.approved()
         execution = self.start()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE agent_profiles SET active=0 WHERE name='Reviewer'"
             )
@@ -600,7 +602,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         running = self.launch_producer(preparing)
         # Recreate the v58 layout with an existing run and a matching approval.
         # Neither the selection nor the event log can supply a missing binding.
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.executescript(
                 "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
             )
@@ -619,7 +621,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         # Schema 58 has the selection and disposition but no workflow binding.
         approved = self.approved()
         now = self.database.now()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.executescript(
                 "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
             )
@@ -651,7 +653,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         first = self.database.initialize()
         self.assertEqual(first, self.database.initialize())
         self.assertEqual(first["schema_version"], 59)
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(
                     "SELECT COUNT(*) FROM workflow_plan_bindings"

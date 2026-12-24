@@ -4,6 +4,7 @@ import copy
 import json
 import tempfile
 import unittest
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -300,7 +301,7 @@ class WorkflowCloseoutDeclarationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             database = Database(Path(temporary) / "control-plane.db")
             database.initialize()
-            with database.connect() as connection:
+            with closing(database.connect()) as connection, connection:
                 indexes = connection.execute(
                     "PRAGMA index_list('workflow_closeout_declarations')"
                 ).fetchall()

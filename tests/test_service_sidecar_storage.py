@@ -265,7 +265,7 @@ class ServiceSidecarStorageTests(unittest.TestCase):
 
     def test_schema_forty_two_preserves_legacy_repository_operations(self) -> None:
         legacy_path = self.root / "schema-v41.db"
-        with sqlite3.connect(legacy_path) as connection:
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
             connection.executescript(SCHEMA_V41)
             connection.execute("PRAGMA user_version = 41")
         legacy_path.chmod(0o600)

@@ -1486,7 +1486,7 @@ class WorkMemoryDatabaseTests(unittest.TestCase):
         entry = self.database.append_work_log(
             coordinator["id"], log_entry(), idempotency_key="entry:digest-corrupt"
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute("DROP TRIGGER work_log_entry_immutable_update")
             connection.execute(
                 "UPDATE work_log_entries SET content_sha256 = ? WHERE id = ?",

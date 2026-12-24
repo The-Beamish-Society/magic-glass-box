@@ -5,6 +5,7 @@ import sqlite3
 import tempfile
 import unittest
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 
 from magic_glass_box.control_room import ControlRoom
@@ -529,7 +530,7 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
             "krab_session_id": "ses_" + "4" * 32,
             "krab_claim_id": "clm_" + "5" * 32,
         }
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             stored = connection.execute(
                 "SELECT request_json, content_sha256 FROM discovery_executions "
                 "WHERE id = ?",
@@ -584,7 +585,7 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
                 "created_at": execution["created_at"],
             },
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             request = json.loads(
                 connection.execute(
                     "SELECT request_json FROM workflow_executions WHERE id = ?",
@@ -623,7 +624,8 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
         ):
             with (
                 self.subTest(statement=statement),
-                self.database.connect() as connection,
+                closing(self.database.connect()) as connection,
+                connection,
                 self.assertRaises(sqlite3.IntegrityError),
             ):
                 connection.execute(statement, (execution["id"],))
@@ -1869,12 +1871,13 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
         for statement, parameters in statements:
             with (
                 self.subTest(statement=statement),
-                self.database.connect() as connection,
+                closing(self.database.connect()) as connection,
+                connection,
                 self.assertRaises(sqlite3.IntegrityError),
             ):
                 connection.execute(statement, parameters)
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             downgrade_workflow_policy_activation(connection)
             connection.executescript(
                 """
@@ -1923,7 +1926,7 @@ class DiscoveryExecutionStorageTests(unittest.TestCase):
         self.assertEqual(SCHEMA_VERSION, 59)
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             tables = {
                 row[0]
                 for row in connection.execute(

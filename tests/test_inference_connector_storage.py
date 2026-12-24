@@ -276,7 +276,7 @@ class InferenceConnectorStorageTests(unittest.TestCase):
 
     def test_inactive_users_cannot_manage_connectors_or_connector_grants(self) -> None:
         connector = self.register()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active = 0 WHERE id = ?", (self.user["id"],)
             )

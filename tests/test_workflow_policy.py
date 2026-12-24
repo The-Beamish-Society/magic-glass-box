@@ -5,6 +5,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -1651,7 +1652,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
                 acknowledged_by=self.user["id"],
             )
 
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE projects SET active = 0 WHERE id = ?", (self.project["id"],)
             )
@@ -1666,7 +1667,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v45_without_backfilling_old_workflows(self) -> None:
         path = self.root / "v45.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V45)
             connection.execute("PRAGMA user_version = 45")
             connection.commit()
@@ -1678,7 +1679,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         self.assertEqual(status["counts"]["workflow_policies"], 0)
         self.assertEqual(status["counts"]["workflow_activations"], 0)
 
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             columns = {
                 row["name"]
                 for row in connection.execute(
@@ -1692,7 +1693,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v46_without_synthesizing_manual_wakes(self) -> None:
         path = self.root / "v46.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V46)
             connection.execute("PRAGMA user_version = 46")
             connection.commit()
@@ -1709,7 +1710,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v47_without_synthesizing_landing_proofs(self) -> None:
         path = self.root / "v47.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V47)
             connection.execute("PRAGMA user_version = 47")
             connection.commit()
@@ -1726,7 +1727,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v48_without_synthesizing_closeout_authority(self) -> None:
         path = self.root / "v48.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V48)
             connection.execute("PRAGMA user_version = 48")
             connection.commit()
@@ -1743,7 +1744,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v49_without_synthesizing_ceiling_extensions(self) -> None:
         path = self.root / "v49.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V49)
             connection.execute("PRAGMA user_version = 49")
             connection.commit()
@@ -1757,7 +1758,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
 
     def test_schema_migrates_v51_without_synthesizing_r7_authority(self) -> None:
         path = self.root / "v51.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V51)
             connection.execute("PRAGMA user_version = 51")
             connection.commit()
@@ -1775,7 +1776,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         self,
     ) -> None:
         path = self.root / "v52.db"
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             Database._execute_statements(connection, SCHEMA_V52)
             connection.execute("PRAGMA user_version = 52")
             connection.commit()
@@ -1785,7 +1786,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         status = migrated.initialize()
 
         self.assertEqual(status["schema_version"], SCHEMA_VERSION)
-        with sqlite3.connect(path) as connection:
+        with closing(sqlite3.connect(path)) as connection, connection:
             attempt_columns = {
                 row[1] for row in connection.execute("PRAGMA table_info(run_attempts)")
             }
@@ -1993,7 +1994,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         self.assertEqual(
             activation["availability"], {"status": "available", "reason": None}
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             changed = connection.execute(
                 "UPDATE agent_profiles SET active = 0 WHERE name = 'Producer'"
             ).rowcount
@@ -2107,7 +2108,8 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
         )
         Draft202012Validator(schema).validate(extension)
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"),
         ):
             connection.execute(
@@ -2116,7 +2118,8 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
                 (ruling["id"],),
             )
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "cannot be deleted"),
         ):
             connection.execute(
@@ -2142,7 +2145,8 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             round_cause=gate_round_cause(),
         )
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "workflow_execution_id"),
         ):
             connection.execute(
@@ -2194,7 +2198,8 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             )
 
         with (
-            self.database.connect() as connection,
+            closing(self.database.connect()) as connection,
+            connection,
             self.assertRaisesRegex(sqlite3.IntegrityError, "CHECK constraint failed"),
         ):
             connection.execute(
@@ -2998,7 +3003,7 @@ class WorkflowPolicyStorageTests(unittest.TestCase):
             expected_attempt_version=attempt["version"],
             reason="provider reply was not attributable",
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE run_attempts SET failure_class = 'provider_ambiguous' "
                 "WHERE id = ?",

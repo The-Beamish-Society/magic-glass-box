@@ -445,7 +445,7 @@ class OperatorRunActionTests(unittest.TestCase):
             created_by=self.operator["id"],
         )
         source = self.terminal_run()
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO run_provider_grants "
                 "(run_id, authority_name, provider_grant_id, created_at) "
