@@ -5,6 +5,9 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
+
+from scripts import check_remote_runner_appliance as local_proof
 
 SCRIPT_PATH = (
     Path(__file__).resolve().parent.parent
@@ -26,6 +29,40 @@ def load_proof_module():
 
 
 class M19BForcedSSHProofTests(unittest.TestCase):
+    def test_ssh_proof_defaults_to_python_313_and_honors_an_explicit_image(
+        self,
+    ) -> None:
+        proof = load_proof_module()
+        required = [
+            "--proof-root",
+            "/private/proof",
+            "--proof-id",
+            "proof-12345678",
+            "--confirmation",
+            proof.CONFIRMATION,
+        ]
+        expected = "magic-glass-box/remote-runner:py313"
+        for options, image in (
+            ([], expected),
+            (["--image", "proof:custom"], "proof:custom"),
+        ):
+            with self.subTest(image=image):
+                parsed = proof.build_parser().parse_args(required + options)
+                self.assertEqual(parsed.image, image)
+
+    def test_local_proof_invokes_the_selected_controller(self) -> None:
+        for options, image in (
+            ([], "magic-glass-box/remote-runner:py313"),
+            (["--image", "proof:custom"], "proof:custom"),
+        ):
+            with (
+                self.subTest(image=image),
+                mock.patch.object(local_proof, "prove", return_value={}) as prove,
+                mock.patch("builtins.print"),
+            ):
+                self.assertEqual(local_proof.main(options), 0)
+                prove.assert_called_once_with(image)
+
     def test_dedicated_runner_account_is_non_privileged_and_exact(self) -> None:
         proof = load_proof_module()
         account = proof.parse_runner_account(

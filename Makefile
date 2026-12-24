@@ -97,7 +97,7 @@ mutation-work-planning-execution-resume: require-git
 quality: lint coverage
 
 dependency-lock:
-	$(UV) lock --python 3.11
+	$(UV) lock --python 3.13
 	$(UV) export --frozen --extra development --no-emit-project \
 		--format requirements-txt --output-file requirements-development.lock
 

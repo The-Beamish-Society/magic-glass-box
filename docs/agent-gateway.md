@@ -521,8 +521,9 @@ export forge comments, or store transcripts.
 Run the carrier and isolation proof with:
 
 ```console
-PYTHONPATH=src python3.11 scripts/check_live_gateway.py \
+docker pull python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+PYTHONPATH=src python3.13 scripts/check_live_gateway.py \
   --allow-unenforced-worker-storage
-PYTHONPATH=src python3.11 scripts/check_live_provider_gateway.py \
+PYTHONPATH=src python3.13 scripts/check_live_provider_gateway.py \
   --allow-unenforced-worker-storage
 ```

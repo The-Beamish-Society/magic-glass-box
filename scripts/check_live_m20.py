@@ -511,7 +511,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("phase", choices=("prepare", "revise", "finish"))
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--image", default="magic-glass-box/m20-proof:local")
+    parser.add_argument("--image", default="magic-glass-box/m20-proof:py313")
     args = parser.parse_args()
     root = args.state.absolute()
     if args.phase == "prepare":

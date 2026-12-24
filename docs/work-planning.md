@@ -108,7 +108,7 @@ installed.
 ```sh
 export PYTHONPATH=src
 docker build --network=none --pull=false -f docker/m20-proof.Dockerfile \
-  -t magic-glass-box/m20-proof:local .
+  -t magic-glass-box/m20-proof:py313 .
 state="$(mktemp -d)/labels-proof"
 db="$state/control-plane.db"
 .venv/bin/python scripts/check_live_m20.py prepare --state "$state"

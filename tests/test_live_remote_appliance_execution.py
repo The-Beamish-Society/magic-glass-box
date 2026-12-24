@@ -45,6 +45,8 @@ class M19BApplianceExecutionProofTests(unittest.TestCase):
 
         self.assertEqual(args.engine_mode, "rootless")
         self.assertEqual(args.runner_account, "mgb-runner")
+        self.assertEqual(args.controller_image, "magic-glass-box/remote-runner:py313")
+        self.assertEqual(args.proof_image, "magic-glass-box/m15-proof:py313")
 
     def test_failure_inventory_is_bounded_to_safe_job_state(self) -> None:
         proof = load_proof_module()

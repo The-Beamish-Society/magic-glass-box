@@ -356,7 +356,7 @@ def prove(image: str) -> dict[str, object]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--image", default="magic-glass-box/remote-runner:m19b-dev")
+    parser.add_argument("--image", default="magic-glass-box/remote-runner:py313")
     args = parser.parse_args(argv)
     try:
         result = prove(args.image)

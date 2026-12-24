@@ -8,7 +8,7 @@ still decide whether an operation may happen.
 Start it with:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   supervisor run --poll-interval 2 --max-workers 4 \
   --max-discoveries-per-tick 240
 ```
@@ -42,7 +42,7 @@ Automatic launch is never implied by importing work or creating a run. A run
 opts in by pinning a strict v1 policy at creation:
 
 ```console
-PYTHONPATH=src python3.11 -m magic_glass_box --db ./control-plane.db \
+PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
   run create --project box-project --profile Worker \
   --work-item wki_<id> --requested-by operator \
   --supervision-policy examples/supervision-policy.json

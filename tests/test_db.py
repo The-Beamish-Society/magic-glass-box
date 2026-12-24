@@ -6,6 +6,7 @@ import tempfile
 import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -180,7 +181,7 @@ class DatabaseTests(unittest.TestCase):
             ],
             [(1, None, 7), (2, 7, 8), (3, 8, 9)],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             with self.assertRaisesRegex(sqlite3.IntegrityError, "immutable"):
                 connection.execute(
                     "UPDATE krab_instance_contract_events "
@@ -296,7 +297,7 @@ class DatabaseTests(unittest.TestCase):
             (selected["schema_contract"], selected["contract_version"]),
             (9, 3),
         )
-        with migrated.connect() as connection:
+        with closing(migrated.connect()) as connection, connection:
             self.assertIsNone(connection.execute("PRAGMA foreign_key_check").fetchone())
             self.assertEqual(
                 connection.execute(
@@ -1174,7 +1175,7 @@ class DatabaseTests(unittest.TestCase):
             expires_at=None,
             created_by=self.user["id"],
         )
-        with self.database.connect() as connection:
+        with closing(self.database.connect()) as connection, connection:
             connection.execute(
                 "UPDATE users SET active = 0 WHERE id = ?", (self.user["id"],)
             )

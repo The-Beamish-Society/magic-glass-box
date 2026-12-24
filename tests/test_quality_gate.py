@@ -183,7 +183,7 @@ def assert_required_quality_aggregator(workflow: str) -> str:
         or not re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", setup.get("uses", ""))
         or setup.get("with")
         != {
-            "python-version": "3.11",
+            "python-version": "3.13",
             "cache": "pip",
             "cache-dependency-path": "requirements-development.lock",
         }
@@ -616,6 +616,8 @@ class MutationScoreGateTests(unittest.TestCase):
     ) -> None:
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
         for original, replacement in (
+            ('python-version: "3.13"', 'python-version: "3.12"'),
+            ('python-version: "3.13"', 'python-version: "3.14"'),
             ("--require-hashes ", ""),
             (
                 "cache-dependency-path: requirements-development.lock",
@@ -1173,6 +1175,39 @@ class MutationScoreGateTests(unittest.TestCase):
             self.assertEqual(
                 configuration["build-system"]["requires"], ["setuptools>=77"]
             )
+
+    def test_package_and_development_tools_use_the_same_python_floor(self) -> None:
+        config = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+        lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+        self.assertEqual(config["project"]["requires-python"], ">=3.13")
+        self.assertEqual(lock["requires-python"], ">=3.13")
+        self.assertEqual(config["tool"]["ruff"]["target-version"], "py313")
+        self.assertIn("$(UV) lock --python 3.13", MAKEFILE.read_text(encoding="utf-8"))
+
+    def test_python_image_bases_are_digest_pinned_at_the_support_floor(self) -> None:
+        for name in ("m15-remote-proof", "m20-proof", "remote-runner-appliance"):
+            with self.subTest(image=name):
+                path = ROOT / "docker" / f"{name}.Dockerfile"
+                bases = [
+                    line
+                    for line in path.read_text().splitlines()
+                    if line.startswith("FROM ")
+                ]
+                self.assertEqual(len(bases), 1)
+                self.assertRegex(
+                    bases[0], r"^FROM python:3[.]13(-[a-z-]+)?@sha256:[a-f0-9]{64}$"
+                )
+
+    def test_derived_images_check_the_interpreter_they_inherit(self) -> None:
+        for name in ("runtime-proof", "m18-worker", "m18-validation"):
+            with self.subTest(image=name):
+                path = ROOT / "docker" / f"{name}.Dockerfile"
+                dockerfile = path.read_text(encoding="utf-8")
+                self.assertIn("sys.version_info[:2] == (3, 13)", dockerfile)
+                if name == "runtime-proof":
+                    self.assertRegex(
+                        dockerfile, r"(?m)^FROM node:[^@ ]+@sha256:[a-f0-9]{64}$"
+                    )
 
     def test_development_lock_is_hashed_and_auditable(self) -> None:
         lock = DEVELOPMENT_LOCK.read_text(encoding="utf-8")

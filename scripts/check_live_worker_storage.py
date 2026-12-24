@@ -343,7 +343,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--image",
-        default="magic-glass-box/runtime-proof:m19a3-dev",
+        default="magic-glass-box/runtime-proof:py313",
         help="runtime image containing the fixed magic-glass-box-worker transport",
     )
     parser.add_argument("--run-timeout", type=float, default=90.0)
