@@ -78,7 +78,9 @@ PYTHONPATH=src python -B -m unittest \
 
 ## Check both records from the repaired checkout
 
-The following checks the current inputs and both exports. It reconstructs
+Use a checkout of `20f2b498` or the identical merge tree at `0d5f05b`.
+Later changes to the roadmap or other measured inputs invalidate the
+comparison. The following checks the current inputs and both exports. It reconstructs
 the earlier manifest using the four previous digests recorded from the
 original campaign. This works in a shallow checkout. To compare the original
 files directly, use the [integrated check](README.md#m20-integrated-review)

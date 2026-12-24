@@ -685,14 +685,11 @@ only for migration and interrupted-run cleanup; new configuration uses the
 `MAGIC_GLASS_BOX_` prefix and `io.magicglassbox` labels.
 
 Development uses RED-first tests, an 85% aggregate coverage floor with branch
-measurement enabled, and an 80% mutation kill-rate floor. The repeatable gates
-are:
+measurement enabled, and an 80% mutation kill-rate floor. Choose the gates
+that apply to the change and its release stage.
 
 ```console
 make quality
-make mutation-clean
-make mutation-work-planning
-make mutation-work-planning-execution
 make candidate-test
 make gate-test
 make integration-test
@@ -720,11 +717,13 @@ files on disk. The record holds content digests, so putting a named file back
 as it was lets the resume continue. The resume then exports the selected
 outcomes and enforces the floor as the clean target does, and it fails before
 that step if any selected mutant still has no result. Both focused gates
-enforce the same 80% kill floor. Full clean mutation campaigns are
-milestone/release evidence rather than per-PR GitHub jobs: their multi-hour
-runtime and memory profile are deliberately kept outside the fast `quality`
-check, but a milestone cannot close without the applicable mutation gate
-clearing the floor.
+enforce the same 80% kill floor.
+
+Follow the [mutation testing cadence](CONTRIBUTING.md#mutation-testing-cadence).
+Focus on changed behavior between milestones. At milestone closeout, run
+a clean campaign over the changed subsystems and affected dependencies.
+For a major release, run `make mutation-clean` with no filters. These campaigns
+run separately from the fast GitHub `quality` check.
 
 The M20B targets run two workers by default. On a larger host, set
 `WORK_PLANNING_EXECUTION_MUTATION_WORKERS`:

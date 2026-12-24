@@ -3776,7 +3776,19 @@ unenforced-storage acknowledgement does not complete M19 either.
 
 ## Milestone 20: work readiness and human-approved plans
 
-**M20A accepted. M20B and M20C merged. M20D in review preparation.**
+**M20A–D merged. Integrated remediation landed in PR #13 at `0d5f05b`.**
+
+The [integrated review record](../attestations/m20-remediation.md) covers
+two distinct measurements. The clean M20 campaign killed 95,216 of 114,072
+mutants at `2243b895` (83.47%). After the ruling fix and lease regression,
+the focused campaign killed 428 of 450 at `65d2a033` (95.11%). Neither
+measurement covers subsequent changes to campaign inputs.
+
+Independent review closed all four substantive findings. The maintainer
+accepted the remaining verification limits on the reviewed tree. Five Gates
+recorded 5/5/1/1/1 because the last three reviewers could not complete all
+checks in isolation. The [remediation evidence](../attestations/m20-remediation.md)
+distinguishes builder checks from independent review.
 
 M20B's [v4 campaign](../attestations/mutation/m20b-pinned-planner-execution-v4.json)
 measured `272169c` at 89.15%. The roadmap merge changed a measured input.
@@ -3789,7 +3801,8 @@ rechecks the pins through review, landing and closeout, and carries the plan
 identity through the delivery evidence. PR #11 landed at `f46a187`.
 
 M20D adds [operator commands and control-room actions](work-planning.md).
-The [local Docker proof](work-planning.md#local-docker-proof) exercised
+PR #12 landed at `2243b895`. The
+[local Docker proof](work-planning.md#local-docker-proof) exercised
 refinement, a human correction, exact approval and production through review
 and validation. The fixture stopped at maintainer approval. Independent
 milestone review remains separate from that fixture's technical review.
@@ -3855,12 +3868,12 @@ monotonic admitted-selection event, so the current non-superseded selection
 remains reachable after more than 100 historical selections even when wall
 clock timestamps collide. It proves the limit on both filtered and unfiltered
 reads and covers every readiness, plan, disposition, and planning-event
-immutability trigger for both update and deletion. The multi-hour clean
-mutation campaign remains an explicit milestone/release gate rather than an
-impractical per-PR hosted job; GitHub `quality` enforces lint, the unittest
-suite, and the 85% branch-aware coverage floor. Main branch protection requires
-the context, while its non-strict, app-unpinned policy and administrator bypass
-remain visible repository settings rather than source-tree guarantees.
+immutability trigger for both update and deletion. M20 retains a full clean
+mutation campaign for integrated closeout. GitHub `quality` enforces lint,
+the unittest suite, and the 85% branch-aware coverage floor. Main branch
+protection requires the context, while its non-strict, app-unpinned policy
+and administrator bypass remain visible repository settings rather than
+source-tree guarantees.
 
 The documented `make quality` gate executed 1,911 unittest cases in 460 seconds
 for this remediation because the sibling imitation-krab checkout was present.
@@ -4297,9 +4310,9 @@ declared floor:
 
 Keep nondeterministic or high-cost evidence separate. Dependency audit and
 CodeQL may receive bounded pull-request or scheduled lanes with explicit outage
-behavior and least privilege. The multi-hour clean mutation campaign remains a
-milestone/release gate, while focused mutation remains required for changed
-authority seams. Real Docker, SSH, provider, and paid inference proofs remain
+behavior and least privilege. Keep mutation campaigns outside the fast PR
+check. Changes to authority checks still require focused mutation evidence.
+Real Docker, SSH, provider, and paid inference proofs remain
 explicit live gates. Do not import Panopticon's `pull_request_target`, fork
 label, scanner-baseline, or hostile-fixture machinery unless MGB later develops
 that exact threat and contributor model.
@@ -4825,3 +4838,11 @@ sad-path coverage, at least 85% aggregate coverage with branch measurement,
 and at least an 80% mutation kill rate. Security-sensitive boundaries also
 require a live integration test against the real local dependency where
 practical.
+
+M20 keeps its full clean campaign on the frozen integrated candidate.
+Starting with M20.5, follow the
+[mutation testing cadence](../CONTRIBUTING.md#mutation-testing-cadence).
+Use focused mutation checks between milestones and a clean run over the
+changed subsystems and affected dependencies at each milestone closeout.
+Reserve the unfiltered whole-package campaign for major releases. Schedule
+the expensive run after review fixes whenever the review can proceed first.
