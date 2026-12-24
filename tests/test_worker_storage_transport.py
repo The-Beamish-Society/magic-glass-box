@@ -89,6 +89,21 @@ class WorkerStorageArchiveTests(unittest.TestCase):
                     archive.addfile(member, io.BytesIO(body))
         return output.getvalue()
 
+    def test_archive_budget_counts_all_files_and_accepts_empty_files(self) -> None:
+        data = self.raw_archive(
+            [("a", b"ab", None), ("b", b"", None), ("c", b"cd", None)]
+        )
+        dest = self.root / "destination"
+        dest.mkdir(mode=0o700)
+        with self.assertRaisesRegex(WorkerStorageTransportError, "byte limit"):
+            extract_workspace_archive(io.BytesIO(data), dest, max_bytes=3, max_inodes=3)
+        self.assertEqual(list(dest.iterdir()), [])
+        measured = extract_workspace_archive(
+            io.BytesIO(data), dest, max_bytes=4, max_inodes=3
+        )
+        self.assertEqual(measured["bytes"], 4)
+        self.assertEqual((dest / "b").read_bytes(), b"")
+
     def test_round_trip_preserves_files_empty_directories_and_safe_symlinks(
         self,
     ) -> None:
@@ -809,11 +824,12 @@ class WorkerStorageContainerProtocolTests(unittest.TestCase):
             mock.patch(
                 "magic_glass_box.worker_transport._worker_process_ids",
                 side_effect=((201, 202), ()),
-            ),
+            ) as processes,
             mock.patch("magic_glass_box.worker_transport.os.kill") as kill,
             mock.patch("magic_glass_box.worker_transport.time.sleep"),
         ):
             _stop_worker_processes(worker_uid)
+        self.assertEqual(processes.call_args_list, [mock.call(worker_uid)] * 2)
         self.assertEqual(
             [call.args for call in kill.call_args_list],
             [(201, 9), (202, 9)],

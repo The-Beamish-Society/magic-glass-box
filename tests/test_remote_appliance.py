@@ -382,7 +382,11 @@ class RemoteApplianceAuthorityTests(unittest.TestCase):
                 self.runner_inspection(authority),
                 engine,
             )
-        for invalid_groups in ([], [0], ["0", "1"], "0"):
+        host["GroupAdd"] = [str(2**31 - 1)]
+        inspect_controller_deployment(
+            container, self.runner_inspection(authority), engine
+        )
+        for invalid_groups in ([], [0], ["0", "1"], "0", [str(2**31)]):
             rejected = self.container_inspection()
             rejected_host = rejected["HostConfig"]
             assert isinstance(rejected_host, dict)
@@ -561,6 +565,20 @@ class RemoteApplianceAuthorityTests(unittest.TestCase):
         ):
             with (
                 self.subTest(invalid=invalid),
+                self.assertRaisesRegex(RemoteApplianceError, "mount policy"),
+            ):
+                inspect_controller_deployment(
+                    container,
+                    self.runner_inspection(),
+                    self.rootless_engine(),
+                    state_directory=invalid,
+                )
+
+        # Reject unsafe paths even when both mount fields match the request.
+        for invalid in ("relative/state", "/", "/srv/./state", "/srv/../state"):
+            mounts[1]["Destination"] = mounts[1]["Source"] = invalid
+            with (
+                self.subTest(matching=invalid),
                 self.assertRaisesRegex(RemoteApplianceError, "mount policy"),
             ):
                 inspect_controller_deployment(
