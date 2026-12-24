@@ -9,6 +9,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+import venv
 from pathlib import Path
 from unittest import mock
 
@@ -137,14 +138,46 @@ class WheelContractTests(unittest.TestCase):
         )
 
     def test_build_and_install_are_offline_and_failures_stop_the_smoke(self):
-        pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
-        for fail_at in ("build", "install", "import", None):
-            with self.subTest(fail_at=fail_at):
-                self.check_stages(fail_at, pip)
+        for fail_at in ("build", "install", "import"):
+            for error in (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                with self.subTest(fail_at=fail_at, error=error):
+                    self.check_stages(fail_at, error)
 
-    def check_stages(self, fail_at, pip):
+    def test_import_probe_requires_the_resolved_module_inside_the_venv(self):
+        probe = self.check_stages(None)
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp).resolve()
+            prefix = work / "clean"
+            venv.EnvBuilder(with_pip=False, symlinks=True).create(prefix)
+            (site,) = (prefix / "lib").glob("python*/site-packages")
+            package = site / "magic_glass_box"
+            package.mkdir()
+            module = package / "__init__.py"
+            module.touch()
+
+            def run_probe():
+                return subprocess.run(  # noqa: S603 - exercise the actual isolated probe
+                    [prefix / "bin/python", *probe],
+                    cwd=work,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=False,
+                )
+
+            inside = run_probe()
+            self.assertEqual(inside.returncode, 0, inside.stderr)
+            outside = work / "outside.py"
+            module.rename(outside)
+            module.symlink_to(outside)
+            escaped = run_probe()
+            self.assertNotEqual(escaped.returncode, 0)
+            self.assertIn("ValueError", escaped.stderr)
+
+    def check_stages(self, fail_at, error=None):
         from scripts import check_wheel
 
+        pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
         with (
             mock.patch("builtins.print"),
             mock.patch.object(check_wheel.venv, "EnvBuilder") as builder,
@@ -153,10 +186,13 @@ class WheelContractTests(unittest.TestCase):
         ):
             calls = []
 
-            def record(args, *, cwd, check):
+            def record(args, *, cwd, check, timeout=None):
                 self.assertTrue(check)
                 self.assertNotEqual(cwd, ROOT)
                 stage = ["build", "install", "import"][len(calls)]
+                self.assertEqual(
+                    timeout, {"build": 120, "install": 60, "import": 30}[stage]
+                )
                 calls.append(stage)
                 wheel = cwd / "example.whl"
                 interpreter = cwd / "clean/bin/python"
@@ -192,14 +228,15 @@ class WheelContractTests(unittest.TestCase):
                     )
                 else:
                     self.assertEqual(args[:3], [interpreter, "-I", "-c"])
-                    self.assertIn("import magic_glass_box", args[3])
-                    self.assertIn("relative_to(Path(sys.prefix).resolve())", args[3])
+                    self.assertEqual(len(args), 4)
                 if stage == fail_at:
+                    if error is subprocess.TimeoutExpired:
+                        raise subprocess.TimeoutExpired(args, timeout)
                     raise subprocess.CalledProcessError(1, args)
 
             run.side_effect = record
             if fail_at:
-                with self.assertRaises(subprocess.CalledProcessError):
+                with self.assertRaises(error):
                     check_wheel.main()
                 self.assertEqual(calls[-1], fail_at)
                 commands.assert_not_called()
@@ -212,3 +249,4 @@ class WheelContractTests(unittest.TestCase):
                         "scripts"
                     ],
                 )
+                return run.call_args.args[0][1:]

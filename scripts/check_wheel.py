@@ -47,6 +47,7 @@ def main() -> None:
                 ROOT,
             ],
             cwd=work,
+            timeout=120,
             check=True,
         )
         (wheel,) = work.glob("*.whl")
@@ -57,6 +58,7 @@ def main() -> None:
         subprocess.run(  # noqa: S603 - install the one local wheel into a fresh venv
             [*pip, "--python", python, "install", "--no-index", "--no-deps", wheel],
             cwd=work,
+            timeout=60,
             check=True,
         )
         subprocess.run(  # noqa: S603 - isolated interpreter with no development packages
@@ -69,6 +71,7 @@ def main() -> None:
                 ".relative_to(Path(sys.prefix).resolve())",
             ],
             cwd=work,
+            timeout=30,
             check=True,
         )
         check_commands(bin_dir, project["scripts"])
