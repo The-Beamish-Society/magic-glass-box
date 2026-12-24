@@ -771,7 +771,10 @@ The proof needs no credential and makes no provider request. See
 [docs/worker-storage.md](docs/worker-storage.md) for the authority and recovery
 contract.
 
-The M19B controller appliance has retained local packaging and identity proofs:
+Run the M19B packaging and identity proof on a native Linux host with a
+local rootful Docker engine. This disposable controller gets access to
+`/var/run/docker.sock`, which grants host authority. Use a trusted test host.
+Docker Desktop rewrites the mount sources and fails the identity check.
 
 ```console
 docker build --file docker/remote-runner-appliance.Dockerfile \

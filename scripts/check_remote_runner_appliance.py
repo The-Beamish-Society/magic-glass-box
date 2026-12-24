@@ -5,11 +5,14 @@ import argparse
 import json
 import secrets
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
+
+DOCKER_SOCKET = Path("/var/run/docker.sock")
 
 
 class ProofError(RuntimeError):
@@ -144,16 +147,25 @@ def write_config_volume(image: str, volume: str, config: bytes) -> None:
 
 
 def prove(image: str) -> dict[str, object]:
+    try:
+        socket = DOCKER_SOCKET.stat()
+    except OSError as exc:
+        raise ProofError("Docker socket is unavailable") from exc
+    if not stat.S_ISSOCK(socket.st_mode) or not 0 <= socket.st_gid <= 2**31 - 1:
+        raise ProofError("Docker socket or group is invalid")
     suffix = secrets.token_hex(8)
     container = f"mgb-appliance-proof-{suffix}"
     config_volume = f"mgb-appliance-config-{suffix}"
-    state_directory = Path(
+    # The controller owns only the child. Keep the parent caller-owned so
+    # cleanup can remove that child even under a sticky /tmp.
+    proof_root = Path(
         tempfile.mkdtemp(prefix=f"mgb-appliance-state-{suffix}-")
     ).resolve()
-    state_directory.chmod(0o700)
+    state_directory = proof_root / "state"
     created = False
     volumes: list[str] = []
     try:
+        state_directory.mkdir(mode=0o700)
         metadata = exact_json(
             docker(["image", "inspect", image]), subject="image inspection"
         )
@@ -191,7 +203,7 @@ def prove(image: str) -> dict[str, object]:
                 "--user",
                 "65532:65532",
                 "--group-add",
-                "0",
+                str(socket.st_gid),
                 "--cpus",
                 "2.000",
                 "--memory",
@@ -207,7 +219,7 @@ def prove(image: str) -> dict[str, object]:
                 "--mount",
                 f"type=bind,src={state_directory},dst={state_directory}",
                 "--mount",
-                "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock",
+                f"type=bind,src={DOCKER_SOCKET},dst=/var/run/docker.sock",
                 image,
             ]
         )
@@ -352,6 +364,7 @@ def prove(image: str) -> dict[str, object]:
                 timeout=30,
             )
             state_directory.rmdir()
+        proof_root.rmdir()
 
 
 def main(argv: Sequence[str] | None = None) -> int:

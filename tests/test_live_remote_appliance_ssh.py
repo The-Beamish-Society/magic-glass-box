@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -62,6 +64,78 @@ class M19BForcedSSHProofTests(unittest.TestCase):
             ):
                 self.assertEqual(local_proof.main(options), 0)
                 prove.assert_called_once_with(image)
+
+    def test_local_proof_matches_the_socket_group_and_cleans_up_after_failure(
+        self,
+    ) -> None:
+        image = "proof:custom"
+        metadata = {
+            "User": "65532:65532",
+            "Entrypoint": ["/usr/local/bin/magic-glass-box-remote-runner"],
+            "Cmd": [
+                "controller",
+                "--config",
+                "/etc/magic-glass-box/remote-runner.json",
+            ],
+        }
+        created = []
+        states = []
+
+        def fake_docker(command):
+            if command[:2] == ["image", "inspect"]:
+                return json.dumps([{"Config": metadata}]).encode()
+            if command[0] == "create":
+                created.append(command)
+                raise local_proof.ProofError("interrupted controller creation")
+            self.assertEqual(command[:2], ["volume", "create"])
+            return b""
+
+        with (
+            tempfile.TemporaryDirectory() as root,
+            mock.patch.object(local_proof, "docker", side_effect=fake_docker),
+            mock.patch.object(
+                local_proof,
+                "initialize_state_directory",
+                side_effect=lambda _, path: states.append(path),
+            ),
+            mock.patch.object(local_proof.subprocess, "run"),
+            mock.patch.object(local_proof, "docker_executable", return_value="docker"),
+            mock.patch.object(local_proof.tempfile, "tempdir", root),
+            mock.patch.object(local_proof, "DOCKER_SOCKET") as sock,
+        ):
+            sock.__str__.return_value = "/var/run/docker.sock"
+            sock.stat.return_value = mock.Mock(st_mode=stat.S_IFSOCK, st_gid=988)
+            with self.assertRaisesRegex(local_proof.ProofError, "interrupted"):
+                local_proof.prove(image)
+            self.assertEqual(list(Path(root).iterdir()), [])
+            self.assertEqual(len(created), 1)
+            args = created[0]
+            self.assertEqual(args.count("--group-add"), 1)
+            self.assertEqual(args[args.index("--group-add") + 1], "988")
+            self.assertIn(
+                "type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock", args
+            )
+            self.assertEqual(states[0].parent.parent, Path(root).resolve())
+
+    def test_local_proof_refuses_invalid_or_unavailable_engine_socket(self) -> None:
+        for mode, gid in (
+            (stat.S_IFREG, 988),
+            (stat.S_IFSOCK, -1),
+            (stat.S_IFSOCK, 2**31),
+            (None, None),
+        ):
+            with (
+                self.subTest(mode=mode, gid=gid),
+                mock.patch.object(local_proof, "DOCKER_SOCKET") as sock,
+                mock.patch.object(local_proof, "docker") as docker,
+                self.assertRaisesRegex(local_proof.ProofError, "socket"),
+            ):
+                if mode is None:
+                    sock.stat.side_effect = FileNotFoundError
+                else:
+                    sock.stat.return_value = mock.Mock(st_mode=mode, st_gid=gid)
+                local_proof.prove("proof:custom")
+            docker.assert_not_called()
 
     def test_dedicated_runner_account_is_non_privileged_and_exact(self) -> None:
         proof = load_proof_module()
