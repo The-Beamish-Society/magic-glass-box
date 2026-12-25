@@ -71,6 +71,13 @@ if [ "$*" = "$FAIL" ]; then exit 17; fi
         self.assertNotEqual(code, 0)
         self.assertEqual(calls, [])
 
+    def test_coverage_report_requires_branches_and_at_least_85_percent(self):
+        config = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"][
+            "coverage"
+        ]
+        self.assertIs(config["run"].get("branch", False), True)
+        self.assertGreaterEqual(config["report"].get("fail_under", 0), 85)
+
     def test_make_propagates_every_failed_check(self):
         for target, version, failure in (
             ("lint", "3.15", "-m ruff format --check ."),
@@ -183,11 +190,17 @@ class WheelContractTests(unittest.TestCase):
             run.call_args.kwargs["env"], {"PATH": os.defpath, "PYTHONNOUSERSITE": "1"}
         )
 
-    def test_build_stops_only_its_own_group_on_timeout(self):
+    def test_build_propagates_exit_status_and_stops_its_group_on_interruption(self):
         from scripts.check_wheel import run_build
 
         args = ["pip", "wheel"]
-        for outcome in (0, 17, subprocess.TimeoutExpired(args, 120)):
+        for outcome in (
+            0,
+            17,
+            -signal.SIGKILL,
+            subprocess.TimeoutExpired(args, 120),
+            KeyboardInterrupt(),
+        ):
             with (
                 self.subTest(outcome=outcome),
                 mock.patch.dict(
@@ -198,10 +211,11 @@ class WheelContractTests(unittest.TestCase):
             ):
                 process = spawn.return_value.__enter__.return_value
                 process.wait.side_effect = [outcome]
-                if isinstance(outcome, subprocess.TimeoutExpired):
-                    # Losing the race with an exiting group preserves the timeout.
-                    kill.side_effect = ProcessLookupError
-                    with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                if isinstance(outcome, (subprocess.TimeoutExpired, KeyboardInterrupt)):
+                    if isinstance(outcome, subprocess.TimeoutExpired):
+                        # A group that already exited must not mask the timeout.
+                        kill.side_effect = ProcessLookupError
+                    with self.assertRaises(type(outcome)) as raised:
                         run_build(args, cwd=ROOT, timeout=120)
                     self.assertIs(raised.exception, outcome)
                     kill.assert_called_once_with(process.pid, signal.SIGKILL)
