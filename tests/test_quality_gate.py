@@ -133,102 +133,59 @@ class WorkflowLoader(yaml.BaseLoader):
         return mapping
 
 
-def assert_required_quality_aggregator(workflow: str) -> str:
-    """Check the reviewed execution path and return its actual aggregate script."""
+SHARED_CHECK = (
+    "The-Beamish-Society/.github/.github/workflows/check.yml"
+    "@5de12d1402fff50cb84402b90b12717981f283dd"
+)
 
+
+def assert_required_quality_aggregator(workflow: str) -> str:
+    """Only the reviewed reusable workflow can feed the protected context."""
     loader = WorkflowLoader(workflow)
     try:
         document = loader.get_single_data()
     finally:
         loader.dispose()
 
-    jobs = document.get("jobs", {})
-    if not {"quality", "checks"} <= set(jobs):
-        raise AssertionError("quality must be a dedicated aggregate job")
+    failure = "required jobs must propagate every failure"
+    jobs = document.pop("jobs")
+    if document != {
+        "name": "quality",
+        "on": {"pull_request": "", "push": {"branches": ["main"]}},
+        "permissions": {"contents": "read"},
+    }:
+        raise AssertionError(failure)
+    if set(jobs) != {"check", "quality"} or jobs["check"] != {
+        "uses": SHARED_CHECK,
+        "with": {
+            "checks": '["lint", "test", "package"]',
+            "python": '["3.13", "3.15"]',
+            "timeout-minutes": "35",
+        },
+    }:
+        raise AssertionError(failure)
     aggregate = jobs["quality"]
     if aggregate.get("if") != "${{ always() }}":
         raise AssertionError("quality aggregate must run after every dependency result")
-    needs = aggregate.get("needs")
-    if not isinstance(needs, list) or set(needs) != set(jobs) - {"quality"}:
+    if aggregate.get("needs") != ["check"]:
         raise AssertionError("quality aggregate must depend on every other job")
-
-    # This is a contract for this repository's jobs, not an expression evaluator.
-    # Any new condition, shell, environment or default needs explicit review.
-    failure = "required jobs must propagate every failure"
-    if (
-        document.get("on") != {"pull_request": "", "push": {"branches": ["main"]}}
-        or document.get("permissions") != {"contents": "read"}
-        or set(document) - {"name", "on", "permissions", "concurrency", "jobs"}
-    ):
+    if aggregate != {
+        "name": "quality",
+        "runs-on": "ubuntu-24.04",
+        "timeout-minutes": "5",
+        "if": "${{ always() }}",
+        "needs": ["check"],
+        "steps": [
+            {
+                "name": "Require the Beamish checks",
+                "env": {"CHECK_RESULT": "${{ needs.check.result }}"},
+                "shell": "bash",
+                "run": 'test "$CHECK_RESULT" = success',
+            }
+        ],
+    }:
         raise AssertionError(failure)
-    for name, job in jobs.items():
-        allowed = {"name", "runs-on", "timeout-minutes", "steps"}
-        if name == "quality":
-            allowed.update({"if", "needs", "env"})
-        if set(job) - allowed or job.get("name", name) != name:
-            raise AssertionError(failure)
-        for step in job["steps"]:
-            step_keys = {"name", "uses", "with"} if "uses" in step else {"name", "run"}
-            if name == "quality":
-                step_keys = {"name", "shell", "run"}
-            if set(step) - step_keys:
-                raise AssertionError(failure)
-
-    steps = jobs["checks"]["steps"]
-    if len(steps) != 4:
-        raise AssertionError(failure)
-    checkout, setup, install, make = steps
-    if (
-        not re.fullmatch(r"actions/checkout@[0-9a-f]{40}", checkout.get("uses", ""))
-        or "with" in checkout
-        or not re.fullmatch(r"actions/setup-python@[0-9a-f]{40}", setup.get("uses", ""))
-        or setup.get("with")
-        != {
-            "python-version": "3.13",
-            "cache": "pip",
-            "cache-dependency-path": "requirements-development.lock",
-        }
-        or install.get("run")
-        != "python -m pip install --require-hashes -r requirements-development.lock"
-        or make.get("run") != "make quality PYTHON=python"
-    ):
-        raise AssertionError(failure)
-
-    if (
-        aggregate.get("env") != {"MGB_REQUIRED_JOB_RESULTS": "${{ toJSON(needs) }}"}
-        or len(aggregate["steps"]) != 1
-        or aggregate["steps"][0].get("shell") != "bash"
-    ):
-        raise AssertionError(failure)
-    script = aggregate["steps"][0].get("run", "")
-    # The only shell command is the literal Python heredoc. An environment-
-    # dependent early exit must fail even if its variable is absent locally.
-    lines = script.splitlines()
-    if (
-        not lines
-        or lines[0] != "python3 - <<'PY'"
-        or lines[-1] != "PY"
-        or lines.count("PY") != 1
-    ):
-        raise AssertionError(failure)
-    body = ast.parse("\n".join(lines[1:-1]))
-    # The reviewed Python program reads exactly one input from the runner.
-    os_refs = [
-        node
-        for node in ast.walk(body)
-        if isinstance(node, ast.Name) and node.id == "os"
-    ]
-    if len(os_refs) != 1 or not any(
-        isinstance(node, ast.Subscript)
-        and isinstance(node.value, ast.Attribute)
-        and node.value.value is os_refs[0]
-        and node.value.attr == "environ"
-        and isinstance(node.slice, ast.Constant)
-        and node.slice.value == "MGB_REQUIRED_JOB_RESULTS"
-        for node in ast.walk(body)
-    ):
-        raise AssertionError(failure)
-    return script
+    return aggregate["steps"][0]["run"]
 
 
 def read_m20b_mutation_attestations(directory: Path) -> dict[int, dict[str, object]]:
@@ -637,174 +594,126 @@ class MutationScoreGateTests(unittest.TestCase):
             makefile,
         )
 
-    def test_github_quality_workflow_uses_the_locked_toolchain_and_make_gate(
-        self,
-    ) -> None:
-        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        for original, replacement in (
-            ('python-version: "3.13"', 'python-version: "3.12"'),
-            ('python-version: "3.13"', 'python-version: "3.14"'),
-            ("--require-hashes ", ""),
-            (
-                "cache-dependency-path: requirements-development.lock",
-                "cache-dependency-path: other",
-            ),
-            ("contents: read", "contents: write"),
-            ("- main", "- other"),
-            ("make quality PYTHON=python", "make lint PYTHON=python"),
-        ):
-            with self.subTest(original=original):
-                changed = workflow.replace(original, replacement)
-                self.assertNotEqual(changed, workflow)
-                with self.assertRaisesRegex(
-                    AssertionError, "must propagate every failure"
-                ):
-                    assert_required_quality_aggregator(changed)
-
-    def test_github_quality_workflow_has_one_fail_closed_required_check(
-        self,
-    ) -> None:
-        assert_required_quality_aggregator(QUALITY_WORKFLOW.read_text(encoding="utf-8"))
-
-    def test_github_quality_aggregator_rejects_skip_and_dependency_drift(
-        self,
-    ) -> None:
-        workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        with self.assertRaisesRegex(AssertionError, "must run"):
-            assert_required_quality_aggregator(
-                workflow.replace("if: ${{ always() }}", "if: ${{ false }}")
-            )
-        with self.assertRaisesRegex(AssertionError, "every other job"):
-            assert_required_quality_aggregator(
-                workflow
-                + "\n  unaggregated_failure:\n"
-                + "    runs-on: ubuntu-latest\n"
-                + "    steps:\n"
-                + "      - run: exit 1\n"
-            )
-
-    def test_github_quality_aggregator_propagates_every_terminal_failure(
-        self,
-    ) -> None:
+    def test_github_quality_workflow_has_one_fail_closed_required_check(self):
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
         script = assert_required_quality_aggregator(workflow)
         bash = shutil.which("bash")
         self.assertIsNotNone(bash)
+        for result in (
+            "success",
+            "failure",
+            "skipped",
+            "cancelled",
+            "",
+            None,
+            "unknown",
+        ):
+            env = {} if result is None else {"CHECK_RESULT": result}
+            with self.subTest(result=result):
+                completed = subprocess.run(  # noqa: S603 - reviewed literal shell test
+                    [bash, "-eu", "-o", "pipefail", "-c", script],
+                    env=env,
+                    check=False,
+                    capture_output=True,
+                    timeout=10,
+                )
+                self.assertEqual(completed.returncode == 0, result == "success")
 
-        def run(results: dict[str, str]) -> subprocess.CompletedProcess[str]:
-            environment = {
-                # This script runs in the aggregate job, even when the caller
-                # of the test is the upstream checks job.
-                "PATH": os.environ["PATH"],
-                "CI": "true",
-                "GITHUB_ACTIONS": "true",
-                "GITHUB_JOB": "quality",
-                "GITHUB_WORKFLOW": "quality",
-                "GITHUB_EVENT_NAME": "pull_request",
-                "GITHUB_REF": "refs/pull/123/merge",
-                "RUNNER_OS": "Linux",
-                "RUNNER_ARCH": "X64",
-                "MGB_REQUIRED_JOB_RESULTS": json.dumps(
-                    {name: {"result": result} for name, result in results.items()}
-                ),
-            }
-            return subprocess.run(  # noqa: S603 - fixed shell and tracked script
-                [bash, "-eu", "-o", "pipefail", "-c", script],
-                cwd=ROOT,
-                env=environment,
-                check=False,
-                capture_output=True,
-                encoding="utf-8",
-                timeout=30,
-            )
-
-        for other_jobs in ({}, {"another": "success"}):
-            self.assertEqual(run({**other_jobs, "checks": "success"}).returncode, 0)
-            for result in ("failure", "skipped", "cancelled"):
-                with self.subTest(result=result, other_jobs=other_jobs):
-                    failed = run({**other_jobs, "checks": result})
-                    self.assertEqual(failed.returncode, 1)
-                    self.assertIn("checks", failed.stdout)
-                    self.assertIn(result, failed.stdout)
-
-    def test_github_required_jobs_cannot_mask_step_failures(self) -> None:
+    def test_github_required_jobs_cannot_mask_step_failures(self):
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        make = "        run: make quality PYTHON=python"
-        aggregate = "        shell: bash"
-        checks = "    name: checks"
-        results = "MGB_REQUIRED_JOB_RESULTS: ${{ toJSON(needs) }}"
-
-        def reject(original: str, replacement: str) -> None:
+        for original, replacement in (
+            ("pull_request:", "# pull_request:"),
+            ("branches: [main]", "branches: [other]"),
+            ("contents: read", "contents: write"),
+            ("jobs:", "concurrency: production\njobs:"),
+            ("jobs:", "defaults: {run: {shell: sh}}\njobs:"),
+            ("  check:", "  check:\n    if: false"),
+            ("  check:", "  check:\n    secrets: inherit"),
+            ("  check:", "  check:\n    continue-on-error: true"),
+            (SHARED_CHECK, SHARED_CHECK.split("@")[0] + "@main"),
+            ("3.13", "3.14"),
+            ("3.15", "3.13"),
+            ('"lint", ', ""),
+            ('"test", ', ""),
+            (', "package"', ""),
+            ("timeout-minutes: 35", "timeout-minutes: 1"),
+            ("timeout-minutes: 5", "timeout-minutes: 300"),
+            ("ubuntu-24.04", "ubuntu-latest"),
+            ("name: quality\n    needs", "name: optional\n    needs"),
+            ("needs: [check]", "needs: []"),
+            ("${{ always() }}", "${{ false }}"),
+            ("  quality:", "  quality:\n    if: false"),
+            ("  quality:", "  quality:\n    continue-on-error: true"),
+            ("  quality:", "  extra: {}\n  quality:"),
+            ("- name: Require", "- if: false\n        name: Require"),
+            ("shell: bash", "shell: bash -c 'exit 0' {0}"),
+            ("shell: bash", "shell: bash\n        continue-on-error: true"),
+            ("shell: bash", "shell: bash\n        run: exit 0"),
+            ("${{ needs.check.result }}", "success"),
+            (
+                'test "$CHECK_RESULT" = success',
+                'test "$CHECK_RESULT" = success || true',
+            ),
+        ):
             with self.subTest(original=original, replacement=replacement):
                 self.assertEqual(workflow.count(original), 1)
-                with self.assertRaisesRegex(
-                    AssertionError, "must propagate every failure"
-                ):
+                with self.assertRaises(AssertionError):
                     assert_required_quality_aggregator(
                         workflow.replace(original, replacement)
                     )
 
-        for directive in (
-            "continue-on-error: true  # keep going",
-            "continue-on-error: ${{ true }}",
-            "continue-on-error: 'true'",
-            "if: ${{ !cancelled() && false }}",
-            "shell: bash -c 'exit 0' {0}",
-            "env: {MAKEFLAGS: -n}",
-            "run: exit 0",  # duplicate key
-        ):
-            reject(make, f"        {directive}\n{make}")
-        for directive in (
-            "continue-on-error: true",
-            "if: false",
-            "if: ${{ always() && false }}",
-            "env: {MGB_REQUIRED_JOB_RESULTS: '{}'}",
-        ):
-            reject(aggregate, f"        {directive}\n{aggregate}")
-        for label, guard in (
-            ("Enforce formatting", "${{ false }}"),
-            ("Require every CI", "false"),
-        ):
-            reject(f"- name: {label}", f"- if: {guard}\n        name: {label}")
-
-        command = "          python3 - <<'PY'"
-        reject(command, '          [ -n "$GITHUB_RUN_ID" ] && exit 0\n' + command)
-        reject(command, command.replace("'PY'", "PY"))
-        reject("          PY\n", "          PY\n          exit 0\n")
-        reject(
-            "          import os",
-            "          import os\n          if os.getenv('GITHUB_SHA'): exit(0)",
-        )
-        reject(make, make + " || true")
-        reject(make, "        run: |\n          echo 'run: make quality PYTHON=python'")
-        reject("  pull_request:", "  # pull_request:")
-        reject("    name: quality", "    name: optional")
-        reject(results, "MGB_REQUIRED_JOB_RESULTS: '{}' # " + results)
-        reject(checks, checks + "\n    continue-on-error: ${{ true }}")
-        reject(checks, checks + "\n    if: ${{ false }}")
-        reject("jobs:", "defaults:\n  run:\n    shell: bash -c 'exit 0' {0}\njobs:")
-        reject(
-            checks,
-            checks + "\n    defaults:\n      run:\n        shell: bash -c 'exit 0' {0}",
-        )
-        reject(aggregate, aggregate + " -c 'exit 0' {0}")
-        reject(
-            "        run: python -m pip",
-            "        if: false\n        run: python -m pip",
-        )
-
-    def test_github_quality_accepts_equivalent_yaml(self) -> None:
+    def test_github_quality_accepts_equivalent_yaml(self):
         workflow = QUALITY_WORKFLOW.read_text(encoding="utf-8")
-        equivalent = workflow.replace("needs:\n      - checks", "needs: [checks]")
-        equivalent = equivalent.replace(
-            "run: make quality PYTHON=python",
-            "run: 'make quality PYTHON=python' # required",
-        )
+        equivalent = workflow.replace("needs: [check]", "needs:\n      - check")
         self.assertNotEqual(equivalent, workflow)
         self.assertEqual(
             assert_required_quality_aggregator(equivalent),
             assert_required_quality_aggregator(workflow),
         )
+
+    def test_beamish_jobs_install_the_lock_and_run_real_make_targets(self):
+        self.assertEqual(
+            makefile_recipe("setup"),
+            (
+                "",
+                (
+                    "python3 -m venv .venv",
+                    ".venv/bin/python -m pip install --require-hashes "
+                    "-r requirements-development.lock",
+                ),
+            ),
+        )
+        self.assertEqual(
+            makefile_recipe("package"), ("", ('"$(PYTHON)" -I scripts/check_wheel.py',))
+        )
+        self.assertEqual(makefile_recipe("check"), ("quality package", ()))
+        self.assertEqual(makefile_recipe("quality"), ("lint coverage", ()))
+        self.assertEqual(
+            makefile_recipe("lint")[1],
+            (
+                '"$(PYTHON)" -m ruff format --check .',
+                '"$(PYTHON)" -m ruff check .',
+            ),
+        )
+        self.assertEqual(
+            makefile_recipe("coverage"),
+            (
+                "require-git",
+                (
+                    '"$(PYTHON)" -m coverage erase',
+                    'PYTHONPATH=src "$(PYTHON)" -m coverage run '
+                    "-m unittest discover -s tests",
+                    '"$(PYTHON)" -m coverage report',
+                ),
+            ),
+        )
+        self.assertIn(
+            "setuptools>=77",
+            tomllib.loads(PYPROJECT.read_text())["project"]["optional-dependencies"][
+                "development"
+            ],
+        )
+        self.assertRegex(DEVELOPMENT_LOCK.read_text(), r"(?m)^setuptools==")
 
     def test_mutation_attestation_contract_rejects_invalid_evidence(self) -> None:
         attestations: dict[int, dict[str, object]] = {
@@ -1278,8 +1187,24 @@ class MutationScoreGateTests(unittest.TestCase):
         self.assertIn("- src/magic_glass_box/**", configuration)
         self.assertIn("- tests/**", configuration)
 
-    def test_official_code_gates_fail_when_git_is_unavailable(self) -> None:
-        makefile = MAKEFILE.read_text(encoding="utf-8")
+    def test_require_git_refuses_an_empty_path(self) -> None:
+        make = shutil.which("make")
+        self.assertIsNotNone(make)
+        with tempfile.TemporaryDirectory() as empty:
+            result = subprocess.run(  # noqa: S603 - run the repository prerequisite
+                [make, "require-git"],
+                cwd=ROOT,
+                env={"PATH": empty},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Git is required for this gate", result.stderr)
+
+    def test_official_code_gates_depend_on_require_git(self) -> None:
+        makefile = MAKEFILE.read_text(encoding="utf-8").splitlines()
 
         self.assertIn(".PHONY: require-git", makefile)
         self.assertIn("test: require-git", makefile)

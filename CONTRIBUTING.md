@@ -74,6 +74,74 @@ percentages remain useful review signals, but they are not silently promoted
 into a different release policy; low-risk diagnostics and high-risk authority
 boundaries do not become equivalent merely because they occupy one module.
 
+## GitHub quality check
+
+From a clean checkout, select Python 3.13 or 3.15 as `python3`, run
+`make setup`, then `make check`. Setup creates `.venv` and installs the
+hashed development lock. If you already use the frozen uv environment,
+sync it after a lock change. Keep different interpreters in separate
+environments.
+
+[The caller](.github/workflows/quality.yml) pins
+[Beamish check v1.1.0](https://github.com/The-Beamish-Society/.github/blob/5de12d1402fff50cb84402b90b12717981f283dd/.github/workflows/check.yml).
+The shared workflow runs on Ubuntu 24.04 with read-only contents access,
+checkout credential persistence disabled and a 35-minute limit per
+Makefile job. Its concurrency key uses the PR number for pull requests
+and the commit SHA for pushes. A newer run on the same pull request
+cancels the superseded run. Keep concurrency in the shared workflow.
+
+| Check | What runs |
+| --- | --- |
+| `test (3.13)` | Full suite with the combined statement and branch floor of 85%. |
+| `test (3.15)` | Full suite on the newest supported stable Python. |
+| `lint` | Ruff format check and lint on 3.15. |
+| `package` | Build with the locked backend offline. Install only that wheel into a fresh environment, verify the import location and run every declared command with `--help`. |
+| `workflows` | Actionlint and the offline zizmor audit at medium severity and above. |
+| `sealed` | Shared verification of checksum lists present on the base. |
+
+Each `make package` run builds in a fresh temporary directory from the
+current `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `schemas/`.
+This includes uncommitted edits. Local build output and generated package
+metadata stay in the checkout and cannot supply a deleted module. If a
+new packaging input lives elsewhere, update
+[`stage_source`](scripts/check_wheel.py) and its contract test together.
+
+The shared workflow calls `make test` on both interpreters. Under GitHub
+Actions it selects `make coverage` for 3.13 and plain discovery for 3.15.
+A different version fails the job. Local `make test` remains plain
+discovery. `make check` runs lint, coverage and packaging on the selected
+local interpreter. Update the caller, Makefile and contract tests together
+when changing the supported endpoints.
+
+The shared verdict requires every dependency to succeed. The repository's
+always-running `quality` job accepts only a successful shared call.
+A failure, skip, cancellation or missing result cannot produce a successful
+`quality` check. An interrupted workflow may itself be cancelled. Keep
+`quality` as the one required context while that is the branch policy.
+
+### Repository policy
+
+On 2026-12-24 GitHub reported classic protection for `main` with one
+required context, `quality`. It applies to non-admins and has no app
+binding. Strict up-to-date checks, mandatory approving reviews and
+administrator enforcement were off. Force pushes were disabled. No
+additional branch rules were returned. These are external settings.
+Changing an app binding, requiring reviews or removing administrator
+bypass is a separate maintainer decision.
+
+Recheck the live settings with an account that can read branch protection.
+
+```console
+gh api repos/The-Beamish-Society/magic-glass-box/branches/main/protection --jq '{checks: .required_status_checks.checks, strict: .required_status_checks.strict, reviews: .required_pull_request_reviews, admins: .enforce_admins.enabled, force: .allow_force_pushes.enabled}'
+gh api repos/The-Beamish-Society/magic-glass-box/rules/branches/main
+```
+
+The shared workflow audit is required. An installation failure fails its
+job. `make dependency-audit` is a separate operator check. If the advisory
+service is unavailable, record an incomplete audit and retry. CodeQL,
+mutation campaigns, Docker, SSH and paid provider proofs are outside this
+workflow. A green check supplies no evidence for those activities.
+
 ## Mutation testing cadence
 
 Choose the scope before running Mutmut. **Clean** means starting from a
