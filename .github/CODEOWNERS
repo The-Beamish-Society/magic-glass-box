@@ -1,0 +1,3 @@
+/.github/                   @psyberone @thebeamishsociety
+/tests/test_quality_gate.py @psyberone @thebeamishsociety
+/tests/test_ci_contract.py  @psyberone @thebeamishsociety
