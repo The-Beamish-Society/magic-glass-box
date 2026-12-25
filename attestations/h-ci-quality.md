@@ -1,5 +1,46 @@
 # H-CI review record
 
+## Clean builds after the review of `80d9bb0e`
+
+**G5-1**. A repeat package check could pass after a command's source file
+was deleted. Setuptools copied the old module from `build/lib` into
+the next wheel. The [checker](../scripts/check_wheel.py) now stages the
+[current packaging inputs](../CONTRIBUTING.md#github-quality-check) in a
+new temporary directory for every build. Uncommitted edits are included.
+The [contract test](../tests/test_ci_contract.py) failed on the old
+checker because the build saw stale output and passed after the fix.
+
+In a disposable checkout the original check passed with all eight
+commands, then passed again with `remote_appliance_cli.py` removed.
+Moving the previous output aside exposed the missing module. With the
+old output restored, the revised check caught that same deletion.
+Restoring the source made all eight commands pass. The 95 files in the
+old build and metadata directories had identical checksums before and
+after the two revised checks.
+
+### Verification of the clean build
+
+The builder measured `5d56682982316ef49e7fce701e18caf15be874ea`.
+Only attestations changed afterwards. Both Linux arm64 jobs used the
+hashed lock and passed Ruff, packaging and the delayed scheduling tests.
+The optional Krab integration was skipped because its checkout was absent.
+The four changed test modules also passed on macOS under Python 3.13 and
+3.15 (145 tests each).
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,439 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,439 tests, 1 skipped | Measured on 3.13 only |
+
+A fresh [focused run](#initial-focused-mutation-check) killed 174 of 176
+mutations (98.86%). The two survivors still affect only the help error
+and success message. The [export](mutation/h-ci-wheel-v3/stats.json),
+[raw outcomes](mutation/h-ci-wheel-v3/check_wheel.py.meta) and
+[checksums](mutation/h-ci-wheel-v3/digests.txt) support the
+[short replay](#short-replay). Older records below refer to their
+respective commits. Live PR cancellation and on-runner credential
+handling still await verification.
+
 ## Review fixes since `9b279361`
 
 Five Gates returned two medium findings. The builder tested
@@ -144,8 +185,8 @@ The package smoke additionally requires the locked build backend.
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
 PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs
-shasum -a 256 -c attestations/mutation/h-ci-wheel-v2/digests.txt
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v2/stats.json --minimum 80
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v3/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v3/stats.json --minimum 80
 ```
 
 Run `make package` after `make setup` for the actual wheel build, isolated
