@@ -1187,7 +1187,23 @@ class MutationScoreGateTests(unittest.TestCase):
         self.assertIn("- src/magic_glass_box/**", configuration)
         self.assertIn("- tests/**", configuration)
 
-    def test_official_code_gates_fail_when_git_is_unavailable(self) -> None:
+    def test_require_git_refuses_an_empty_path(self) -> None:
+        make = shutil.which("make")
+        self.assertIsNotNone(make)
+        with tempfile.TemporaryDirectory() as empty:
+            result = subprocess.run(  # noqa: S603 - run the repository prerequisite
+                [make, "require-git"],
+                cwd=ROOT,
+                env={"PATH": empty},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=10,
+            )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Git is required for this gate", result.stderr)
+
+    def test_official_code_gates_depend_on_require_git(self) -> None:
         makefile = MAKEFILE.read_text(encoding="utf-8").splitlines()
 
         self.assertIn(".PHONY: require-git", makefile)
