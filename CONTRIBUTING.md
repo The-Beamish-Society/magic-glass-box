@@ -121,19 +121,34 @@ A failure, skip, cancellation or missing result cannot produce a successful
 
 ### Repository policy
 
-On 2026-12-24 GitHub reported classic protection for `main` with one
-required context, `quality`. It applies to non-admins and has no app
-binding. Strict up-to-date checks, mandatory approving reviews and
-administrator enforcement were off. Force pushes were disabled. No
-additional branch rules were returned. These are external settings.
-Changing an app binding, requiring reviews or removing administrator
-bypass is a separate maintainer decision.
+As of 2026-12-25, the [main ruleset](https://github.com/The-Beamish-Society/magic-glass-box/rules/30515255)
+requires `quality` from GitHub Actions (integration 15368). It does not
+require the branch to be up to date. It blocks deletion and force pushes
+and permits merge commits only.
 
-Recheck the live settings with an account that can read branch protection.
+The ruleset requires one approval and resolved review conversations
+for ordinary PRs. GitHub's [additional approval rule for unattributed
+Copilot PRs](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#additional-approval-for-unattributed-copilot-pull-requests)
+is enabled. Changes to the diff dismiss stale approvals. There is no
+separate last-push approval requirement. The development App reported
+`never` for its own bypass permission. Administrator bypass was not visible
+to the App.
+
+[CODEOWNERS](.github/CODEOWNERS) assigns `.github/` and the two named
+CI test modules to both maintainers. Either eligible owner can supply the
+required review on a covered change. GitHub reads CODEOWNERS from the PR's
+base branch, so ownership takes effect once the file lands there.
+When changing ownership, update the [policy test](tests/test_codeowners.py)
+and verify each owner's write access. The test checks the declared paths
+and names. GitHub determines who can approve.
+
+Recheck the external rules with an account that can read them. The last
+command checks GitHub's parsing of the file once it exists on `main`.
 
 ```console
-gh api repos/The-Beamish-Society/magic-glass-box/branches/main/protection --jq '{checks: .required_status_checks.checks, strict: .required_status_checks.strict, reviews: .required_pull_request_reviews, admins: .enforce_admins.enabled, force: .allow_force_pushes.enabled}'
 gh api repos/The-Beamish-Society/magic-glass-box/rules/branches/main
+gh api repos/The-Beamish-Society/magic-glass-box/rulesets/30515255
+gh api 'repos/The-Beamish-Society/magic-glass-box/codeowners/errors?ref=main'
 ```
 
 The shared workflow audit is required. An installation failure fails its
