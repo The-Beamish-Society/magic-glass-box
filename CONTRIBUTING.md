@@ -134,6 +134,7 @@ separate last-push approval requirement. The development App reported
 `never` for its own bypass permission. Administrator bypass was not visible
 to the App.
 
+The ruleset requires code owner review (`require_code_owner_review: true`).
 [CODEOWNERS](.github/CODEOWNERS) assigns `.github/` and the two named
 CI test modules to both maintainers. Either eligible owner can supply the
 required review on a covered change. GitHub reads CODEOWNERS from the PR's

@@ -131,6 +131,6 @@ for name, digest in record["runtime_proof"]["locks_sha256"].items():
 result = record["result"]
 assert len(json.loads(Path(result["groups_file"]).read_bytes())) == 21
 assert result["score_percent"] == f"{100 * result['killed'] / result['total']:.2f}"
-print("Current inputs, locks, result digests, counts and score verified.")
+print("Historical M20.5 inputs, locks, result digests, counts and score verified.")
 PY
 ```
