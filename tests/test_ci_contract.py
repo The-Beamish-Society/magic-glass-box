@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 import venv
@@ -83,6 +86,49 @@ if [ "$*" = "$FAIL" ]; then exit 17; fi
                 self.assertEqual(calls[-1:], [failure])
 
 
+class WheelProcessTests(unittest.TestCase):
+    def test_timeout_stops_the_backend_and_contains_its_temporary_files(self):
+        from scripts.check_wheel import run_build
+
+        # Like pip, the driver waits for a separate backend. The backend holds
+        # a lock until it exits, even if its parent disappears.
+        driver = """
+import subprocess, sys
+subprocess.run([sys.executable, "-I", "-c", sys.argv[1]], check=True)
+"""
+        backend = """
+import fcntl, signal, tempfile, time
+from pathlib import Path
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+with open("backend.lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    Path("ready").write_text(tempfile.gettempdir())
+    deadline = time.monotonic() + 10
+    while Path("ready").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+"""
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp).resolve()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                run_build(
+                    [sys.executable, "-I", "-c", driver, backend], cwd=work, timeout=2
+                )
+
+            ready = work / "ready"
+            self.assertTrue(ready.exists(), "backend did not start before timeout")
+            with (work / "backend.lock").open() as lock:
+                deadline = time.monotonic() + 2
+                while True:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            self.fail("build backend survived the timeout")
+                        time.sleep(0.02)
+            self.assertEqual(Path(ready.read_text()).resolve(), work)
+
+
 class WheelContractTests(unittest.TestCase):
     def test_all_declared_commands_are_exercised(self):
         from scripts.check_wheel import check_commands
@@ -137,6 +183,45 @@ class WheelContractTests(unittest.TestCase):
             run.call_args.kwargs["env"], {"PATH": os.defpath, "PYTHONNOUSERSITE": "1"}
         )
 
+    def test_build_stops_only_its_own_group_on_timeout(self):
+        from scripts.check_wheel import run_build
+
+        args = ["pip", "wheel"]
+        for outcome in (0, 17, subprocess.TimeoutExpired(args, 120)):
+            with (
+                self.subTest(outcome=outcome),
+                mock.patch.dict(
+                    os.environ, {"TMPDIR": "/old", "LANG": "C"}, clear=True
+                ),
+                mock.patch("subprocess.Popen") as spawn,
+                mock.patch("os.killpg") as kill,
+            ):
+                process = spawn.return_value.__enter__.return_value
+                process.wait.side_effect = [outcome]
+                if isinstance(outcome, subprocess.TimeoutExpired):
+                    # Losing the race with an exiting group preserves the timeout.
+                    kill.side_effect = ProcessLookupError
+                    with self.assertRaises(subprocess.TimeoutExpired) as raised:
+                        run_build(args, cwd=ROOT, timeout=120)
+                    self.assertIs(raised.exception, outcome)
+                    kill.assert_called_once_with(process.pid, signal.SIGKILL)
+                elif outcome:
+                    with self.assertRaises(subprocess.CalledProcessError) as failed:
+                        run_build(args, cwd=ROOT, timeout=120)
+                    self.assertEqual(failed.exception.returncode, outcome)
+                    self.assertEqual(failed.exception.cmd, args)
+                    kill.assert_not_called()
+                else:
+                    run_build(args, cwd=ROOT, timeout=120)
+                    kill.assert_not_called()
+                spawn.assert_called_once_with(
+                    args,
+                    cwd=ROOT,
+                    start_new_session=True,
+                    env={**os.environ, "TMPDIR": str(ROOT)},
+                )
+                process.wait.assert_called_once_with(timeout=120)
+
     def test_build_uses_current_sources_and_leaves_old_outputs_alone(self):
         from scripts import check_wheel
 
@@ -175,9 +260,7 @@ class WheelContractTests(unittest.TestCase):
 
             with (
                 mock.patch.object(check_wheel, "ROOT", checkout),
-                mock.patch.object(
-                    check_wheel.subprocess, "run", side_effect=inspect_build
-                ),
+                mock.patch.object(check_wheel, "run_build", side_effect=inspect_build),
                 self.assertRaises(subprocess.CalledProcessError),
             ):
                 check_wheel.main()
@@ -229,6 +312,7 @@ class WheelContractTests(unittest.TestCase):
             mock.patch.object(check_wheel, "ROOT", Path(checkout)),
             mock.patch("builtins.print"),
             mock.patch.object(check_wheel, "stage_source") as stage_source,
+            mock.patch.object(check_wheel, "run_build") as build,
             mock.patch.object(check_wheel.venv, "EnvBuilder") as builder,
             mock.patch.object(check_wheel, "check_commands") as commands,
             mock.patch.object(check_wheel.subprocess, "run") as run,
@@ -241,10 +325,11 @@ class WheelContractTests(unittest.TestCase):
             (dist / "stale.whl").touch()
             calls = []
 
-            def record(args, *, cwd, check, timeout=None):
-                self.assertTrue(check)
+            def record(args, *, cwd, check=None, timeout=None):
                 self.assertNotEqual(cwd, check_wheel.ROOT)
                 stage = ["build", "install", "import"][len(calls)]
+                if stage != "build":
+                    self.assertTrue(check)
                 self.assertEqual(
                     timeout, {"build": 120, "install": 60, "import": 30}[stage]
                 )
@@ -290,6 +375,7 @@ class WheelContractTests(unittest.TestCase):
                         raise subprocess.TimeoutExpired(args, timeout)
                     raise subprocess.CalledProcessError(1, args)
 
+            build.side_effect = record
             run.side_effect = record
             if fail_at:
                 with self.assertRaises(error):

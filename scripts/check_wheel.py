@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -44,6 +46,26 @@ def stage_source(destination: Path) -> None:
         )
 
 
+def run_build(args: list[str | Path], *, cwd: Path, timeout: int) -> None:
+    """Own pip and its backend until the build finishes or times out."""
+    with subprocess.Popen(  # noqa: S603 - current interpreter and staged local project
+        args,
+        cwd=cwd,
+        start_new_session=True,
+        env={**os.environ, "TMPDIR": str(cwd)},
+    ) as build:
+        try:
+            status = build.wait(timeout=timeout)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            # Signal the private group before the context manager reaps pip.
+            # The backend may outlive pip or ignore a graceful shutdown.
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(build.pid, signal.SIGKILL)
+            raise
+        if status:
+            raise subprocess.CalledProcessError(status, args)
+
+
 def main() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
@@ -51,7 +73,7 @@ def main() -> None:
         work = Path(temp).resolve()
         source = work / "source"
         stage_source(source)
-        subprocess.run(  # noqa: S603 - current interpreter and local project
+        run_build(
             [
                 *pip,
                 "wheel",
@@ -64,7 +86,6 @@ def main() -> None:
             ],
             cwd=work,
             timeout=120,
-            check=True,
         )
         (wheel,) = work.glob("*.whl")
         prefix = work / "clean"
