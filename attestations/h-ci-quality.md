@@ -1,5 +1,61 @@
 # H-CI review record
 
+## Review fixes since `1d477b14`
+
+The measured commit `0dad4d7fe52e351d96a26bfae8bb7d4cc8a3b188` changes only
+[CI contract tests](../tests/test_ci_contract.py). This evidence update
+changes only `attestations/`.
+
+- **G3-3 and G4-3**. Interrupting a wheel build must stop its process
+  group and propagate the original interrupt. A build killed by a signal
+  must report the negative return code and leave the exited group alone.
+- **G5-2**. The coverage configuration must include branches and require
+  at least 85%. The existing command test separately checks that Python
+  3.13 runs the full suite under coverage and reports the result.
+
+Five changes passed the previous tests in disposable copies. The new
+tests caught each change on macOS with Python 3.13.13 and 3.15.3.
+
+| Change in isolation | Observed failure |
+| --- | --- |
+| Handle timeout alone | No group termination on Ctrl-C |
+| Treat only positive exit codes as failures | Missing exception for a signal exit |
+| Lower the coverage floor to 84 | Minimum below 85 |
+| Remove the coverage floor | Default minimum of zero |
+| Disable branch coverage | Branch measurement required |
+
+Separate macOS trials on both interpreters sent SIGINT to a caller while
+a child held a file lock. The caller propagated the interrupt and the
+child released the lock before timeout. A build terminated by SIGTERM
+reported exit code -15. A coverage.py configuration check also confirmed
+that the new test accepts 90% and rejects 84.9%.
+
+The unmodified candidate passed all 150 tests in the four CI-related
+modules on both Mac interpreters, including the live-sized streaming
+response over loopback. Both Linux arm64 suites passed Ruff, the delayed
+scheduling checks and all eight installed commands. Each skipped the
+optional Krab integration because its separate checkout was absent.
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,444 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,444 tests, 1 skipped | Measured on 3.13 only |
+
+A fresh [focused campaign](#initial-focused-mutation-check) killed
+194 of 196 mutations (98.98%). Two diagnostic changes survived. The five
+manual trials above are separate from that score. See the
+[export](mutation/h-ci-wheel-v5/stats.json),
+[raw outcomes](mutation/h-ci-wheel-v5/check_wheel.py.meta),
+[checksums](mutation/h-ci-wheel-v5/digests.txt) and [short replay](#short-replay).
+
+**G1-1 and G1-2** remain external decisions. Both the base and this branch
+define the required `quality` job in the caller. The
+[repository policy](../CONTRIBUTING.md#repository-policy) records the
+existing protection settings. The [shared workflow's lint dependencies](https://github.com/The-Beamish-Society/.github/blob/5de12d1402fff50cb84402b90b12717981f283dd/ci/requirements-workflows.txt)
+pin versions without artifact hashes. This change leaves both policies
+intact. Live PR supersession and runner credential handling still require
+observation on GitHub.
+
 ## Review fixes since `e1f7ba00`
 
 The builder measured `4dca95cd8626410bb9bf3ae533ffca484529bb86`.
@@ -241,8 +297,8 @@ The package smoke additionally requires the locked build backend.
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
 PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs
-shasum -a 256 -c attestations/mutation/h-ci-wheel-v4/digests.txt
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v4/stats.json --minimum 80
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v5/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v5/stats.json --minimum 80
 ```
 
 Run `make package` after `make setup` for the actual wheel build, isolated
