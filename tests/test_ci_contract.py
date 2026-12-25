@@ -39,10 +39,10 @@ if [ "$*" = "$FAIL" ]; then exit 17; fi
         )
         self.python.chmod(0o700)
 
-    def invoke(self, target, version="3.13", failure="", ci=True):
+    def invoke(self, target, version="3.13", failure="", ci=True, *, flags=()):
         (self.root / "calls").write_text("")
         result = subprocess.run(  # noqa: S603 - project Makefile with a recording interpreter
-            [self.make, target, f"PYTHON={self.python}"],
+            [self.make, *flags, target, f"PYTHON={self.python}"],
             env={
                 "PATH": os.environ["PATH"],
                 "VERSION": version,
@@ -56,6 +56,12 @@ if [ "$*" = "$FAIL" ]; then exit 17; fi
             timeout=15,
         )
         return result.returncode, (self.root / "calls").read_text().splitlines()
+
+    def test_ci_can_probe_test_before_setup_without_starting_python(self):
+        # GNU Make can run recursive recipes even under -q. The shared workflow
+        # expects status 1 before setup, when even a Python version check is too early.
+        self.python.write_text("#!/bin/sh\necho called >> calls\nexit 1\n")
+        self.assertEqual(self.invoke("test", flags=("-rq",)), (1, []))
 
     def test_ci_measures_the_complete_suite_once_and_rejects_the_wrong_python(self):
         covered = [

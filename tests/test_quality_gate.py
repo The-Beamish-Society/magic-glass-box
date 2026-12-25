@@ -1188,7 +1188,7 @@ class MutationScoreGateTests(unittest.TestCase):
         self.assertIn("- tests/**", configuration)
 
     def test_official_code_gates_fail_when_git_is_unavailable(self) -> None:
-        makefile = MAKEFILE.read_text(encoding="utf-8")
+        makefile = MAKEFILE.read_text(encoding="utf-8").splitlines()
 
         self.assertIn(".PHONY: require-git", makefile)
         self.assertIn("test: require-git", makefile)
