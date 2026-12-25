@@ -1,5 +1,61 @@
 # H-CI review record
 
+## Review fixes since `e1f7ba00`
+
+The builder measured `4dca95cd8626410bb9bf3ae533ffca484529bb86`.
+Only the wheel checker and tests changed in this round. The evidence
+commit changes only `attestations/`.
+
+- **G2-1**. The [worker tests](../tests/test_worker_transport.py) wait for
+  three distinct heartbeats. With a 100 ms budget, the first renewal ends
+  at 175 ms and the third heartbeat arrives at 225 ms. Renewing only once
+  now fails the exchange. A second test uses a mailbox with a controlled
+  clock to check expiry without progress and after a repeated frame.
+  It detected duplicate renewals, adding time to the old deadline and
+  doubling the initial budget.
+- **G2-2**. The [drain test](../tests/test_supervision.py) finishes the
+  last join exactly at the overall deadline. A previous overdue worker
+  must still cause failure even when both workers have exited. Without
+  overdue work the same final join succeeds. Removing the timeout check
+  failed the first case.
+- **G3-2**. The [wheel checker](../scripts/check_wheel.py) gives pip its
+  own process group and puts temporary output in the disposable workspace.
+  At timeout it kills the group before reaping pip. The [process test](../tests/test_ci_contract.py)
+  failed when a child still held its lock after the original timeout.
+  The revised checker released the lock. A separate live pip trial on
+  each Mac interpreter shortened the 120-second build timeout to five
+  seconds and used a local backend that ignored SIGTERM. Both trials
+  ended with the lock released and the scratch directory empty.
+- **G4-2**. The installer test supplies a stale wheel in `dist/` and
+  requires the newly built wheel. Selecting the stale one failed the test.
+
+### Verification at `4dca95cd`
+
+The 149 tests in the four CI-related test modules passed on macOS under
+Python 3.13.13 and 3.15.3. Six isolated fault replays failed as intended
+on both interpreters. They do not count toward the mutation score.
+
+Both Linux arm64 runs used the hashed development lock and passed Ruff,
+the delayed scheduling checks and all eight installed commands. Each
+skipped the optional Krab integration because its separate checkout was
+absent.
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,443 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,443 tests, 1 skipped | Measured on 3.13 only |
+
+A clean [focused campaign](#initial-focused-mutation-check) killed
+194 of 196 mutations (98.98%). Two diagnostic changes survived. All
+other outcome counts were zero. The selection remains `WheelContractTests`
+for the full checker. The real child-process test in `WheelProcessTests`
+ran in the regular suites. See the [export](mutation/h-ci-wheel-v4/stats.json),
+[raw outcomes](mutation/h-ci-wheel-v4/check_wheel.py.meta),
+[checksums](mutation/h-ci-wheel-v4/digests.txt) and [short replay](#short-replay).
+
+The shared workflow replay and workflow lint checks passed. Live PR
+supersession and runner credential handling still await verification.
+
 ## Clean builds after the review of `80d9bb0e`
 
 **G5-1**. A repeat package check could pass after a command's source file
@@ -185,8 +241,8 @@ The package smoke additionally requires the locked build backend.
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
 PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs
-shasum -a 256 -c attestations/mutation/h-ci-wheel-v3/digests.txt
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v3/stats.json --minimum 80
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v4/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v4/stats.json --minimum 80
 ```
 
 Run `make package` after `make setup` for the actual wheel build, isolated
