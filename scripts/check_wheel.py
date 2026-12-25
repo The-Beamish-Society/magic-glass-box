@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,11 +31,26 @@ def check_commands(bin_dir: Path, commands: Iterable[str]) -> None:
             raise RuntimeError(f"{name} did not print its own help")
 
 
+def stage_source(destination: Path) -> None:
+    """Keep local edits, but never reuse setuptools output from an earlier build."""
+    destination.mkdir()
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        shutil.copyfile(ROOT / name, destination / name)
+    for name in ("src", "schemas"):
+        shutil.copytree(
+            ROOT / name,
+            destination / name,
+            ignore=shutil.ignore_patterns("*.egg-info", "__pycache__", "*.pyc"),
+        )
+
+
 def main() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
     pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp).resolve()
+        source = work / "source"
+        stage_source(source)
         subprocess.run(  # noqa: S603 - current interpreter and local project
             [
                 *pip,
@@ -44,7 +60,7 @@ def main() -> None:
                 "--no-deps",
                 "--wheel-dir",
                 work,
-                ROOT,
+                source,
             ],
             cwd=work,
             timeout=120,

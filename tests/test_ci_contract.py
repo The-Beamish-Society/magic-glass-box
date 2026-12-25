@@ -137,6 +137,52 @@ class WheelContractTests(unittest.TestCase):
             run.call_args.kwargs["env"], {"PATH": os.defpath, "PYTHONNOUSERSITE": "1"}
         )
 
+    def test_build_uses_current_sources_and_leaves_old_outputs_alone(self):
+        from scripts import check_wheel
+
+        with tempfile.TemporaryDirectory() as temp:
+            checkout = Path(temp)
+            inputs = {
+                "pyproject.toml": (ROOT / "pyproject.toml").read_bytes(),
+                "README.md": b"readme",
+                "LICENSE": b"license",
+                "src/magic_glass_box/current.py": b"# uncommitted change",
+                "schemas/current.json": b"{}",
+            }
+            stale = {
+                "build/lib/magic_glass_box/deleted.py": b"# removed module",
+                "src/magic_glass_box.egg-info/SOURCES.txt": b"deleted.py",
+                "src/magic_glass_box/__pycache__/old.cache": b"old cache",
+                "src/magic_glass_box/deleted.pyc": b"old bytecode",
+            }
+            for name, body in (inputs | stale).items():
+                path = checkout / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(body)
+
+            def files(root):
+                return {
+                    str(p.relative_to(root)): p.read_bytes()
+                    for p in root.rglob("*")
+                    if p.is_file()
+                }
+
+            def inspect_build(args, *, cwd, **kwargs):
+                source = args[-1]
+                self.assertEqual(files(source), inputs)
+                self.assertTrue(source.is_relative_to(cwd))
+                raise subprocess.CalledProcessError(1, args)
+
+            with (
+                mock.patch.object(check_wheel, "ROOT", checkout),
+                mock.patch.object(
+                    check_wheel.subprocess, "run", side_effect=inspect_build
+                ),
+                self.assertRaises(subprocess.CalledProcessError),
+            ):
+                check_wheel.main()
+            self.assertEqual(files(checkout), inputs | stale)
+
     def test_build_and_install_are_offline_and_failures_stop_the_smoke(self):
         for fail_at in ("build", "install", "import"):
             for error in (subprocess.CalledProcessError, subprocess.TimeoutExpired):
@@ -180,6 +226,7 @@ class WheelContractTests(unittest.TestCase):
         pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
         with (
             mock.patch("builtins.print"),
+            mock.patch.object(check_wheel, "stage_source") as stage_source,
             mock.patch.object(check_wheel.venv, "EnvBuilder") as builder,
             mock.patch.object(check_wheel, "check_commands") as commands,
             mock.patch.object(check_wheel.subprocess, "run") as run,
@@ -197,6 +244,7 @@ class WheelContractTests(unittest.TestCase):
                 wheel = cwd / "example.whl"
                 interpreter = cwd / "clean/bin/python"
                 if stage == "build":
+                    stage_source.assert_called_once_with(cwd / "source")
                     self.assertEqual(
                         args,
                         [
@@ -207,7 +255,7 @@ class WheelContractTests(unittest.TestCase):
                             "--no-deps",
                             "--wheel-dir",
                             cwd,
-                            ROOT,
+                            cwd / "source",
                         ],
                     )
                     wheel.touch()

@@ -99,6 +99,13 @@ cancels the superseded run. Keep concurrency in the shared workflow.
 | `workflows` | Actionlint and the offline zizmor audit at medium severity and above. |
 | `sealed` | Shared verification of checksum lists present on the base. |
 
+Each `make package` run builds in a fresh temporary directory from the
+current `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `schemas/`.
+This includes uncommitted edits. Local build output and generated package
+metadata stay in the checkout and cannot supply a deleted module. If a
+new packaging input lives elsewhere, update
+[`stage_source`](scripts/check_wheel.py) and its contract test together.
+
 The shared workflow calls `make test` on both interpreters. Under GitHub
 Actions it selects `make coverage` for 3.13 and plain discovery for 3.15.
 A different version fails the job. Local `make test` remains plain
