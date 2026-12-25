@@ -24,6 +24,7 @@ development = [
     "PyYAML-ft>=8,<9; python_version == '3.13'",
     "rfc3339-validator>=0.1.4,<0.2",
     "ruff",
+    "setuptools>=77",
 ]
 openai-connector = ["PyJWT[crypto]>=2.10,<3"]
 

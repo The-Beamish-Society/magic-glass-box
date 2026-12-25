@@ -696,10 +696,11 @@ make integration-test
 make live-supervisor
 ```
 
-Pull requests and pushes to `main` run the repository's `quality` GitHub Actions
-check from the locked development toolchain. Repository administrators should
-configure that named check as required for `main`; the workflow supplies the
-check, while branch-protection authority remains outside this repository.
+Pull requests and pushes to `main` run the [GitHub quality check](CONTRIBUTING.md#github-quality-check).
+It uses the shared Beamish workflow on Python 3.13 and 3.15, measures
+coverage on 3.13 and checks all eight installed commands outside the source
+tree. Use `make check` to run quality and the wheel smoke locally.
+
 `mutation-work-planning` is the reproducible, clean-cache focused mutation gate
 for the M20A planning contracts and storage kernel. It runs serially to keep its
 memory demand bounded. `mutation-work-planning-execution` covers the M20B

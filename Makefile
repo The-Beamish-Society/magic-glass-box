@@ -38,11 +38,29 @@ WORK_PLANNING_EXECUTION_MUTATION_TARGETS := \
 
 .PHONY: test lint coverage mutation mutation-clean mutation-work-planning mutation-work-planning-execution mutation-work-planning-execution-resume quality dependency-lock dependency-audit candidate-test gate-test integration-test service-sidecar-test live-supervisor live-worker-storage live-remote-appliance live-remote-appliance-ssh live-remote-appliance-execution
 .PHONY: require-git
+.PHONY: setup package check
+
+setup:
+	python3 -m venv .venv
+	.venv/bin/python -m pip install --require-hashes -r requirements-development.lock
+
+package:
+	"$(PYTHON)" -I scripts/check_wheel.py
+
+check: quality package
 
 require-git:
 	@command -v git >/dev/null 2>&1 || { echo "Git is required for this gate" >&2; exit 2; }
 
 test: require-git
+	@if [ "$$GITHUB_ACTIONS" = true ]; then \
+		version=$$("$(PYTHON)" -c 'import sys; print("%d.%d" % sys.version_info[:2])') || exit 1; \
+		case "$$version" in \
+			3.13) exec $(MAKE) coverage ;; \
+			3.15) ;; \
+			*) echo "Unexpected CI Python $$version" >&2; exit 1 ;; \
+		esac; \
+	fi; \
 	PYTHONPATH=src "$(PYTHON)" -m unittest discover -s tests -v
 
 lint:

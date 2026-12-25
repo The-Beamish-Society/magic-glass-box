@@ -1436,7 +1436,7 @@ class SupervisionDatabaseTests(unittest.TestCase):
         healthy_done = threading.Event()
 
         def finish_overdue() -> None:
-            release_overdue.wait(2)
+            release_overdue.wait(15)
             overdue_done.set()
 
         overdue = threading.Thread(
@@ -1445,10 +1445,11 @@ class SupervisionDatabaseTests(unittest.TestCase):
         )
 
         def finish_healthy() -> None:
-            time.sleep(0.1)
-            release_overdue.set()
-            overdue_done.wait(1)
-            healthy_done.set()
+            # Drain must observe the overdue worker before either worker exits.
+            if supervisor._stop.wait(10):
+                release_overdue.set()
+                if overdue_done.wait(5):
+                    healthy_done.set()
 
         healthy = threading.Thread(target=finish_healthy, daemon=True)
         overdue.start()
@@ -1465,17 +1466,59 @@ class SupervisionDatabaseTests(unittest.TestCase):
                     healthy,
                     "healthy",
                     1,
-                    time.monotonic() + 1,
+                    time.monotonic() + 10,
                 ),
             }
         try:
-            self.assertFalse(supervisor.drain(timeout=0.5))
+            self.assertFalse(supervisor.drain(timeout=5))
+            self.assertEqual(supervisor.last_loop_error, "SupervisorActionTimeout")
             self.assertTrue(healthy_done.is_set())
         finally:
+            supervisor.stop()
             release_overdue.set()
             overdue.join(1)
             healthy.join(1)
             supervisor._reap()
+
+    def test_drain_remembers_overdue_work_when_last_join_hits_the_deadline(
+        self,
+    ) -> None:
+        from magic_glass_box.supervision import Supervisor, _ClaimWorker
+
+        def check_drain(*, had_overdue: bool) -> None:
+            with (
+                self.subTest(had_overdue=had_overdue),
+                mock.patch("magic_glass_box.supervision.time") as clock,
+            ):
+                supervisor = Supervisor(
+                    self.database, FakeCoordinator(), FakeEscalationTransport()
+                )
+                clock.monotonic.return_value = 100.0
+                overdue = mock.Mock(spec=threading.Thread)
+                healthy = mock.Mock(spec=threading.Thread)
+                overdue.is_alive.return_value = healthy.is_alive.return_value = True
+                if had_overdue:
+                    supervisor._action_workers["late"] = _ClaimWorker(
+                        overdue, "late", 1, 99.0
+                    )
+                supervisor._action_workers["healthy"] = _ClaimWorker(
+                    healthy, "healthy", 1, 110.0
+                )
+
+                def finish(*, timeout: float) -> None:
+                    healthy.is_alive.return_value = overdue.is_alive.return_value = (
+                        False
+                    )
+                    clock.monotonic.return_value = 101.0
+
+                healthy.join.side_effect = finish
+                self.assertEqual(supervisor.drain(timeout=1), not had_overdue)
+                healthy.join.assert_called_once()
+                overdue.join.assert_not_called()
+                self.assertEqual(supervisor._total_worker_count(), 0)
+
+        check_drain(had_overdue=False)
+        check_drain(had_overdue=True)
 
     def test_drain_treats_the_exact_worker_deadline_as_overdue(self) -> None:
         from magic_glass_box.supervision import Supervisor, _ClaimWorker
@@ -1487,29 +1530,29 @@ class SupervisionDatabaseTests(unittest.TestCase):
             action_timeout=1,
         )
         release = threading.Event()
-        worker_thread = threading.Thread(
-            target=lambda: release.wait(2),
-            daemon=True,
-        )
+        # Keep the worker live until the exact-deadline decision is observed.
+        worker_thread = threading.Thread(target=release.wait, daemon=True)
         worker_thread.start()
         with supervisor._threads_lock:
             supervisor._action_workers = {
                 "exact": _ClaimWorker(worker_thread, "exact", 1, 100.0)
             }
-        timer = threading.Timer(0.05, release.set)
-        timer.start()
         try:
             with (
                 mock.patch(
                     "magic_glass_box.supervision.time.monotonic",
                     return_value=100.0,
                 ),
-                mock.patch.object(supervisor, "_renew_active_leases"),
+                mock.patch.object(
+                    worker_thread,
+                    "join",
+                    side_effect=AssertionError("overdue worker must not be joined"),
+                ),
             ):
                 self.assertFalse(supervisor.drain(timeout=1))
+                self.assertEqual(supervisor.last_loop_error, "SupervisorActionTimeout")
         finally:
             release.set()
-            timer.cancel()
             worker_thread.join(1)
             supervisor._reap()
 

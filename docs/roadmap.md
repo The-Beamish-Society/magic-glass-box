@@ -4233,7 +4233,20 @@ or landing approval.
 
 ## Milestone 20.5: Python 3.13 runtime baseline
 
-**Status: planned after M20 and before M21**
+**Status: merged in [PR #14](https://github.com/The-Beamish-Society/magic-glass-box/pull/14)**
+
+The [reviewed runtime evidence](../attestations/m20-5-remediation.md)
+covers the Python 3.13 floor, clean wheel and image checks, 2,440 tests,
+89.52% aggregate coverage and a focused 1,395/1,601 mutation result.
+The merge `aaa75b5a` has the reviewed tree `c873c921`. Five Gates closed all
+five findings. The maintainer accepted the remaining independent verification
+limits with the official 1/1/1/1/1 verdict preserved.
+
+Both [PR jobs](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51642508580)
+passed. The [post-merge run](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51651748744)
+failed in a provider progress test with a 100 ms scheduling assumption.
+The CI follow-up synchronizes the fixtures on observed heartbeats and
+leaves production deadlines unchanged. The original run remains failed.
 
 Raise MGB's minimum supported Python version from 3.11 to 3.13 before the
 baseline observer and human workspace add more deployment and presentation
@@ -4270,7 +4283,13 @@ that M21 will treat as baseline facts.
 
 ## Housekeeping track: GitHub CI gate hardening
 
-**Status: planned after M20.5 and before M21; not a product milestone**
+**Status: in progress after M20.5 and before M21**
+
+The [CI contract](../CONTRIBUTING.md#github-quality-check) explains the
+pinned Beamish checks, package smoke and the existing `quality` context.
+A local replay of the shared plan, verdict and failure cases cannot establish
+GitHub's live cancellation behavior. Confirm that in a real supersession
+before closing this track.
 
 A local peer-repository sweep found a useful progression rather than one gate
 to copy wholesale. Five Gates uses commit-pinned actions, read-only authority,
