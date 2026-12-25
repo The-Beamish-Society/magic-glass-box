@@ -1,5 +1,45 @@
 # H-CI review record
 
+## Make preflight after `7015d751`
+
+Commit `2f4072a36a5b32ddeb1b1e34b3d781be7c381a96` changes only tests.
+The later evidence commit changes only `attestations/`.
+
+**G2-3.** The shared workflow asks `make -rq test` whether the test
+target has work before it creates the virtual environment. The expected
+exit status is 1. The [command test](../tests/test_ci_contract.py) also
+checks that Make never invokes Python, even to determine its version.
+The [prerequisite test](../tests/test_quality_gate.py) now matches whole
+lines so that `candidate-test: require-git` cannot satisfy the check
+for `test: require-git`.
+
+Removing the prerequisite from just the test target in a disposable
+copy passed the previous checks. Both new assertions failed on that
+copy and passed with the prerequisite restored. This held on Python
+3.13 and 3.15 with GNU Make 3.81 on macOS and 4.3 and 4.4.1 on Linux
+arm64. With the prerequisite removed, Make 4.3 and 4.4.1 could still
+return 1 after trying to run Python. The independent Make 4.3 trial
+used the verified Ubuntu 24.04 package on the Forge.
+
+Both Mac interpreters passed 151 tests in the four CI modules. Both
+Linux arm64 suites passed Ruff, the delayed scheduling checks and all
+eight installed commands. Each skipped the optional Krab integration
+because its separate checkout was absent.
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,445 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,445 tests, 1 skipped | Measured on 3.13 only |
+
+The [focused wheel campaign](#initial-focused-mutation-check) killed 194
+of 196 mutations (98.98%). Two diagnostic changes survived. The Makefile
+trial is separate from that score. See the [export](mutation/h-ci-wheel-v6/stats.json),
+[raw outcomes](mutation/h-ci-wheel-v6/check_wheel.py.meta),
+[checksums](mutation/h-ci-wheel-v6/digests.txt) and [short replay](#short-replay).
+
+The repository and shared workflow policies remain unchanged. Live PR
+supersession and runner credential handling still require observation.
+
 ## Review fixes since `1d477b14`
 
 The measured commit `0dad4d7fe52e351d96a26bfae8bb7d4cc8a3b188` changes only
@@ -296,9 +336,9 @@ The package smoke additionally requires the locked build backend.
 
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
-PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs
-shasum -a 256 -c attestations/mutation/h-ci-wheel-v5/digests.txt
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v5/stats.json --minimum 80
+PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs -k official_code_gates
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v6/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v6/stats.json --minimum 80
 ```
 
 Run `make package` after `make setup` for the actual wheel build, isolated
