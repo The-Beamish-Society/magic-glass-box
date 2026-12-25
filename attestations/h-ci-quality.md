@@ -1,5 +1,51 @@
 # H-CI review record
 
+## Missing Git regression after `e4e68f73`
+
+Commit `eb55e34e36658248cd9704a819b43b356be6dcde` changes only
+[the quality tests](../tests/test_quality_gate.py). The next commit adds
+evidence only. The Makefile stayed unchanged.
+
+**G3-4, G4-4 and G5-3.** The old assertion checked which targets depend
+on `require-git`. It passed with each of the four faults below. Even the
+65 CI and quality tests passed with the no-op and false exit separately.
+The renamed assertion still checks dependencies. The new
+`test_require_git_refuses_an_empty_path` finds Make first, then runs
+`make require-git` with an empty directory as its only search path.
+
+Each row is one separate edit to the recipe in a disposable copy.
+Run `PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k require_git_refuses`
+after the edit and again after restoring the recipe.
+
+| Trial | Recipe edit | Observed failure in the new test |
+| --- | --- | --- |
+| noop | Replace the recipe with `@:` | Make returned 0 instead of 2 |
+| success-exit | Change `exit 2` to `exit 0` | Make returned 0 instead of 2 |
+| always-true | Replace `command -v git` with `true` | Make returned 0 instead of 2 |
+| message | Replace the diagnostic with `unavailable` | Missing `Git is required for this gate` on stderr |
+
+Each altered run failed one assertion. The restored recipe returned 2
+with the expected diagnostic and the test passed. Both Python versions
+gave these results on macOS with GNU Make 3.81 and Linux arm64 with GNU
+Make 4.3 and 4.4.1. Both Mac runs passed 152 tests in the four CI modules.
+
+Both Forge runs passed Ruff, the scheduling checks and all eight installed
+commands. Each skipped the optional Krab integration without its checkout.
+
+| Python | Suite result | Branch-aware coverage |
+| --- | --- | --- |
+| 3.13.15 | 2,446 tests, 1 skipped | 89.38% |
+| 3.15.3 | 2,446 tests, 1 skipped | Measured on 3.13 only |
+
+The [focused wheel campaign](#initial-focused-mutation-check) killed
+194 of 196 mutations (98.98%). Two diagnostic changes survived. The four
+manual Makefile trials are separate. See the [export](mutation/h-ci-wheel-v7/stats.json),
+[raw outcomes](mutation/h-ci-wheel-v7/check_wheel.py.meta),
+[checksums](mutation/h-ci-wheel-v7/digests.txt) and [short replay](#short-replay).
+
+Repository protection and the shared lint workflow remain unchanged.
+Live supersession and runner credential checks still need a PR.
+
 ## Make preflight after `7015d751`
 
 Commit `2f4072a36a5b32ddeb1b1e34b3d781be7c381a96` changes only tests.
@@ -336,9 +382,9 @@ The package smoke additionally requires the locked build backend.
 
 ```sh
 PYTHONPATH=src:. python3 -B -m unittest tests.test_ci_contract
-PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs -k official_code_gates
-shasum -a 256 -c attestations/mutation/h-ci-wheel-v6/digests.txt
-python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v6/stats.json --minimum 80
+PYTHONPATH=src:. python3 -B -m unittest tests.test_quality_gate -k github -k beamish_jobs -k require_git
+shasum -a 256 -c attestations/mutation/h-ci-wheel-v7/digests.txt
+python3 scripts/check_mutation_score.py --stats attestations/mutation/h-ci-wheel-v7/stats.json --minimum 80
 ```
 
 Run `make package` after `make setup` for the actual wheel build, isolated
