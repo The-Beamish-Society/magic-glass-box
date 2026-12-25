@@ -1480,6 +1480,46 @@ class SupervisionDatabaseTests(unittest.TestCase):
             healthy.join(1)
             supervisor._reap()
 
+    def test_drain_remembers_overdue_work_when_last_join_hits_the_deadline(
+        self,
+    ) -> None:
+        from magic_glass_box.supervision import Supervisor, _ClaimWorker
+
+        def check_drain(*, had_overdue: bool) -> None:
+            with (
+                self.subTest(had_overdue=had_overdue),
+                mock.patch("magic_glass_box.supervision.time") as clock,
+            ):
+                supervisor = Supervisor(
+                    self.database, FakeCoordinator(), FakeEscalationTransport()
+                )
+                clock.monotonic.return_value = 100.0
+                overdue = mock.Mock(spec=threading.Thread)
+                healthy = mock.Mock(spec=threading.Thread)
+                overdue.is_alive.return_value = healthy.is_alive.return_value = True
+                if had_overdue:
+                    supervisor._action_workers["late"] = _ClaimWorker(
+                        overdue, "late", 1, 99.0
+                    )
+                supervisor._action_workers["healthy"] = _ClaimWorker(
+                    healthy, "healthy", 1, 110.0
+                )
+
+                def finish(*, timeout: float) -> None:
+                    healthy.is_alive.return_value = overdue.is_alive.return_value = (
+                        False
+                    )
+                    clock.monotonic.return_value = 101.0
+
+                healthy.join.side_effect = finish
+                self.assertEqual(supervisor.drain(timeout=1), not had_overdue)
+                healthy.join.assert_called_once()
+                overdue.join.assert_not_called()
+                self.assertEqual(supervisor._total_worker_count(), 0)
+
+        check_drain(had_overdue=False)
+        check_drain(had_overdue=True)
+
     def test_drain_treats_the_exact_worker_deadline_as_overdue(self) -> None:
         from magic_glass_box.supervision import Supervisor, _ClaimWorker
 

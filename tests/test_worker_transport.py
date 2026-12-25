@@ -80,16 +80,15 @@ def provider_progress_clock() -> Iterator[threading.Event]:
         value = _strict_json(*args, **kwargs)
         if isinstance(value, dict) and value.get("pending") is True:
             heartbeats.add(value["heartbeat"])
-            if len(heartbeats) >= 2:
+            if len(heartbeats) >= 3:
                 observed.set()
         return value
 
     def now() -> float:
         if time.monotonic() >= wall_limit:
             raise AssertionError("provider progress fixture stalled")
-        # Each heartbeat arrives inside the 100 ms budget. The final reply
-        # arrives past the original deadline and requires a real renewal.
-        return 0.075 * min(len(heartbeats), 2)
+        # The third heartbeat at 225 ms outlives the first renewal (175 ms).
+        return 0.075 * len(heartbeats)
 
     with (
         mock.patch.object(worker_api, "_strict_json", read),
@@ -99,7 +98,7 @@ def provider_progress_clock() -> Iterator[threading.Event]:
         worker_clock.monotonic.side_effect = now
         yield observed
         if not observed.is_set():
-            raise AssertionError("worker did not observe two distinct heartbeats")
+            raise AssertionError("worker did not observe three distinct heartbeats")
 
 
 class FileGatewayClientTests(unittest.TestCase):
@@ -568,6 +567,45 @@ class FileGatewayClientTests(unittest.TestCase):
                 if server_thread is not None:
                     server_thread.join(timeout=2)
                 manager.close()
+
+    def test_only_fresh_progress_resets_the_budget_from_arrival(self) -> None:
+        request_id = "worker-" + "1" * 32
+        body = json.dumps(
+            {"version": 1, "request_id": request_id, "pending": True, "heartbeat": 1}
+        ).encode()
+        marker = worker_api._Marker(
+            1, len(body), hashlib.sha256(body).hexdigest()
+        ).encode()
+
+        # Poll every 60 ms. With no progress, stop before the 120 ms poll.
+        # A heartbeat at 60 ms buys until 160 ms. Its replay at 120 ms
+        # cannot buy another poll at 180 ms or carry forward unused time.
+        def check_expiry(*, publish: bool, polls: int) -> None:
+            with (
+                self.subTest(progress=publish),
+                tempfile.TemporaryDirectory() as temp,
+                mock.patch.object(worker_api, "time") as clock,
+            ):
+                mailbox = Path(temp)
+                for name in worker_api.GATEWAY_FILE_NAMES:
+                    (mailbox / name).touch()
+                client = FileGatewayClient(mailbox)
+                clock.monotonic.return_value = 0.0
+
+                def advance(_delay: float) -> None:
+                    self.assertLessEqual(clock.sleep.call_count, polls)
+                    clock.monotonic.return_value += 0.06
+                    if publish and clock.sleep.call_count == 1:
+                        (mailbox / GATEWAY_RESPONSE_NAME).write_bytes(body)
+                        (mailbox / GATEWAY_RESPONSE_READY_NAME).write_bytes(marker)
+
+                clock.sleep.side_effect = advance
+                with self.assertRaisesRegex(WorkerTransportError, "timed out"):
+                    client._wait_response(1, request_id, 0.1, allow_progress=True)
+                self.assertEqual(clock.sleep.call_count, polls)
+
+        check_expiry(publish=False, polls=2)
+        check_expiry(publish=True, polls=3)
 
     def test_stale_provider_progress_cannot_extend_the_wait_forever(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:  # noqa: S108

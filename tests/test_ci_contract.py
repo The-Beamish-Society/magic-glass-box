@@ -225,17 +225,25 @@ class WheelContractTests(unittest.TestCase):
 
         pip = [sys.executable, "-I", "-m", "pip", "--disable-pip-version-check"]
         with (
+            tempfile.TemporaryDirectory() as checkout,
+            mock.patch.object(check_wheel, "ROOT", Path(checkout)),
             mock.patch("builtins.print"),
             mock.patch.object(check_wheel, "stage_source") as stage_source,
             mock.patch.object(check_wheel.venv, "EnvBuilder") as builder,
             mock.patch.object(check_wheel, "check_commands") as commands,
             mock.patch.object(check_wheel.subprocess, "run") as run,
         ):
+            shutil.copyfile(
+                ROOT / "pyproject.toml", check_wheel.ROOT / "pyproject.toml"
+            )
+            dist = check_wheel.ROOT / "dist"
+            dist.mkdir()
+            (dist / "stale.whl").touch()
             calls = []
 
             def record(args, *, cwd, check, timeout=None):
                 self.assertTrue(check)
-                self.assertNotEqual(cwd, ROOT)
+                self.assertNotEqual(cwd, check_wheel.ROOT)
                 stage = ["build", "install", "import"][len(calls)]
                 self.assertEqual(
                     timeout, {"build": 120, "install": 60, "import": 30}[stage]
