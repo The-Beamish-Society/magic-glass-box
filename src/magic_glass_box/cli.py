@@ -584,7 +584,7 @@ def build_parser() -> argparse.ArgumentParser:
     project = commands.add_parser("project", help="manage project context")
     project_commands = project.add_subparsers(dest="project_command", required=True)
     observe = project_commands.add_parser(
-        "observe", help="compare the default branch of a bare Git source to a commit"
+        "observe", help="compare a bare Git branch with an exact commit"
     )
     observe.add_argument("project_key")
     observe.add_argument("--source", type=Path, required=True)

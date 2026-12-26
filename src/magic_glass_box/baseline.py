@@ -43,6 +43,8 @@ class BaselineObserver(Protocol):
 def _relation(read: Callable[..., str], left: str, right: str) -> str:
     if left == right:
         return "in_sync"
+    if len(left) != len(right):
+        raise WorkspaceError("cannot compare different Git object formats")
     # A nonzero Git exit means unavailable evidence, never negative ancestry.
     counts = read("rev-list", "--left-right", "--count", f"{left}...{right}")
     if not re.fullmatch(r"[0-9]+\t[0-9]+", counts) or counts == "0\t0":
@@ -119,8 +121,14 @@ class GitBaselineObserver:
 
                 # Read the moving ref once. All other reads use exact object IDs.
                 stage = "remote"
-                head = read("show-ref", "--verify", "--hash", ref)
-                remote = Revision(head, tree(head))
+                try:
+                    head = read("show-ref", "--verify", "--hash", ref)
+                    remote = Revision(head, tree(head))
+                except (WorkspaceError, UnicodeError):
+                    # A deleted ref can leave the comparison commit intact.
+                    return Observation(
+                        baseline, tree(baseline), previous, None, "unknown", stage
+                    )
                 stage = "baseline"
                 baseline_tree = remote.tree if baseline == head else tree(baseline)
                 stage = "history"

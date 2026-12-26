@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -121,6 +122,7 @@ class BaselineTests(unittest.TestCase):
         unavailable = self.observe()
         self.assertEqual(unavailable["classification"], "unknown")
         self.assertIsNone(unavailable["remote"])
+        self.assertEqual(unavailable["baseline"], first["baseline"])
         self.assertEqual(unavailable["previous_remote"], first["remote"])
         self.assertNotIn("fatal", json.dumps(unavailable))
         self.point(self.base)
@@ -207,6 +209,20 @@ class BaselineTests(unittest.TestCase):
                 with self.assertRaises(sqlite3.IntegrityError):
                     conn.execute(sql)
         self.assertEqual(len(self.db.list_project_observations("sample")), 1)
+
+    def test_bounded_history_keeps_repeat_attempts_in_sequence_order(self):
+        self.source = self.root / "offline"
+        rows = [self.observe() for _ in range(21)]
+        self.assertEqual(self.db.list_project_observations("sample"), rows[:0:-1])
+        self.assertEqual(self.command("observations"), rows[:0:-1])
+        self.assertEqual(
+            self.db.list_project_observations("sample", limit=500), rows[::-1]
+        )
+        self.assertEqual(len({row["sequence"] for row in rows}), 21)
+        for row in rows:
+            self.assertIsNone(row["previous_remote"])
+            self.assertEqual(row["baseline"], {"head": self.base, "tree": None})
+            self.assertEqual(row["unavailable"], "source")
 
     def test_slow_reader_cannot_publish_over_a_later_observation_or_context(self):
         from magic_glass_box.baseline import GitBaselineObserver
@@ -396,9 +412,15 @@ class GitObservationBoundaryTests(unittest.TestCase):
         )
 
     def test_one_ref_read_exact_graph_inputs_and_one_bounded_budget(self):
-        from magic_glass_box.workspace import GitSnapshotter
+        from magic_glass_box.workspace import GitSnapshotter, validate_git_source
 
-        with patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as runner:
+        with (
+            patch(
+                "magic_glass_box.baseline.validate_git_source",
+                wraps=validate_git_source,
+            ) as validate,
+            patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as runner,
+        ):
             event = self.read()
         self.assertEqual(event.classification, "remote_ahead")
         self.assertEqual(event.remote.head, self.head)
@@ -432,6 +454,7 @@ class GitObservationBoundaryTests(unittest.TestCase):
         )
         deadline = runner.call_args.kwargs["deadline"]
         self.assertGreater(deadline, 0)
+        validate.assert_called_once_with(self.source, deadline=deadline)
         for call in runner.call_args_list:
             self.assertEqual(
                 call.args[0][:3],
@@ -439,8 +462,22 @@ class GitObservationBoundaryTests(unittest.TestCase):
             )
             self.assertEqual(call.kwargs["deadline"], deadline)
             self.assertEqual(call.kwargs["limit"], 256)
+            self.assertTrue(Path(call.kwargs["environment"]["HOME"]).is_absolute())
             self.assertEqual(call.kwargs["environment"]["GIT_GRAFT_FILE"], os.devnull)
             self.assertEqual(call.kwargs["environment"]["GIT_NO_LAZY_FETCH"], "1")
+
+    def test_source_identity_uses_the_exact_bounded_absolute_path(self):
+        from magic_glass_box.baseline import GitBaselineObserver
+
+        name = "/a" + "é" * 2047
+        self.assertEqual(len(name.encode()), 4096)
+        self.assertEqual(
+            GitBaselineObserver(Path(name)).source_id,
+            "local-git:" + hashlib.sha256(name.encode()).hexdigest(),
+        )
+        for path in (name + "a", "/repo/../other"):
+            with self.subTest(path=path), self.assertRaises(ValidationError):
+                GitBaselineObserver(Path(path))
 
     def test_bad_ref_never_reaches_git(self):
         from magic_glass_box.workspace import GitSnapshotter
@@ -450,6 +487,18 @@ class GitObservationBoundaryTests(unittest.TestCase):
                 with self.assertRaises(ValidationError):
                     self.read()
             runner.assert_not_called()
+
+    def test_mixed_object_formats_cannot_prove_a_rewrite(self):
+        from magic_glass_box.baseline import Revision
+        from magic_glass_box.workspace import GitSnapshotter
+
+        self.previous = Revision("a" * 64, "b" * 64)
+        with patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as runner:
+            result = self.read()
+        self.assertEqual(result.classification, "unknown")
+        self.assertEqual(result.unavailable, "history")
+        self.assertEqual(result.previous_remote, self.previous)
+        self.assertNotIn(self.previous.head, repr(runner.call_args_list))
 
     def test_refuses_malformed_data_instead_of_guessing_ancestry(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
@@ -472,6 +521,8 @@ class GitObservationBoundaryTests(unittest.TestCase):
         ):
             responses = self.outputs.copy()
             responses[index] = value
+            if stage == "remote":
+                responses = responses[: index + 1] + self.outputs[4:6]
             with (
                 self.subTest(index=index, stage=stage, value=value),
                 patch.object(GitSnapshotter, "_run", side_effect=responses),
@@ -481,4 +532,6 @@ class GitObservationBoundaryTests(unittest.TestCase):
                 self.assertEqual(observation.unavailable, stage)
                 self.assertEqual(observation.previous_remote, self.previous)
                 self.assertEqual(observation.remote is None, index < 4)
-                self.assertEqual(observation.baseline_tree is None, index < 6)
+                self.assertEqual(
+                    observation.baseline_tree is None, stage in ("source", "baseline")
+                )
