@@ -1077,7 +1077,7 @@ class LegacySelectionTests(PlanningExecutionFixture):
             path, final_state=final_state, plan_by_second_run=plan_by_second_run
         )
         migrated = Database(path)
-        self.assertEqual(migrated.initialize()["schema_version"], 59)
+        self.assertEqual(migrated.initialize()["schema_version"], 60)
         return migrated, legacy
 
     def legacy_supervisor(self, database: Database) -> Supervisor:

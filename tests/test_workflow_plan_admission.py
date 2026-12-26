@@ -604,6 +604,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         # Neither the selection nor the event log can supply a missing binding.
         with closing(self.database.connect()) as connection, connection:
             connection.executescript(
+                "DROP TABLE project_observations; "
                 "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
             )
         self.database = Database(self.database_path)
@@ -623,6 +624,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         now = self.database.now()
         with closing(self.database.connect()) as connection, connection:
             connection.executescript(
+                "DROP TABLE project_observations; "
                 "DROP TABLE workflow_plan_bindings; PRAGMA user_version=58;"
             )
             connection.execute(
@@ -652,7 +654,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.database = Database(self.database_path)
         first = self.database.initialize()
         self.assertEqual(first, self.database.initialize())
-        self.assertEqual(first["schema_version"], 59)
+        self.assertEqual(first["schema_version"], 60)
         with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(

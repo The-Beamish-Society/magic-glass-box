@@ -370,6 +370,7 @@ class DatabaseCore:
                 ("krab_instances", "SELECT COUNT(*) FROM krab_instances"),
                 ("krab_identities", "SELECT COUNT(*) FROM krab_identities"),
                 ("projects", "SELECT COUNT(*) FROM projects"),
+                ("project_observations", "SELECT COUNT(*) FROM project_observations"),
                 ("agent_profiles", "SELECT COUNT(*) FROM agent_profiles"),
                 (
                     "worker_storage_pools",

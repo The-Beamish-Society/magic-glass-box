@@ -20,6 +20,7 @@ from .advisory import (
     AdvisoryConfigurationSpec,
     AdvisoryReport,
 )
+from .baseline import GitBaselineObserver
 from .candidate_recovery import ensure_candidate_revision
 from .candidates import (
     CANDIDATE_SCHEMA_VERSION,
@@ -2115,6 +2116,13 @@ class ControlPlane:
             display_name=display_name,
             context=context,
             created_by=creator["id"],
+        )
+
+    def observe_project(
+        self, project_key: str, *, source: Path, baseline: str
+    ) -> dict[str, Any]:
+        return self.database.observe_project_baseline(
+            project_key, observer=GitBaselineObserver(source), baseline=baseline
         )
 
     def revise_project_context(

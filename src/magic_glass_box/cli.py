@@ -583,6 +583,17 @@ def build_parser() -> argparse.ArgumentParser:
 
     project = commands.add_parser("project", help="manage project context")
     project_commands = project.add_subparsers(dest="project_command", required=True)
+    observe = project_commands.add_parser(
+        "observe", help="compare the default branch of a bare Git source to a commit"
+    )
+    observe.add_argument("project_key")
+    observe.add_argument("--source", type=Path, required=True)
+    observe.add_argument("--baseline", required=True, help="full comparison commit ID")
+    observations = project_commands.add_parser(
+        "observations", help="list recorded branch observations, newest first"
+    )
+    observations.add_argument("project_key")
+    observations.add_argument("--limit", type=_candidate_limit, default=20)
     project_add = project_commands.add_parser(
         "add", help="verify and register a visible Krab project"
     )
@@ -2072,6 +2083,14 @@ def _dispatch(
                 )
             )
     if args.command == "project":
+        if args.project_command == "observe":
+            return control.observe_project(
+                args.project_key, source=args.source, baseline=args.baseline
+            )
+        if args.project_command == "observations":
+            return control.database.list_project_observations(
+                args.project_key, limit=args.limit
+            )
         context = ProjectContext.from_mapping(_json_file(args.context))
         if args.project_command == "add":
             return control.register_project(

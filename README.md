@@ -12,6 +12,8 @@ This repository currently contains the first executable vertical slice:
   atomic publication, read-only verification, and fresh-directory restore;
 - local users linked to stable Krab user IDs rather than bearer tokens;
 - versioned project context and versioned agent profiles;
+- [read-only branch observations](docs/baseline-observations.md) with
+  durable project history and explicit uncertainty about missing evidence;
 - a strict, provider-neutral work-item import contract with atomic create,
   update, unchanged, and stale-revision behavior plus explicit imports from
   project-bound work reads;
