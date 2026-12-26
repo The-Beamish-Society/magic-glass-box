@@ -7,7 +7,8 @@ plan. There is no database migration or new credential to configure.
 The first [runtime record](m20-5-runtime.md) describes the earlier checkout.
 The [second record](mutation/m20-5-python-runtime-v2.json) covers the fixes in
 `9b1bea4b` and the stronger tests in `7773656c`. Only files under
-`attestations/` changed after that measurement. These are builder results.
+`attestations/` changed between that measurement and the M20.5 merge.
+These are builder results for that historical revision.
 Independent review and the decision to merge remain separate.
 
 ## Findings from the review of `1275bb2e`
@@ -35,7 +36,7 @@ Independent review and the decision to merge remain separate.
 - **G4-3**. The [quality tests](../tests/test_quality_gate.py) check the
   published exports, counts, completion and kill floor, including old
   records. They flag a changed input digest as historical. The command
-  below also requires this checkout to match the second record.
+  below checks the exact inputs of the M20.5 merge.
 
 ## What ran
 
@@ -102,8 +103,13 @@ PYTHONPATH=src:. python3 -B -m unittest \
   tests.test_worker_storage_lifecycle tests.test_schema_contracts tests.test_quality_gate
 ```
 
-Check the current record with the same environment. A later edit to any
-campaign input should fail this comparison.
+### Replay the historical M20.5 measurement
+
+Run the following block from a clean checkout of the M20.5 merge
+`aaa75b5a95763a80d8b27aa83501972b666367dd` with its locked development
+environment. That revision includes the record and all 424 measured inputs.
+Later changes to the CI files, including additions under `.github/`, change
+the input set. The exact comparison is expected to fail on those revisions.
 
 ```sh
 python3 scripts/check_mutation_score.py --stats attestations/mutation/m20-5-python-runtime-v2/stats.json --minimum 80
@@ -125,6 +131,6 @@ for name, digest in record["runtime_proof"]["locks_sha256"].items():
 result = record["result"]
 assert len(json.loads(Path(result["groups_file"]).read_bytes())) == 21
 assert result["score_percent"] == f"{100 * result['killed'] / result['total']:.2f}"
-print("Current inputs, locks, result digests, counts and score verified.")
+print("Historical M20.5 inputs, locks, result digests, counts and score verified.")
 PY
 ```

@@ -15,10 +15,13 @@ An attestation is valid only when all of these conditions hold:
 
 ## M20.5 Python runtime
 
-Use the [review fixes and verification](m20-5-remediation.md) to check
-the current M20.5 inputs, runtime proofs and expanded focused mutation
-campaign at `7773656c`. The [original verification](m20-5-runtime.md)
-applies to `1275bb2e` before the worker and appliance fixes.
+The [review fixes and verification](m20-5-remediation.md) cover the runtime
+proofs and focused mutation campaign measured at `7773656c`. Run the
+[historical replay](m20-5-remediation.md#replay-the-historical-m205-measurement)
+at the M20.5 merge `aaa75b5a`, which contains the record and all 424 measured
+inputs. Later CI changes cause an input mismatch. The
+[original verification](m20-5-runtime.md) applies to `1275bb2e` before the
+worker and appliance fixes.
 
 ## M20 integrated review
 
