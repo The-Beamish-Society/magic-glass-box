@@ -533,6 +533,12 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v60 adds the append-only `project_observations`
+table for [branch observations](baseline-observations.md). Each entry
+pins a project context, source ID, branch, observation time and the
+comparison facts. Migration from v59 creates an empty history. It leaves
+the project, approved plans, run pins and integration records unchanged.
+
 Control-plane schema v59 adds `workflow_plan_bindings` for
 [M20C implementation admission](workflow-templates.md#implementation-admission).
 Each new execution pins one approved disposition and the selection version

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 59
+SCHEMA_VERSION = 60
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8048,7 +8048,33 @@ BEGIN
     SELECT RAISE(ABORT, 'workflow plan bindings cannot be deleted');
 END;
 """
-SCHEMA = SCHEMA_V58 + WORKFLOW_PLAN_BINDING_SCHEMA
+SCHEMA_V59 = SCHEMA_V58 + WORKFLOW_PLAN_BINDING_SCHEMA
+PROJECT_OBSERVATION_SCHEMA = """
+CREATE TABLE project_observations (
+    sequence INTEGER PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    source_id TEXT NOT NULL,
+    ref TEXT NOT NULL,
+    context_version_id TEXT NOT NULL REFERENCES project_context_versions(id),
+    facts_json TEXT NOT NULL,
+    observed_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX project_observation_stream
+    ON project_observations(project_id, source_id, ref, sequence);
+CREATE INDEX project_observation_history
+    ON project_observations(project_id, sequence);
+CREATE TRIGGER project_observation_immutable_update
+BEFORE UPDATE ON project_observations
+BEGIN
+    SELECT RAISE(ABORT, 'project observations are immutable');
+END;
+CREATE TRIGGER project_observation_immutable_delete
+BEFORE DELETE ON project_observations
+BEGIN
+    SELECT RAISE(ABORT, 'project observations cannot be deleted');
+END;
+"""
+SCHEMA = SCHEMA_V59 + PROJECT_OBSERVATION_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8108,4 +8134,5 @@ MIGRATIONS = {
     56: WORK_PLANNING_SCHEMA,
     57: WORK_PLANNING_EXECUTION_SCHEMA,
     58: WORKFLOW_PLAN_BINDING_SCHEMA,
+    59: PROJECT_OBSERVATION_SCHEMA,
 }

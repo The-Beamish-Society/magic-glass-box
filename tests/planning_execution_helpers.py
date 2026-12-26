@@ -102,8 +102,13 @@ def build_schema_57_planning_database(
         mock.patch.object(storage_core, "SCHEMA", SCHEMA_V57),
     ):
         legacy = Database(path)
-        if legacy.initialize()["schema_version"] != 57:
-            raise AssertionError("the legacy fixture must start at schema 57")
+        # Build the historical schema without running today's status queries
+        # against tables that did not exist in schema 57.
+        legacy._prepare_file()
+        with closing(legacy.connect()) as connection:
+            legacy._initialize_schema(connection)
+            if connection.execute("PRAGMA user_version").fetchone()[0] != 57:
+                raise AssertionError("the legacy fixture must start at schema 57")
         operator = legacy.create_user("legacy-operator", "Legacy Operator")
         instance = legacy.create_krab_instance("Legacy Krab", "http://127.0.0.1:9765")
 

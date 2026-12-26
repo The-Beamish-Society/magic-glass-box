@@ -934,7 +934,7 @@ class MigratedSchemaGuardTests(SchemaGuardCases, PlanningExecutionFixture):
             planner_has_m20b_contract=True,
         )
         self.database = Database(self.database_path)
-        self.assertEqual(self.database.initialize()["schema_version"], 59)
+        self.assertEqual(self.database.initialize()["schema_version"], 60)
         self.results = WorkspaceResultStore(self.root / "results")
         self.operator = {"id": self.legacy["operator_id"]}
 
@@ -977,7 +977,7 @@ class SchemaObjectParityTests(unittest.TestCase):
         build_schema_57_planning_database(legacy_path)
         self.migrated = Database(legacy_path)
         self.schema_57 = self.guards(self.migrated, REBUILT_TABLES)
-        self.assertEqual(self.migrated.initialize()["schema_version"], 59)
+        self.assertEqual(self.migrated.initialize()["schema_version"], 60)
 
     @staticmethod
     def guards(

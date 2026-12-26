@@ -889,6 +889,11 @@ class CLITests(unittest.TestCase):
                 "project_command",
                 True,
                 (
+                    (
+                        "observe",
+                        "compare a bare Git branch with an exact commit",
+                    ),
+                    ("observations", "list recorded branch observations, newest first"),
                     ("add", "verify and register a visible Krab project"),
                     ("revise", "append an immutable project-context revision"),
                 ),
@@ -1423,6 +1428,7 @@ class CLITests(unittest.TestCase):
                     "--expected-version",
                     "--idempotency-key",
                 ),
+                ("project", "observe"): ("--source", "--baseline"),
                 ("project", "add"): (
                     "--instance",
                     "--as-user",
@@ -3274,6 +3280,8 @@ class CLITests(unittest.TestCase):
                 "item-status": "transition one Krab session item",
             },
             "project": {
+                "observe": "compare a bare Git branch with an exact commit",
+                "observations": "list recorded branch observations, newest first",
                 "add": "verify and register a visible Krab project",
                 "revise": "append an immutable project-context revision",
             },

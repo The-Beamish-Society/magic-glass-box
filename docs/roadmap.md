@@ -4283,13 +4283,20 @@ that M21 will treat as baseline facts.
 
 ## Housekeeping track: GitHub CI gate hardening
 
-**Status: in progress after M20.5 and before M21**
+**Status: implemented in PRs 15 and 16**
+
+GitHub [cancelled the superseded PR run](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51807006481)
+and [passed its replacement](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51807055628).
+The [post-merge run](https://github.com/The-Beamish-Society/magic-glass-box/actions/runs/51876197047)
+passed all nine checks. The [repository policy](../CONTRIBUTING.md#repository-policy)
+records the required check and owner review settings. The PR 15 reviewer
+could not repeat the full loopback test in its sandbox. The live builder
+evidence remains distinct from independent execution.
 
 The [CI contract](../CONTRIBUTING.md#github-quality-check) explains the
 pinned Beamish checks, package smoke and the existing `quality` context.
-A local replay of the shared plan, verdict and failure cases cannot establish
-GitHub's live cancellation behavior. Confirm that in a real supersession
-before closing this track.
+The [verification record](../attestations/h-ci-quality.md) covers the
+deterministic tests and focused mutation checks.
 
 A local peer-repository sweep found a useful progression rather than one gate
 to copy wholesale. Five Gates uses commit-pinned actions, read-only authority,
@@ -4348,8 +4355,14 @@ semantics separately from that deterministic merge verdict.
 
 ## Milestone 21: project baseline drift awareness
 
-**Status: planned repository-truth slice after M20 and before the project
-workspace**
+**Status: in progress, M21A**
+
+| Slice | Scope and proof |
+| --- | --- |
+| M21A | [Read-only branch observation](baseline-observations.md) and append-only history. Prove all six classifications, restart, scoped history, missing evidence and stale writer rejection with real Git. |
+| M21B | Record explicit baseline admission and bounded deltas. Separate declared dependencies, resolved versions and the actual execution environment. |
+| M21C | Route drift through planning and dispatch. Prove an accepted change stales an approved plan and a running worker keeps its original pins until acknowledgement and disposition. |
+| M21D | Invalidate review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof below. |
 
 MGB may operate beside human developers and other automation that advance the
 authoritative repository independently. Add a provider-neutral, read-only

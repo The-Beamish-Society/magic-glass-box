@@ -3,6 +3,7 @@ from __future__ import annotations
 from .storage.advisory import AdvisoryStorage
 from .storage.artifacts import ArtifactStorage
 from .storage.attempts import AttemptStorage
+from .storage.baseline import BaselineStorage
 from .storage.candidates import CandidateStorage
 from .storage.catalog import CatalogStorage
 from .storage.core import DatabaseCore, default_db_path
@@ -82,6 +83,7 @@ from .storage.schema import (
     SCHEMA_V56,
     SCHEMA_V57,
     SCHEMA_V58,
+    SCHEMA_V59,
     SCHEMA_VERSION,
     SERVICE_RESOURCE_SCHEMA,
     SERVICE_SIDECAR_SCHEMA,
@@ -180,6 +182,7 @@ __all__ = [
     "SCHEMA_V56",
     "SCHEMA_V57",
     "SCHEMA_V58",
+    "SCHEMA_V59",
     "SCHEMA_V1",
     "SCHEMA_VERSION",
     "SERVICE_RESOURCE_SCHEMA",
@@ -212,6 +215,7 @@ __all__ = [
 
 
 class Database(
+    BaselineStorage,
     WorkerStorage,
     WorkPlanningStorage,
     AdvisoryStorage,

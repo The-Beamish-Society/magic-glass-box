@@ -350,12 +350,16 @@ class DatabaseCore:
                 raise StorageError("database operation failed") from exc
 
     @staticmethod
-    def _check_schema(connection: sqlite3.Connection) -> None:
+    def _check_schema_version(connection: sqlite3.Connection) -> None:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         if version != SCHEMA_VERSION:
             raise StorageError(
                 f"database schema {version} is not supported; expected {SCHEMA_VERSION}"
             )
+
+    @classmethod
+    def _check_schema(cls, connection: sqlite3.Connection) -> None:
+        cls._check_schema_version(connection)
         result = connection.execute("PRAGMA quick_check").fetchone()[0]
         if result != "ok":
             raise StorageError(f"database integrity check failed: {result}")
@@ -370,6 +374,7 @@ class DatabaseCore:
                 ("krab_instances", "SELECT COUNT(*) FROM krab_instances"),
                 ("krab_identities", "SELECT COUNT(*) FROM krab_identities"),
                 ("projects", "SELECT COUNT(*) FROM projects"),
+                ("project_observations", "SELECT COUNT(*) FROM project_observations"),
                 ("agent_profiles", "SELECT COUNT(*) FROM agent_profiles"),
                 (
                     "worker_storage_pools",
