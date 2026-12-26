@@ -587,13 +587,23 @@ def build_parser() -> argparse.ArgumentParser:
         "observe", help="compare a bare Git branch with an exact commit"
     )
     observe.add_argument("project_key")
-    observe.add_argument("--source", type=Path, required=True)
+    observe.add_argument(
+        "--source",
+        type=Path,
+        required=True,
+        help="absolute path to the complete bare Git repository",
+    )
     observe.add_argument("--baseline", required=True, help="full comparison commit ID")
     observations = project_commands.add_parser(
         "observations", help="list recorded branch observations, newest first"
     )
     observations.add_argument("project_key")
-    observations.add_argument("--limit", type=_candidate_limit, default=20)
+    observations.add_argument(
+        "--limit",
+        type=_candidate_limit,
+        default=20,
+        help="number of observations, 1 to 500 (default 20)",
+    )
     project_add = project_commands.add_parser(
         "add", help="verify and register a visible Krab project"
     )

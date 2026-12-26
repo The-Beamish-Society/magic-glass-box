@@ -137,6 +137,36 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(self.db.list_project_observations("sample", limit=1), [rewind])
         self.assertEqual(self.db.get_project("sample"), self.project)
 
+    def test_pruned_old_tip_does_not_leave_the_stream_permanently_unknown(self):
+        self.point(self.next)
+        prior = self.observe()
+        self.point(self.fork)
+        self.git("reflog", "expire", "--expire=now", "--all")
+        self.git("gc", "--prune=now", "--quiet")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("cat-file", "-t", self.next)
+        rewrite = self.observe()
+        self.assertEqual(rewrite["classification"], "rewritten")
+        self.assertEqual(rewrite["previous_remote"], prior["remote"])
+        self.assertEqual(rewrite["remote"]["head"], self.fork)
+        self.point(self.commit("after rewrite", self.fork))
+        recovered = self.observe()
+        self.assertEqual(recovered["classification"], "remote_ahead")
+        self.assertEqual(recovered["previous_remote"], rewrite["remote"])
+
+    def test_an_incomplete_new_history_cannot_prove_a_rewrite(self):
+        self.point(self.next)
+        prior = self.observe()
+        missing = self.commit("missing parent", self.base)
+        tip = self.commit("broken", missing)
+        self.point(tip)
+        for oid in (self.next, missing):
+            (self.source / "objects" / oid[:2] / oid[2:]).unlink()
+        result = self.observe(tip)
+        self.assertEqual(result["classification"], "unknown")
+        self.assertEqual(result["unavailable"], "history")
+        self.assertEqual(result["previous_remote"], prior["remote"])
+
     def test_unknown_history_and_unavailable_source(self):
         missing = self.observe("0" * 40)
         self.assertEqual(missing["classification"], "unknown")
@@ -215,6 +245,7 @@ class BaselineTests(unittest.TestCase):
         rows = [self.observe() for _ in range(21)]
         self.assertEqual(self.db.list_project_observations("sample"), rows[:0:-1])
         self.assertEqual(self.command("observations"), rows[:0:-1])
+        self.assertEqual(self.command("observations", "--limit", "500"), rows[::-1])
         self.assertEqual(
             self.db.list_project_observations("sample", limit=500), rows[::-1]
         )
@@ -269,6 +300,49 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(row["classification"], "in_sync")
         self.assertEqual(self.command("observations", "--limit", "1"), [row])
 
+    def test_cli_rejects_invalid_limits_and_explains_the_source_boundary(self):
+        for value in ("0", "501", "1.5"):
+            with (
+                self.subTest(limit=value),
+                redirect_stderr(io.StringIO()) as err,
+                self.assertRaises(SystemExit) as exit_status,
+            ):
+                cli.main(["project", "observations", "sample", "--limit", value])
+            self.assertEqual(exit_status.exception.code, 2)
+            self.assertIn("--limit", err.getvalue())
+        with redirect_stderr(io.StringIO()) as err:
+            code = cli.main(
+                [
+                    "--db",
+                    str(self.db.path),
+                    "project",
+                    "observe",
+                    "sample",
+                    "--source",
+                    "/repo/../other",
+                    "--baseline",
+                    self.base,
+                ]
+            )
+        self.assertNotEqual(code, 0)
+        self.assertIn("..", err.getvalue())
+        self.assertEqual(self.db.list_project_observations("sample"), [])
+
+    def test_cli_help_describes_the_source_and_history_limits(self):
+        for action, fragments in (
+            ("observe", ["absolute path", "bare Git repository"]),
+            ("observations", ["1 to 500", "default 20"]),
+        ):
+            with (
+                self.subTest(command=action),
+                redirect_stdout(io.StringIO()) as out,
+                self.assertRaises(SystemExit) as status,
+            ):
+                cli.main(["project", action, "--help"])
+            self.assertEqual(status.exception.code, 0)
+            for fragment in fragments:
+                self.assertIn(fragment, " ".join(out.getvalue().split()))
+
     def test_upgrade_from_59_preserves_context_without_guessing_a_baseline(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
@@ -279,6 +353,79 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()
         self.db.initialize()
+        self.assertEqual(self.db.list_project_observations("sample"), [row])
+
+    def test_unmigrated_commands_name_the_old_schema_before_git_io(self):
+        with closing(self.db.connect()) as conn:
+            conn.executescript(
+                "DROP TABLE project_observations; PRAGMA user_version = 59;"
+            )
+        args = ("--source", str(self.source), "--baseline", self.base)
+        for command in (("observe", *args), ("observations",)):
+            with (
+                self.subTest(command=command),
+                patch("magic_glass_box.baseline.GitBaselineObserver.observe") as read,
+                redirect_stderr(io.StringIO()) as err,
+                redirect_stdout(io.StringIO()) as out,
+            ):
+                rc = cli.main(
+                    [
+                        "--db",
+                        str(self.db.path),
+                        "project",
+                        command[0],
+                        "sample",
+                        *command[1:],
+                    ]
+                )
+                self.assertNotEqual(rc, 0)
+                self.assertIn("database schema 59 is not supported", err.getvalue())
+                self.assertEqual(out.getvalue(), "")
+                read.assert_not_called()
+
+    def test_unwritable_scratch_is_an_unknown_observation(self):
+        prior = self.observe()
+        with patch(
+            "magic_glass_box.baseline.tempfile.TemporaryDirectory",
+            side_effect=OSError("cannot create private path"),
+        ):
+            row = self.observe()
+        self.assertEqual(row["classification"], "unknown")
+        self.assertEqual(row["unavailable"], "source")
+        self.assertEqual(row["previous_remote"], prior["remote"])
+        self.assertIsNone(row["remote"])
+        self.assertNotIn("private path", json.dumps(row))
+        self.assertEqual(self.db.list_project_observations("sample"), [row, prior])
+
+    def test_another_writer_is_excluded_between_recheck_and_insert(self):
+        connect = self.db.connect
+        attempts = []
+        with closing(connect()) as competitor:
+            competitor.execute("PRAGMA busy_timeout = 0")
+
+            def try_write(statement):
+                if (
+                    statement.startswith("INSERT INTO project_observations")
+                    and not attempts
+                ):
+                    try:
+                        competitor.execute("BEGIN IMMEDIATE")
+                    except sqlite3.OperationalError as exc:
+                        attempts.append(exc.sqlite_errorcode)
+                    else:
+                        attempts.append(sqlite3.SQLITE_OK)
+                        competitor.rollback()
+
+            def instrument():
+                connection = connect()
+                connection.set_trace_callback(try_write)
+                return connection
+
+            with patch.object(self.db, "connect", instrument):
+                row = self.observe()
+            self.assertEqual(attempts, [sqlite3.SQLITE_BUSY])
+            competitor.execute("BEGIN IMMEDIATE")
+            competitor.rollback()
         self.assertEqual(self.db.list_project_observations("sample"), [row])
 
     def test_changed_tree_with_hooks_stays_read_only(self):
@@ -376,6 +523,25 @@ class BaselineTests(unittest.TestCase):
         ):
             self.observe()
         read.assert_not_called()
+        self.assertEqual(self.db.list_project_observations("sample"), [])
+
+    def test_deactivation_during_git_io_refuses_publication(self):
+        from magic_glass_box.baseline import GitBaselineObserver
+
+        observe = GitBaselineObserver.observe
+
+        def revoke(observer, **kwargs):
+            value = observe(observer, **kwargs)
+            with closing(self.db.connect()) as conn:
+                conn.execute("UPDATE projects SET active=0")
+                conn.commit()
+            return value
+
+        with (
+            patch.object(GitBaselineObserver, "observe", revoke),
+            self.assertRaises(ConcurrentUpdateError),
+        ):
+            self.observe()
         self.assertEqual(self.db.list_project_observations("sample"), [])
 
 
@@ -479,6 +645,17 @@ class GitObservationBoundaryTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValidationError):
                 GitBaselineObserver(Path(path))
 
+    def test_identical_tip_reuses_verified_tree_without_another_git_read(self):
+        from magic_glass_box.workspace import GitSnapshotter
+
+        with patch.object(GitSnapshotter, "_run", side_effect=self.outputs[:4]):
+            event = self.observer.observe(
+                ref=self.ref, baseline=self.head, previous=None
+            )
+        self.assertEqual(event.classification, "in_sync")
+        self.assertEqual(event.baseline_tree, self.tree)
+        self.assertEqual(event.remote.tree, self.tree)
+
     def test_bad_ref_never_reaches_git(self):
         from magic_glass_box.workspace import GitSnapshotter
 
@@ -499,6 +676,43 @@ class GitObservationBoundaryTests(unittest.TestCase):
         self.assertEqual(result.unavailable, "history")
         self.assertEqual(result.previous_remote, self.previous)
         self.assertNotIn(self.previous.head, repr(runner.call_args_list))
+
+    def test_lost_comparison_requires_a_bounded_complete_walk_from_the_tip(self):
+        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+
+        for walk, expected in (
+            (f"{self.head}\n{self.base}\n", "rewritten"),
+            (f"{self.head}\n{self.previous.head}\n{self.base}\n", "remote_ahead"),
+            (f"{self.base}\n", "unknown"),
+            (f"{self.head}\n{'0' * 64}\n", "unknown"),
+            (f"{self.head}\ninvalid\n", "unknown"),
+            ("", "unknown"),
+        ):
+            outputs = self.outputs[:-1] + [WorkspaceError("missing"), walk.encode()]
+            with (
+                self.subTest(walk=walk),
+                patch.object(GitSnapshotter, "_run", side_effect=outputs) as git,
+            ):
+                event = self.read()
+                self.assertEqual(event.classification, expected)
+                self.assertEqual(
+                    git.call_args.args[0][3:], ["rev-list", self.head, "--"]
+                )
+                self.assertEqual(git.call_args.kwargs["limit"], 8 * 1024 * 1024)
+                self.assertEqual(
+                    git.call_args.kwargs["deadline"],
+                    git.call_args_list[0].kwargs["deadline"],
+                )
+
+    def test_failed_baseline_comparison_cannot_use_the_prior_tip_fallback(self):
+        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+
+        outputs = self.outputs[:6] + [WorkspaceError("comparison unavailable")]
+        with patch.object(GitSnapshotter, "_run", side_effect=outputs):
+            event = self.read()
+        self.assertEqual(event.classification, "unknown")
+        self.assertEqual(event.unavailable, "history")
+        self.assertEqual(event.previous_remote, self.previous)
 
     def test_refuses_malformed_data_instead_of_guessing_ancestry(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
@@ -521,6 +735,8 @@ class GitObservationBoundaryTests(unittest.TestCase):
         ):
             responses = self.outputs.copy()
             responses[index] = value
+            if isinstance(value, WorkspaceError):
+                responses.append(WorkspaceError("walk unavailable"))
             if stage == "remote":
                 responses = responses[: index + 1] + self.outputs[4:6]
             with (

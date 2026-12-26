@@ -40,6 +40,7 @@ class BaselineStorage:
             "ORDER BY sequence DESC LIMIT 1"
         )
         with self._connection() as connection:
+            self._check_schema_version(connection)
             prior = connection.execute(latest, stream).fetchone()
         previous = None
         if prior is not None:
@@ -89,6 +90,7 @@ class BaselineStorage:
             raise ValidationError("observation limit must be between 1 and 500")
         project = self.get_project(project_key)
         with self._connection() as connection:
+            self._check_schema_version(connection)
             rows = connection.execute(
                 "SELECT * FROM project_observations WHERE project_id = ? "
                 "ORDER BY sequence DESC LIMIT ?",

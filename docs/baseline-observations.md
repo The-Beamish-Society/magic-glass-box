@@ -61,8 +61,13 @@ that returns to the same tip is invisible to this observer.
 
 A successful command can report `unknown`. Inspect `unavailable` for the
 stage (`source`, `remote`, `baseline` or `history`). It is null for a conclusive
-result. For example, a shallow source cannot establish complete ancestry,
-and an old tip pruned from the source can prevent a rewrite determination.
+result. For example, a shallow source cannot establish complete ancestry.
+If Git cannot compare the previous tip after pruning, MGB tries to walk
+the complete history from the new tip. Only a successful walk that excludes
+the previous tip establishes a rewrite. If this fallback exceeds 8 MiB of
+commit IDs or the shared deadline, or the history is incomplete, the result
+stays `unknown`. The comparison commit must still be present. Restore missing
+history or supply an available comparison commit and observe again.
 Raw Git errors stay out of observations. Invalid operator input fails
 before the observation is appended.
 

@@ -40,13 +40,26 @@ class BaselineObserver(Protocol):
     ) -> Observation: ...
 
 
-def _relation(read: Callable[..., str], left: str, right: str) -> str:
+def _relation(
+    read: Callable[..., str], left: str, right: str, *, prior_tip: bool = False
+) -> str:
     if left == right:
         return "in_sync"
     if len(left) != len(right):
         raise WorkspaceError("cannot compare different Git object formats")
-    # A nonzero Git exit means unavailable evidence, never negative ancestry.
-    counts = read("rev-list", "--left-right", "--count", f"{left}...{right}")
+    try:
+        counts = read("rev-list", "--left-right", "--count", f"{left}...{right}")
+    except WorkspaceError:
+        if not prior_tip:
+            raise
+        # An old tip can be pruned after a force-push. Its lookup failure
+        # proves nothing. Only a complete walk from the new tip can settle it.
+        history = read("rev-list", right, "--", limit=8 * 1024 * 1024).split("\n")
+        if history[0] != right or any(
+            len(oid) != len(right) or not COMMIT_RE.fullmatch(oid) for oid in history
+        ):
+            raise WorkspaceError("invalid ancestry walk") from None
+        return "remote_ahead" if left in history else "rewritten"
     if not re.fullmatch(r"[0-9]+\t[0-9]+", counts) or counts == "0\t0":
         raise WorkspaceError("invalid ancestry result")
     ahead, behind = counts.split("\t")
@@ -62,8 +75,11 @@ class GitBaselineObserver:
 
     def __init__(self, source: Path):
         name = require_string(str(source), field="source", max_bytes=4096)
+        # Parent traversal would give one source multiple history streams.
         if not source.is_absolute() or ".." in source.parts:
-            raise ValidationError("source must be an absolute repository path")
+            raise ValidationError(
+                "source must be an absolute repository path without '..' components"
+            )
         self.source = source
         self.source_id = "local-git:" + content_sha256(name)
 
@@ -82,9 +98,11 @@ class GitBaselineObserver:
             validate_git_source(self.source, deadline=deadline)
             with tempfile.TemporaryDirectory(prefix="mgb-observe-") as scratch:
                 env = git._environment(Path(scratch))
+                # Read parent links from commits. Local grafts or a stale commit
+                # graph could otherwise change the reported ancestry.
                 env["GIT_GRAFT_FILE"] = os.devnull
 
-                def read(*args: str) -> str:
+                def read(*args: str, limit: int = 256) -> str:
                     data = git._run(
                         [
                             f"--git-dir={self.source}",
@@ -94,7 +112,7 @@ class GitBaselineObserver:
                         ],
                         environment=env,
                         operation="observe project branch",
-                        limit=256,
+                        limit=limit,
                         deadline=deadline,
                     )
                     return data.removesuffix(b"\n").decode("ascii")
@@ -136,7 +154,8 @@ class GitBaselineObserver:
                 if (
                     previous is not None
                     and previous.head != head
-                    and _relation(read, previous.head, head) != "remote_ahead"
+                    and _relation(read, previous.head, head, prior_tip=True)
+                    != "remote_ahead"
                 ):
                     classification = "rewritten"
         except (WorkspaceError, OSError, UnicodeError):
