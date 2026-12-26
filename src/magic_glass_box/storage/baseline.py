@@ -45,10 +45,12 @@ class BaselineStorage:
         previous = None
         if prior is not None:
             facts = json.loads(prior["facts_json"])
-            # A partial read must not consume a rewrite before we can prove it.
+            # A partial read must not consume a rewrite. A format transition
+            # records both tips and starts comparisons in the new format.
             known = (
                 facts["previous_remote"]
                 if facts["classification"] == "unknown"
+                and facts["unavailable"] != "object_format"
                 else facts["remote"]
             )
             if known is not None:

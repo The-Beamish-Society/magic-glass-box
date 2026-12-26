@@ -42,8 +42,8 @@ continues that history.
 
 - `baseline` carries the requested head and its tree when resolved.
 - `remote` carries the observed head and tree, or null if unavailable.
-- `previous_remote` is the last conclusive remote for this project, source
-  and branch. An unavailable reading leaves that comparison point intact.
+- `previous_remote` is the last verified comparison point for this project,
+  source and branch. A partial read leaves that point intact.
 
 | Classification | Meaning |
 | --- | --- |
@@ -60,14 +60,22 @@ trees alone cannot establish equal commits. A change between two polls
 that returns to the same tip is invisible to this observer.
 
 A successful command can report `unknown`. Inspect `unavailable` for the
-stage (`source`, `remote`, `baseline` or `history`). It is null for a conclusive
+stage (`source`, `remote`, `baseline`, `history` or `object_format`). It is null for a conclusive
 result. For example, a shallow source cannot establish complete ancestry.
-If Git cannot compare the previous tip after pruning, MGB tries to walk
-the complete history from the new tip. Only a successful walk that excludes
-the previous tip establishes a rewrite. If this fallback exceeds 8 MiB of
-commit IDs or the shared deadline, or the history is incomplete, the result
-stays `unknown`. The comparison commit must still be present. Restore missing
-history or supply an available comparison commit and observe again.
+After pruning, MGB requires both confirmation that the prior tip is absent
+and a successful walk of the new tip's entire history to establish a rewrite.
+Git returns counts, so the output size stays small even on long branches.
+An incomplete walk or expired deadline leaves the result `unknown`. Restore
+missing history before retrying. If the comparison commit itself is gone,
+supply an available comparison commit.
+
+If the repository at this path switches between SHA-1 and SHA-256, supply
+a comparison commit in the new format. The first read that verifies both
+current revisions records `unknown` with `object_format` and retains both
+the old and new tips. Their ancestry cannot be compared. Subsequent reads
+compare against the verified new tip, even across a restart. This event
+never admits the new repository or baseline.
+
 Raw Git errors stay out of observations. Invalid operator input fails
 before the observation is appended.
 

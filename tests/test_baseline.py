@@ -510,6 +510,36 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(short["classification"], "unknown")
         self.assertEqual(short["unavailable"], "baseline")
 
+    def test_format_transition_is_visible_once_then_uses_the_new_verified_tip(self):
+        prior = self.observe()
+        self.source.rename(self.root / "retired.git")
+        self.git("init", "--bare", "--object-format=sha256", str(self.source))
+        self.tree = self.git("mktree")
+        root = self.commit("new repository")
+        tip = self.commit("first", root)
+        self.point(tip)
+        missing = self.observe()
+        self.assertEqual(missing["unavailable"], "baseline")
+        self.assertEqual(missing["previous_remote"], prior["remote"])
+        boundary = self.observe(root)
+        self.assertEqual(boundary["classification"], "unknown")
+        self.assertEqual(boundary["unavailable"], "object_format")
+        self.assertEqual(boundary["previous_remote"], prior["remote"])
+        self.assertEqual(boundary["remote"], {"head": tip, "tree": self.tree})
+        self.assertEqual(boundary["source_id"], prior["source_id"])
+
+        self.service = ControlPlane(Database(self.db.path))
+        self.point(root)
+        rewind = self.observe(root)
+        self.assertEqual(rewind["previous_remote"], boundary["remote"])
+        self.assertEqual(rewind["classification"], "rewritten")
+        restored = self.observe(root)
+        self.assertEqual(restored["classification"], "in_sync")
+        self.assertEqual(
+            self.db.list_project_observations("sample"),
+            [restored, rewind, boundary, missing, prior],
+        )
+
     def test_inactive_project_does_not_read_or_record(self):
         from magic_glass_box.baseline import GitBaselineObserver
         from magic_glass_box.db import ConflictError
@@ -673,36 +703,59 @@ class GitObservationBoundaryTests(unittest.TestCase):
         with patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as runner:
             result = self.read()
         self.assertEqual(result.classification, "unknown")
-        self.assertEqual(result.unavailable, "history")
+        self.assertEqual(result.unavailable, "object_format")
         self.assertEqual(result.previous_remote, self.previous)
         self.assertNotIn(self.previous.head, repr(runner.call_args_list))
 
-    def test_lost_comparison_requires_a_bounded_complete_walk_from_the_tip(self):
+    def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
 
-        for walk, expected in (
-            (f"{self.head}\n{self.base}\n", "rewritten"),
-            (f"{self.head}\n{self.previous.head}\n{self.base}\n", "remote_ahead"),
-            (f"{self.base}\n", "unknown"),
-            (f"{self.head}\n{'0' * 64}\n", "unknown"),
-            (f"{self.head}\ninvalid\n", "unknown"),
-            ("", "unknown"),
+        outputs = self.outputs[:-1] + [WorkspaceError("missing"), b"0\n", b"250000\n"]
+        with patch.object(GitSnapshotter, "_run", side_effect=outputs) as git:
+            event = self.read()
+        self.assertEqual(event.classification, "rewritten")
+        probe, walk = git.call_args_list[-2:]
+        self.assertEqual(
+            probe.args[0][3:],
+            [
+                "rev-list",
+                "--ignore-missing",
+                "--no-walk",
+                "--count",
+                self.previous.head,
+                "--",
+            ],
+        )
+        self.assertEqual(walk.args[0][3:], ["rev-list", "--count", self.head, "--"])
+        for call in (probe, walk):
+            self.assertEqual(call.kwargs["limit"], 256)
+            self.assertEqual(
+                call.kwargs["deadline"], git.call_args_list[0].kwargs["deadline"]
+            )
+
+    def test_prior_lookup_failure_alone_cannot_establish_a_rewrite(self):
+        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+
+        for proof in (
+            [b"1\n"],
+            [b"invalid\n"],
+            [b""],
+            [b"0\n", b"0\n"],
+            [b"0\n", b"-1\n"],
+            [b"0\n", b"00\n"],
+            [b"0\n", b"1x\n"],
+            [b"0\n", b""],
+            [b"0\n", WorkspaceError("incomplete walk")],
         ):
-            outputs = self.outputs[:-1] + [WorkspaceError("missing"), walk.encode()]
+            outputs = self.outputs[:-1] + [WorkspaceError("comparison failed"), *proof]
             with (
-                self.subTest(walk=walk),
-                patch.object(GitSnapshotter, "_run", side_effect=outputs) as git,
+                self.subTest(proof=proof),
+                patch.object(GitSnapshotter, "_run", side_effect=outputs),
             ):
                 event = self.read()
-                self.assertEqual(event.classification, expected)
-                self.assertEqual(
-                    git.call_args.args[0][3:], ["rev-list", self.head, "--"]
-                )
-                self.assertEqual(git.call_args.kwargs["limit"], 8 * 1024 * 1024)
-                self.assertEqual(
-                    git.call_args.kwargs["deadline"],
-                    git.call_args_list[0].kwargs["deadline"],
-                )
+                self.assertEqual(event.classification, "unknown")
+                self.assertEqual(event.unavailable, "history")
+                self.assertEqual(event.previous_remote, self.previous)
 
     def test_failed_baseline_comparison_cannot_use_the_prior_tip_fallback(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError

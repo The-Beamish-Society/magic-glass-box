@@ -45,21 +45,21 @@ def _relation(
 ) -> str:
     if left == right:
         return "in_sync"
-    if len(left) != len(right):
-        raise WorkspaceError("cannot compare different Git object formats")
     try:
         counts = read("rev-list", "--left-right", "--count", f"{left}...{right}")
     except WorkspaceError:
         if not prior_tip:
             raise
-        # An old tip can be pruned after a force-push. Its lookup failure
-        # proves nothing. Only a complete walk from the new tip can settle it.
-        history = read("rev-list", right, "--", limit=8 * 1024 * 1024).split("\n")
-        if history[0] != right or any(
-            len(oid) != len(right) or not COMMIT_RE.fullmatch(oid) for oid in history
-        ):
-            raise WorkspaceError("invalid ancestry walk") from None
-        return "remote_ahead" if left in history else "rewritten"
+        # A failed comparison proves nothing. Confirm the old tip is absent,
+        # then require a complete walk from the new tip without ignoring any
+        # missing parents. Counting in Git keeps both replies bounded.
+        prior = read("rev-list", "--ignore-missing", "--no-walk", "--count", left, "--")
+        if prior != "0":
+            raise
+        reachable = read("rev-list", "--count", right, "--")
+        if not re.fullmatch(r"[1-9][0-9]*", reachable):
+            raise WorkspaceError("invalid ancestry count") from None
+        return "rewritten"
     if not re.fullmatch(r"[0-9]+\t[0-9]+", counts) or counts == "0\t0":
         raise WorkspaceError("invalid ancestry result")
     ahead, behind = counts.split("\t")
@@ -102,7 +102,7 @@ class GitBaselineObserver:
                 # graph could otherwise change the reported ancestry.
                 env["GIT_GRAFT_FILE"] = os.devnull
 
-                def read(*args: str, limit: int = 256) -> str:
+                def read(*args: str) -> str:
                     data = git._run(
                         [
                             f"--git-dir={self.source}",
@@ -112,7 +112,7 @@ class GitBaselineObserver:
                         ],
                         environment=env,
                         operation="observe project branch",
-                        limit=limit,
+                        limit=256,
                         deadline=deadline,
                     )
                     return data.removesuffix(b"\n").decode("ascii")
@@ -151,6 +151,17 @@ class GitBaselineObserver:
                 baseline_tree = remote.tree if baseline == head else tree(baseline)
                 stage = "history"
                 classification = _relation(read, baseline, head)
+                if previous is not None and len(previous.head) != width:
+                    # Both current identities are verified. Ancestry across
+                    # object formats cannot be inferred from their hashes.
+                    return Observation(
+                        baseline,
+                        baseline_tree,
+                        previous,
+                        remote,
+                        "unknown",
+                        "object_format",
+                    )
                 if (
                     previous is not None
                     and previous.head != head
