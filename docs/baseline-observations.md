@@ -51,7 +51,7 @@ continues that history.
 | `remote_ahead` | The comparison commit is an ancestor of the observed tip. |
 | `local_ahead` | The observed tip is an ancestor of the comparison commit. |
 | `diverged` | Neither commit is an ancestor of the other. |
-| `rewritten` | The tip changed and the last conclusive tip is no longer its ancestor. This takes precedence over the comparison result. |
+| `rewritten` | The tip changed and the last verified comparison point is no longer its ancestor. This takes precedence over the comparison result. |
 | `unknown` | The observer could not establish the required facts. |
 
 A rewrite describes a transition. A later read of the same tip compares it

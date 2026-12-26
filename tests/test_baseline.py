@@ -527,6 +527,7 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(boundary["previous_remote"], prior["remote"])
         self.assertEqual(boundary["remote"], {"head": tip, "tree": self.tree})
         self.assertEqual(boundary["source_id"], prior["source_id"])
+        self.assertEqual(boundary["baseline"], {"head": root, "tree": self.tree})
 
         self.service = ControlPlane(Database(self.db.path))
         self.point(root)
@@ -611,6 +612,11 @@ class GitObservationBoundaryTests(unittest.TestCase):
         from magic_glass_box.workspace import GitSnapshotter, validate_git_source
 
         with (
+            patch("magic_glass_box.baseline.time.monotonic", return_value=100.0),
+            patch(
+                "magic_glass_box.baseline.GitSnapshotter",
+                return_value=GitSnapshotter(timeout=1.25),
+            ),
             patch(
                 "magic_glass_box.baseline.validate_git_source",
                 wraps=validate_git_source,
@@ -649,7 +655,7 @@ class GitObservationBoundaryTests(unittest.TestCase):
             ],
         )
         deadline = runner.call_args.kwargs["deadline"]
-        self.assertGreater(deadline, 0)
+        self.assertEqual(deadline, 101.25)
         validate.assert_called_once_with(self.source, deadline=deadline)
         for call in runner.call_args_list:
             self.assertEqual(
@@ -706,6 +712,21 @@ class GitObservationBoundaryTests(unittest.TestCase):
         self.assertEqual(result.unavailable, "object_format")
         self.assertEqual(result.previous_remote, self.previous)
         self.assertNotIn(self.previous.head, repr(runner.call_args_list))
+
+    def test_failed_history_cannot_advance_a_format_transition(self):
+        from magic_glass_box.baseline import Revision
+        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+
+        self.previous = Revision("a" * 64, "b" * 64)
+        outputs = self.outputs[:6] + [WorkspaceError("history unavailable")]
+        with patch.object(GitSnapshotter, "_run", side_effect=outputs):
+            result = self.read()
+        self.assertEqual(result.classification, "unknown")
+        self.assertEqual(result.unavailable, "history")
+        self.assertEqual(result.previous_remote, self.previous)
+        self.assertEqual(result.baseline_head, self.base)
+        self.assertEqual(result.baseline_tree, "b" * 40)
+        self.assertEqual(result.remote, Revision(self.head, self.tree))
 
     def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
