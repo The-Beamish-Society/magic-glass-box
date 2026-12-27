@@ -1671,7 +1671,7 @@ class RunGatewayTests(unittest.TestCase):
 
 class FileGatewayManagerTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary = tempfile.TemporaryDirectory(dir="/tmp")  # noqa: S108
+        self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name) / "gateways"
         self.control = FakeGatewayControl()
@@ -1704,11 +1704,17 @@ class FileGatewayManagerTests(unittest.TestCase):
             canonical_json(marker) + "\n", encoding="ascii"
         )
 
-    def wait_response(self, directory: Path, sequence: int) -> dict[str, Any]:
+    def wait_response(
+        self,
+        directory: Path,
+        sequence: int,
+        *,
+        previous: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         deadline = time.monotonic() + 2
         while time.monotonic() < deadline:
             ready = (directory / GATEWAY_RESPONSE_READY_NAME).read_bytes()
-            if ready:
+            if ready.endswith(b"\n"):
                 response_marker = json.loads(ready)
                 if response_marker["sequence"] == sequence:
                     raw = (directory / GATEWAY_RESPONSE_NAME).read_bytes()
@@ -1716,7 +1722,9 @@ class FileGatewayManagerTests(unittest.TestCase):
                         response_marker["size"] == len(raw)
                         and response_marker["sha256"] == hashlib.sha256(raw).hexdigest()
                     ):
-                        return json.loads(raw)
+                        response = json.loads(raw)
+                        if response != previous:
+                            return response
             time.sleep(0.01)
         self.fail("gateway response timed out")
 
@@ -1759,15 +1767,26 @@ class FileGatewayManagerTests(unittest.TestCase):
             credential_names=("krab",),
         )
         deliveries: list[tuple[bytes, bytes]] = []
-        self.manager.attach_delivery(
-            RUN_ID, lambda response, marker: deliveries.append((response, marker))
-        )
+        delivered = threading.Event()
 
-        response = self.exchange(
-            endpoint.directory,
-            (json.dumps(request("run.describe")) + "\n").encode(),
-        )
+        def receive(response: bytes, marker: bytes) -> None:
+            deliveries.append((response, marker))
+            delivered.set()
 
+        self.manager.attach_delivery(RUN_ID, receive)
+        with mock.patch(
+            "magic_glass_box.gateway._write_all", wraps=_write_all
+        ) as writes:
+            response = self.exchange(
+                endpoint.directory,
+                (json.dumps(request("run.describe")) + "\n").encode(),
+            )
+            self.assertTrue(delivered.wait(timeout=2))
+
+        self.assertEqual(
+            [call.args[0].name for call in writes.call_args_list],
+            [GATEWAY_RESPONSE_NAME, GATEWAY_RESPONSE_READY_NAME],
+        )
         self.assertTrue(response["ok"])
         self.assertEqual(len(deliveries), 1)
         delivered_response, delivered_marker = deliveries[0]
@@ -2018,6 +2037,53 @@ class FileGatewayManagerTests(unittest.TestCase):
             MAX_GATEWAY_RESPONSE_BYTES,
         )
 
+    def test_response_wait_reads_only_newline_terminated_markers(self) -> None:
+        raw = b'{"ok":true}\n'
+        ready = canonical_json(
+            {"sequence": 1, "sha256": hashlib.sha256(raw).hexdigest(), "size": len(raw)}
+        ).encode("ascii")
+        # The writer truncates response.ready, then writes the marker in chunks.
+        markers = iter((b"", ready[:8], ready, ready + b"\n"))
+
+        def read(path: Path) -> bytes:
+            if path.name == GATEWAY_RESPONSE_READY_NAME:
+                return next(markers)
+            self.assertEqual(path.name, GATEWAY_RESPONSE_NAME)
+            return raw
+
+        with mock.patch.object(Path, "read_bytes", read):
+            response = self.wait_response(self.root, 1)
+        self.assertEqual(response, {"ok": True})
+        self.assertIsNone(next(markers, None))
+
+    def test_response_wait_skips_mismatched_frames_and_the_previous_reply(self) -> None:
+        def marker(raw: bytes, **overrides: object) -> bytes:
+            fields = {
+                "sequence": 1,
+                "size": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(),
+                **overrides,
+            }
+            return (canonical_json(fields) + "\n").encode("ascii")
+
+        other = b'{"reply":"other"}\n'
+        prior = b'{"reply":"prior"}\n'
+        fresh = b'{"reply":"fresh"}\n'
+        reads = [
+            marker(other, sequence=2),
+            marker(other, size=len(other) + 1),
+            other,
+            marker(other, sha256="0" * 64),
+            other,
+            marker(prior),
+            prior,
+            marker(fresh),
+            fresh,
+        ]
+        with mock.patch.object(Path, "read_bytes", side_effect=reads):
+            response = self.wait_response(self.root, 1, previous={"reply": "prior"})
+        self.assertEqual(response, {"reply": "fresh"})
+
     def test_commit_mismatch_and_replayed_sequence_fail_closed(self) -> None:
         endpoint = self.manager.open(
             RUN_ID,
@@ -2032,23 +2098,9 @@ class FileGatewayManagerTests(unittest.TestCase):
         self.assertIn("commit", invalid_commit["error"]["message"])
 
         self.commit(endpoint.directory, raw, sequence=1)
-        deadline = time.monotonic() + 2
-        replayed = invalid_commit
-        while time.monotonic() < deadline:
-            ready = json.loads(
-                (endpoint.directory / GATEWAY_RESPONSE_READY_NAME).read_bytes()
-            )
-            raw_response = (endpoint.directory / GATEWAY_RESPONSE_NAME).read_bytes()
-            if (
-                ready["sequence"] == 1
-                and ready["size"] == len(raw_response)
-                and ready["sha256"] == hashlib.sha256(raw_response).hexdigest()
-            ):
-                candidate = json.loads(raw_response)
-                if candidate != invalid_commit:
-                    replayed = candidate
-                    break
-            time.sleep(0.01)
+        # Both failures use sequence 1. Wait for the replay response to replace
+        # the earlier commit error, even when that earlier response is still valid.
+        replayed = self.wait_response(endpoint.directory, 1, previous=invalid_commit)
         self.assertFalse(replayed["ok"])
         self.assertIn("not increasing", replayed["error"]["message"])
 
@@ -2108,13 +2160,16 @@ class FileGatewayManagerTests(unittest.TestCase):
             )
 
         other_root = Path(self.temporary.name) / "other"
-        other_root.mkdir(mode=0o755)
-        with self.assertRaisesRegex(GatewayError, "mode 0700"):
-            FileGatewayManager(other_root, self.control).open(
-                OTHER_RUN_ID,
-                capabilities=(GatewayCapability.RUN_DESCRIBE,),
-                credential_names=("krab",),
-            )
+        other_root.mkdir()
+        for mode in (0o750, 0o705, 0o755):
+            with self.subTest(mode=oct(mode)):
+                other_root.chmod(mode)  # Set the exact mode even under umask 077.
+                with self.assertRaisesRegex(GatewayError, "mode 0700"):
+                    FileGatewayManager(other_root, self.control).open(
+                        OTHER_RUN_ID,
+                        capabilities=(GatewayCapability.RUN_DESCRIBE,),
+                        credential_names=("krab",),
+                    )
 
     def test_default_root_is_short_stable_and_overrideable(self) -> None:
         database = Path("/a/very/long/private/location/control-plane.db")
