@@ -19,7 +19,7 @@ from magic_glass_box.domain import ProjectContext, ValidationError
 from magic_glass_box.service import ControlPlane
 
 
-class BaselineTests(unittest.TestCase):
+class BaselineFixture(unittest.TestCase):
     def setUp(self) -> None:
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -84,6 +84,17 @@ class BaselineTests(unittest.TestCase):
             baseline=self.base if baseline is None else baseline,
         )
 
+    def command(self, action, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = cli.main(
+                ["--db", str(self.db.path), "project", action, "sample", *args]
+            )
+        self.assertEqual(code, 0, err.getvalue())
+        return json.loads(out.getvalue())
+
+
+class BaselineTests(BaselineFixture):
     def test_first_read_uses_exact_branch_and_pins_both_identities(self):
         observed = self.observe()
         self.assertEqual(observed["classification"], "in_sync")
@@ -284,15 +295,6 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(len(history), 1)
         self.assertEqual(history[0]["remote"]["head"], self.next)
 
-    def command(self, action, *args):
-        out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err):
-            code = cli.main(
-                ["--db", str(self.db.path), "project", action, "sample", *args]
-            )
-        self.assertEqual(code, 0, err.getvalue())
-        return json.loads(out.getvalue())
-
     def test_cli_observation_and_history(self):
         args = ("--source", str(self.source), "--baseline", self.base)
         self.assertEqual(self.command("observations"), [])
@@ -346,9 +348,11 @@ class BaselineTests(unittest.TestCase):
     def test_upgrade_from_59_preserves_context_without_guessing_a_baseline(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TABLE baseline_decisions; "
+                "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE IF EXISTS project_observations; PRAGMA user_version = 59;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 60)
+        self.assertEqual(self.db.initialize()["schema_version"], 61)
         self.assertEqual(self.db.get_project("sample"), self.project)
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()
@@ -358,6 +362,8 @@ class BaselineTests(unittest.TestCase):
     def test_unmigrated_commands_name_the_old_schema_before_git_io(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TABLE baseline_decisions; "
+                "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE project_observations; PRAGMA user_version = 59;"
             )
         args = ("--source", str(self.source), "--baseline", self.base)

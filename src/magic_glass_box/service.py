@@ -2125,6 +2125,37 @@ class ControlPlane:
             project_key, observer=GitBaselineObserver(source), baseline=baseline
         )
 
+    def preview_baseline(
+        self, project_key: str, *, source: Path, observation: int, recorded_by: str
+    ) -> dict[str, Any]:
+        return self.database.review_project_baseline(
+            project_key,
+            observer=GitBaselineObserver(source),
+            observation=observation,
+            recorded_by=recorded_by,
+        )
+
+    def decide_baseline(
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        observation: int,
+        recorded_by: str,
+        decision: str,
+        preview_sha256: str,
+    ) -> dict[str, Any]:
+        if decision is None:
+            raise ValidationError("a baseline decision is required")
+        return self.database.review_project_baseline(
+            project_key,
+            observer=GitBaselineObserver(source),
+            observation=observation,
+            recorded_by=recorded_by,
+            decision=decision,
+            preview_sha256=preview_sha256,
+        )
+
     def revise_project_context(
         self,
         *,

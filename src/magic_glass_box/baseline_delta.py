@@ -1,0 +1,259 @@
+"""Bounded metadata for a human baseline decision. Never check out either tree."""
+
+from __future__ import annotations
+
+import os
+import re
+import tempfile
+import time
+import tomllib
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from .baseline import GitBaselineObserver, Revision
+from .git_refs import normalize_branch_ref
+from .storage.errors import ConflictError
+from .workspace import COMMIT_RE, GitSnapshotter, WorkspaceError, validate_git_source
+
+MAX_CHANGED_PATHS = 256
+MAX_DIFF_BYTES = 128 * 1024
+MAX_FACT_BYTES = 512 * 1024
+_ROOT_FILES = ("pyproject.toml", "uv.lock", ".python-version", "Dockerfile")
+_Read = Callable[..., bytes]
+
+
+def _field(value: object, pattern: str) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) > 160
+        or not re.fullmatch(pattern, value)
+    ):
+        raise ValueError
+    return value
+
+
+def _items(value: object) -> list:
+    if not isinstance(value, list) or len(value) > 512:
+        raise ValueError
+    return value
+
+
+def _requirements(values: object) -> list[str]:
+    # Preserve simple version conditions verbatim. The controller's Python
+    # is not the runtime that will resolve the project's dependencies.
+    return [
+        _field(
+            item,
+            r"[a-zA-Z0-9][a-zA-Z0-9._+*<=>!~, \[\]-]*"
+            r"""(?:; *python_version *[<>=!]+ *['"][0-9.]+['"])?""",
+        )
+        for item in _items(values)
+    ]
+
+
+def _facts(name: str, raw: bytes) -> dict[str, Any]:
+    """Project only simple static declarations. Omit URLs, scripts and raw text."""
+    text = raw.decode("utf-8")
+    if name == ".python-version":
+        return {"python": _field(text.strip(), r"[0-9]+(?:\.[0-9]+){0,2}")}
+    if name == "Dockerfile":
+        images = []
+        for line in text.splitlines():
+            tokens = line.split()
+            if tokens and tokens[0].lower() == "from":
+                images.append(
+                    _field(
+                        tokens[1],
+                        r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:@sha256:[0-9a-f]{64})?",
+                    )
+                )
+        if not images:
+            raise ValueError
+        return {"images": _items(images)}
+    doc = tomllib.loads(text)
+    if name == "uv.lock":
+        return {
+            "packages": [
+                {
+                    "name": _field(pkg["name"], r"[a-zA-Z0-9._-]+"),
+                    "version": _field(pkg["version"], r"[a-zA-Z0-9.+!_-]+"),
+                }
+                for pkg in _items(doc["package"])
+            ]
+        }
+    project = doc["project"]
+    if {"dependencies", "optional-dependencies", "requires-python"}.intersection(
+        _items(project.get("dynamic", []))
+    ):
+        raise ValueError
+    optional = project.get("optional-dependencies", {})
+    if not isinstance(optional, dict) or len(optional) > 32:
+        raise ValueError
+    return {
+        "requires_python": _field(project["requires-python"], r"[0-9.*<=>!~, ]+")
+        if "requires-python" in project
+        else None,
+        "dependencies": _requirements(project.get("dependencies", [])),
+        "optional_dependencies": {
+            _field(group, r"[a-zA-Z0-9._-]+"): _requirements(requirements)
+            for group, requirements in optional.items()
+        },
+    }
+
+
+def _metadata(read: _Read, tree: str) -> dict[str, Any]:
+    listing = read("ls-tree", "-z", "-l", tree, "--", *_ROOT_FILES, limit=4096)
+    result = {}
+    for entry in GitSnapshotter._parse_tree(listing, tree):
+        name = entry.path.as_posix()
+        if name not in _ROOT_FILES:
+            raise WorkspaceError("unexpected metadata path")
+        facts: dict[str, Any] = {"oid": entry.oid}
+        if entry.mode not in ("100644", "100755"):
+            facts["unavailable"] = "not_regular"
+        elif entry.size > MAX_FACT_BYTES:
+            facts["unavailable"] = "too_large"
+        else:
+            raw = read("cat-file", "blob", entry.oid, limit=entry.size)
+            if len(raw) != entry.size:
+                raise WorkspaceError("incomplete metadata")
+            try:
+                facts.update(_facts(name, raw))
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                IndexError,
+                AttributeError,
+                RecursionError,
+                OverflowError,
+            ):
+                facts["unavailable"] = "unsupported"
+        result[name] = facts
+    return result
+
+
+def _paths(raw: bytes, width: int) -> list[dict[str, Any]]:
+    if not raw:
+        return []
+    records = raw.split(b"\0")
+    if records.pop() or len(records) % 2 or len(records) > 2 * MAX_CHANGED_PATHS:
+        raise WorkspaceError("invalid or oversized diff")
+    paths = []
+    for header, path in zip(records[::2], records[1::2], strict=True):
+        old, new, left, right, status = header.decode("ascii").split(" ")
+        if not old.startswith(":") or status not in ("A", "D", "M", "T"):
+            raise WorkspaceError("unexpected Git change")
+        row = {"path": str(GitSnapshotter._member_path(path)), "status": status}
+        for side, mode, oid, missing in (
+            ("before", old[1:], left, status == "A"),
+            ("after", new, right, status == "D"),
+        ):
+            if missing:
+                if mode != "000000" or oid != "0" * width:
+                    raise WorkspaceError("unexpected missing side")
+                row[side] = None
+            else:
+                if (
+                    mode not in ("100644", "100755", "120000", "160000")
+                    or len(oid) != width
+                    or not COMMIT_RE.fullmatch(oid)
+                    or oid == "0" * width
+                ):
+                    raise WorkspaceError("invalid changed object")
+                row[side] = {"mode": mode, "oid": oid}
+        paths.append(row)
+    return paths
+
+
+def describe_baseline(
+    observer: GitBaselineObserver,
+    *,
+    ref: str,
+    previous: Revision | None,
+    proposed: Revision,
+) -> dict[str, Any]:
+    """Compare with the last admission, regardless of the observation's pin."""
+    ref = normalize_branch_ref(ref, field="ref")
+    try:
+        git = GitSnapshotter()
+        deadline = time.monotonic() + git.timeout
+        validate_git_source(observer.source, deadline=deadline)
+        with tempfile.TemporaryDirectory(prefix="mgb-delta-") as scratch:
+            env = git._environment(Path(scratch))
+            env["GIT_GRAFT_FILE"] = os.devnull
+
+            def read(*args: str, limit: int = 256) -> bytes:
+                return git._run(
+                    [
+                        f"--git-dir={observer.source}",
+                        "-c",
+                        "core.commitGraph=false",
+                        *args,
+                    ],
+                    environment=env,
+                    operation="describe baseline",
+                    limit=limit,
+                    deadline=deadline,
+                )
+
+            info = read(
+                "rev-parse",
+                "--is-bare-repository",
+                "--is-shallow-repository",
+                "--show-object-format",
+            )
+            width = {b"true\nfalse\nsha1\n": 40, b"true\nfalse\nsha256\n": 64}[info]
+            for pair in (previous, proposed):
+                if pair is None:
+                    continue
+                if (
+                    len(pair.head) != width
+                    or not COMMIT_RE.fullmatch(pair.head)
+                    or len(pair.tree) != width
+                    or not COMMIT_RE.fullmatch(pair.tree)
+                    or read("cat-file", "-t", pair.head) != b"commit\n"
+                    or read("rev-parse", "--verify", f"{pair.head}^{{tree}}")
+                    != (pair.tree + "\n").encode()
+                ):
+                    raise WorkspaceError("unverified revision")
+            paths = None
+            before = None
+            if previous is not None:
+                paths = _paths(
+                    read(
+                        "diff-tree",
+                        "-r",
+                        "--raw",
+                        "--no-commit-id",
+                        "--no-abbrev",
+                        "--no-renames",
+                        "--no-ext-diff",
+                        "--no-textconv",
+                        "-z",
+                        previous.tree,
+                        proposed.tree,
+                        "--",
+                        limit=MAX_DIFF_BYTES,
+                    ),
+                    width,
+                )
+                before = _metadata(read, previous.tree)
+            after = _metadata(read, proposed.tree)
+            # This is a local freshness check, not a lease on the remote branch.
+            if (
+                read("show-ref", "--verify", "--hash", ref)
+                != (proposed.head + "\n").encode()
+            ):
+                raise ConflictError("branch changed, observe again")
+            return {
+                "before": before,
+                "after": after,
+                "paths": paths,
+                "runtime": "unmeasured",
+            }
+    except (WorkspaceError, OSError, KeyError, ValueError):
+        raise ConflictError(
+            "baseline comparison unavailable or exceeds bounds"
+        ) from None

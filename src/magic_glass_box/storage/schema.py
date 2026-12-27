@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 60
+SCHEMA_VERSION = 61
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8074,7 +8074,55 @@ BEGIN
     SELECT RAISE(ABORT, 'project observations cannot be deleted');
 END;
 """
-SCHEMA = SCHEMA_V59 + PROJECT_OBSERVATION_SCHEMA
+SCHEMA_V60 = SCHEMA_V59 + PROJECT_OBSERVATION_SCHEMA
+BASELINE_ADMISSION_SCHEMA = """
+CREATE TABLE baseline_authority_versions (
+    sequence INTEGER PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    user_id TEXT NOT NULL REFERENCES users(id),
+    version INTEGER NOT NULL CHECK (version > 0),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    changed_at TEXT NOT NULL,
+    UNIQUE (project_id, user_id, version)
+) STRICT;
+CREATE TRIGGER baseline_authority_immutable_update
+BEFORE UPDATE ON baseline_authority_versions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline authority is immutable');
+END;
+CREATE TRIGGER baseline_authority_immutable_delete
+BEFORE DELETE ON baseline_authority_versions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline authority is immutable');
+END;
+CREATE TABLE baseline_decisions (
+    sequence INTEGER PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    observation_sequence INTEGER NOT NULL REFERENCES project_observations(sequence),
+    recorded_by TEXT NOT NULL REFERENCES users(id),
+    authority_version INTEGER NOT NULL,
+    decision TEXT NOT NULL CHECK (decision IN ('admit', 'decline')),
+    preview_json TEXT NOT NULL,
+    decided_at TEXT NOT NULL,
+    FOREIGN KEY (project_id, recorded_by, authority_version)
+        REFERENCES baseline_authority_versions(project_id, user_id, version)
+) STRICT;
+CREATE INDEX baseline_history ON baseline_decisions(project_id, sequence);
+CREATE INDEX baseline_admitted ON baseline_decisions(project_id, sequence)
+    WHERE decision = 'admit';
+CREATE TRIGGER baseline_decision_immutable_update
+BEFORE UPDATE ON baseline_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline decision is immutable');
+END;
+CREATE TRIGGER baseline_decision_immutable_delete
+BEFORE DELETE ON baseline_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline decision is immutable');
+END;
+"""
+SCHEMA = SCHEMA_V60 + BASELINE_ADMISSION_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8135,4 +8183,5 @@ MIGRATIONS = {
     57: WORK_PLANNING_EXECUTION_SCHEMA,
     58: WORKFLOW_PLAN_BINDING_SCHEMA,
     59: PROJECT_OBSERVATION_SCHEMA,
+    60: BASELINE_ADMISSION_SCHEMA,
 }
