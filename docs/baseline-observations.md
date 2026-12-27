@@ -153,7 +153,13 @@ object format change.
 
 ### When the comparison cannot be made
 
-First inspect `project baseline` to find the last admitted head and tree.
+The last admission stays in force. If the comparison timed out, retry
+the preview. For a missing or changed branch, confirm the intended ref,
+observe it again and review a fresh preview. Check the selected bare
+source if the proposed revision or its metadata cannot be verified.
+
+For a prior admission error, inspect `project baseline` to find the last
+admitted head and tree.
 Check that the selected repository contains that pair as well as the new
 one. If a rewrite or pruning removed the old objects, restore them from
 a trusted archive into a complete bare copy and verify both pairs. Observe
@@ -161,7 +167,9 @@ the intended branch there and review the source change and delta afresh.
 Supplying a different comparison pin to `observe` cannot repair missing
 admission evidence.
 
-A large advance can exceed the comparison limits below. A later tip may
+A path limit error means the change list is too long. A Git output limit
+error means a bounded read exceeded its byte budget. Check the size of
+the raw diff and any Git diagnostics locally. A later tip may
 fit if the net change shrinks. Otherwise admission stays blocked. If the old
 objects are irretrievable or use another object format, the comparison can
 remain impossible indefinitely. M21B has no reset or override. Preserve

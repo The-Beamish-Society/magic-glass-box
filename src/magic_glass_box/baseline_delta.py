@@ -14,13 +14,23 @@ from typing import Any
 from .baseline import GitBaselineObserver, Revision
 from .git_refs import normalize_branch_ref
 from .storage.errors import ConflictError
-from .workspace import COMMIT_RE, GitSnapshotter, WorkspaceError, validate_git_source
+from .workspace import (
+    COMMIT_RE,
+    GitOutputLimitError,
+    GitSnapshotter,
+    WorkspaceError,
+    validate_git_source,
+)
 
 MAX_CHANGED_PATHS = 256
 MAX_DIFF_BYTES = 128 * 1024
 MAX_FACT_BYTES = 512 * 1024
 _ROOT_FILES = ("pyproject.toml", "uv.lock", ".python-version", "Dockerfile")
 _Read = Callable[..., bytes]
+
+
+class _PathLimitError(WorkspaceError):
+    """The complete change list would exceed the review budget."""
 
 
 def _field(value: object, pattern: str) -> str:
@@ -125,7 +135,7 @@ def _facts(name: str, raw: bytes) -> dict[str, Any]:
 def _metadata(read: _Read, tree: str) -> dict[str, Any]:
     listing = read("ls-tree", "-z", "-l", tree, "--", *_ROOT_FILES, limit=4096)
     result = {}
-    for entry in GitSnapshotter._parse_tree(listing, tree):
+    for entry in GitSnapshotter._tree_listing(listing, tree):
         name = entry.path.as_posix()
         if name not in _ROOT_FILES:
             raise WorkspaceError("unexpected metadata path")
@@ -158,8 +168,10 @@ def _paths(raw: bytes, width: int) -> list[dict[str, Any]]:
     if not raw:
         return []
     records = raw.split(b"\0")
-    if records.pop() or len(records) % 2 or len(records) > 2 * MAX_CHANGED_PATHS:
-        raise WorkspaceError("invalid or oversized diff")
+    if records.pop() or len(records) % 2:
+        raise WorkspaceError("invalid diff")
+    if len(records) > 2 * MAX_CHANGED_PATHS:
+        raise _PathLimitError("too many changed paths")
     paths = []
     for header, path in zip(records[::2], records[1::2], strict=True):
         old, new, left, right, status = header.decode("ascii").split(" ")
@@ -196,6 +208,9 @@ def describe_baseline(
 ) -> dict[str, Any]:
     """Compare with the last admission, regardless of the observation's pin."""
     ref = normalize_branch_ref(ref, field="ref")
+    deadline = None
+    # Report the failed step without exposing Git diagnostics or repository data.
+    reason = "baseline source unavailable, check the complete bare repository"
     try:
         git = GitSnapshotter()
         deadline = time.monotonic() + git.timeout
@@ -229,9 +244,19 @@ def describe_baseline(
                 "--show-object-format",
             )
             width = {b"true\nfalse\nsha1\n": 40, b"true\nfalse\nsha256\n": 64}[info]
-            for pair in (previous, proposed):
+            for pair, failure in (
+                (
+                    previous,
+                    "cannot verify prior admission, restore the admitted objects",
+                ),
+                (
+                    proposed,
+                    "cannot verify proposed revision, check source and observe again",
+                ),
+            ):
                 if pair is None:
                     continue
+                reason = failure
                 if (
                     len(pair.head) != width
                     or not COMMIT_RE.fullmatch(pair.head)
@@ -245,6 +270,9 @@ def describe_baseline(
             paths = None
             before = None
             if previous is not None:
+                reason = (
+                    "baseline diff unavailable, verify both trees and changed paths"
+                )
                 paths = _paths(
                     read(
                         "diff-tree",
@@ -263,9 +291,14 @@ def describe_baseline(
                     ),
                     width,
                 )
+                reason = (
+                    "prior admission metadata unavailable, verify the admitted objects"
+                )
                 before = _metadata(read, previous.tree)
+            reason = "proposed metadata unavailable, verify the proposed objects"
             after = _metadata(read, proposed.tree)
             # This is a local freshness check, not a lease on the remote branch.
+            reason = "branch unavailable, check the ref and observe again"
             if (
                 read("show-ref", "--verify", "--hash", ref)
                 != (proposed.head + "\n").encode()
@@ -277,7 +310,13 @@ def describe_baseline(
                 "paths": paths,
                 "runtime": "unmeasured",
             }
-    except (WorkspaceError, OSError, KeyError, ValueError):
+    except _PathLimitError:
+        raise ConflictError("baseline change exceeds the path limit") from None
+    except GitOutputLimitError:
         raise ConflictError(
-            "baseline comparison unavailable or exceeds bounds"
+            "baseline comparison exceeds the Git output limit"
         ) from None
+    except (WorkspaceError, OSError, KeyError, ValueError):
+        if deadline is not None and time.monotonic() >= deadline:
+            reason = "baseline comparison timed out, retry the preview"
+        raise ConflictError(reason) from None

@@ -379,18 +379,23 @@ class DeltaTests(BaselineFixture):
     def test_image_evidence_excludes_stage_aliases_and_ambiguous_lines(self):
         from magic_glass_box.baseline_delta import _facts
 
-        self.assertEqual(
-            _facts(
-                "Dockerfile", b"from alpine As build\nFROM BUILD AS test\nFROM test\n"
-            ),
-            {"images": ["alpine"]},
-        )
+        for raw in (
+            b"from alpine As build\nFROM BUILD AS test\nFROM test\n",
+            b"FROM alpine AS Build\nFROM build\n",
+            b"# comment \\\nFROM alpine\n",
+            "FROM alpine\nRUN echo x\u2028FROM ignored\n".encode(),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(_facts("Dockerfile", raw), {"images": ["alpine"]})
 
     def test_image_evidence_rejects_complex_syntax(self):
         from magic_glass_box.baseline_delta import _facts
 
         for raw in (
             b"FROM alpine\nRUN echo \\\nFROM ignored\n",
+            b"FROM alpine\r\nRUN echo \\\r\nFROM ignored\r\n",
+            b"FROM alpine AS build extra",
+            b"FROM alpine AS $(invalid)",
             b"FROM alpine\nRUN <<EOF\nFROM ignored\nEOF\n",
             b"# escape=`\nFROM alpine\nRUN echo `\nFROM ignored\n",
             b"FROM alpine invalid syntax\n",
@@ -398,3 +403,93 @@ class DeltaTests(BaselineFixture):
         ):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 _facts("Dockerfile", raw)
+
+    def test_deep_toml_is_unavailable_without_discarding_other_evidence(self):
+        nested = b"[project]\ndependencies=" + b"[" * 5000 + b"]" * 5000
+        new = self.revision({"pyproject.toml": nested, ".python-version": b"3.13"})
+        result = self.describe(None, new)["after"]
+        self.assertEqual(result["pyproject.toml"]["unavailable"], "unsupported")
+        self.assertEqual(result[".python-version"]["python"], "3.13")
+        with patch(
+            "magic_glass_box.baseline_delta.tomllib.loads",
+            side_effect=RecursionError("private"),
+        ):
+            self.assertEqual(self.describe(None, new)["after"], result)
+
+    def test_nonregular_metadata_does_not_need_a_workspace_link_target(self):
+        new = self.revision(
+            {"Dockerfile": ("120000", b"x" * 4097), ".python-version": b"3.13"}
+        )
+        result = self.describe(None, new)["after"]
+        self.assertEqual(result["Dockerfile"]["unavailable"], "not_regular")
+        self.assertEqual(result[".python-version"]["python"], "3.13")
+
+    def test_comparison_obstacles_identify_the_next_operator_step(self):
+        from magic_glass_box.baseline_delta import describe_baseline
+
+        a = Revision(self.base, self.tree)
+        b = self.revision({"a": b"a", "b": b"b"}, a.head)
+        for name, reason in (
+            ("MAX_CHANGED_PATHS", "path limit"),
+            ("MAX_DIFF_BYTES", "output limit"),
+        ):
+            with (
+                self.subTest(name=name),
+                patch("magic_glass_box.baseline_delta." + name, 1),
+                self.assertRaisesRegex(ConflictError, reason),
+            ):
+                self.describe(a, b)
+        with (
+            self.subTest("previous"),
+            self.assertRaisesRegex(ConflictError, "prior admission"),
+        ):
+            self.describe(Revision("a" * 40, a.tree), b)
+        with (
+            self.subTest("proposed"),
+            self.assertRaisesRegex(ConflictError, "proposed"),
+        ):
+            self.describe(a, Revision(b.head, a.tree))
+        self.git("update-ref", "-d", "refs/heads/main")
+        with (
+            self.subTest("missing ref"),
+            self.assertRaisesRegex(ConflictError, "branch unavailable"),
+        ):
+            describe_baseline(
+                GitBaselineObserver(self.source),
+                ref="refs/heads/main",
+                previous=a,
+                proposed=b,
+            )
+
+    def test_oversized_static_evidence_is_reported_without_opening_the_blob(self):
+        from magic_glass_box.baseline_delta import _metadata
+
+        def listing(*args, **kwargs):
+            self.assertIn("ls-tree", args)
+            return b"100644 blob " + b"a" * 40 + b" 536870913\tuv.lock\0"
+
+        self.assertEqual(
+            _metadata(listing, self.tree),
+            {"uv.lock": {"oid": "a" * 40, "unavailable": "too_large"}},
+        )
+
+    def test_timeout_is_distinct_from_a_missing_baseline(self):
+        from magic_glass_box import baseline_delta
+
+        base = Revision(self.base, self.tree)
+        with (
+            patch.object(baseline_delta.time, "monotonic", side_effect=[0.0, 1e6]),
+            patch.object(
+                baseline_delta,
+                "validate_git_source",
+                side_effect=WorkspaceError("private path"),
+            ),
+            self.assertRaisesRegex(ConflictError, "timed out") as result,
+        ):
+            baseline_delta.describe_baseline(
+                GitBaselineObserver(self.source),
+                ref="refs/heads/main",
+                previous=None,
+                proposed=base,
+            )
+        self.assertNotIn("private", str(result.exception))

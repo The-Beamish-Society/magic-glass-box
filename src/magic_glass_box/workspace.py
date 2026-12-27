@@ -44,6 +44,10 @@ class WorkspaceError(RuntimeError):
     """A per-run workspace could not be prepared without weakening isolation."""
 
 
+class GitOutputLimitError(WorkspaceError):
+    """Git exceeded the bounded reader's allowance for stdout or stderr."""
+
+
 def _require_git_deadline(deadline: float | None) -> None:
     if deadline is not None and time.monotonic() >= deadline:
         raise WorkspaceError("source Git metadata validation timed out")
@@ -367,7 +371,9 @@ class GitSnapshotter:
                         name = key.data
                         ceiling = limit if name == "stdout" else MAX_STDERR_BYTES
                         if len(buffers[name]) + len(chunk) > ceiling:
-                            raise WorkspaceError("Git command exceeds output limit")
+                            raise GitOutputLimitError(
+                                "Git command exceeds output limit"
+                            )
                         buffers[name].extend(chunk)
                 remaining = process_deadline - time.monotonic()
                 if remaining <= 0:
@@ -422,7 +428,7 @@ class GitSnapshotter:
         ):
             raise WorkspaceError(f"Git returned invalid {operation} output")
         if len(completed.stdout) > limit or len(completed.stderr) > MAX_STDERR_BYTES:
-            raise WorkspaceError("Git command exceeds output limit")
+            raise GitOutputLimitError("Git command exceeds output limit")
         if completed.returncode != 0:
             detail = completed.stderr.decode("utf-8", "replace").strip()
             suffix = f": {detail[:4096]}" if detail else ""
@@ -465,13 +471,24 @@ class GitSnapshotter:
 
     @classmethod
     def _parse_tree(cls, raw: bytes, commit: str) -> list[_TreeEntry]:
+        entries = cls._tree_listing(raw, commit)
+        if sum(entry.size for entry in entries) > MAX_SNAPSHOT_BYTES:
+            raise WorkspaceError("Git tree exceeds the workspace size limit")
+        if any(
+            entry.mode == "120000" and entry.size > MAX_PATH_BYTES for entry in entries
+        ):
+            raise WorkspaceError("Git tree contains an oversized symlink")
+        return entries
+
+    @classmethod
+    def _tree_listing(cls, raw: bytes, commit: str) -> list[_TreeEntry]:
+        """Validate listing structure. Materialization also requires _parse_tree."""
         if raw and not raw.endswith(b"\0"):
             raise WorkspaceError("Git returned an invalid tree listing")
         records = raw[:-1].split(b"\0") if raw else []
         if len(records) > MAX_TREE_ENTRIES:
             raise WorkspaceError("Git tree contains too many entries")
         entries: dict[PurePosixPath, _TreeEntry] = {}
-        total_size = 0
         modes = {
             "040000": "tree",
             "100644": "blob",
@@ -501,11 +518,6 @@ class GitSnapshotter:
                 ):
                     raise WorkspaceError("Git tree contains an invalid blob size")
                 size = int(advertised)
-                total_size += size
-                if total_size > MAX_SNAPSHOT_BYTES:
-                    raise WorkspaceError("Git tree exceeds the workspace size limit")
-                if mode == "120000" and size > MAX_PATH_BYTES:
-                    raise WorkspaceError("Git tree contains an oversized symlink")
             elif advertised != "-":
                 raise WorkspaceError("Git returned an invalid tree size")
             else:

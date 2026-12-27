@@ -73,6 +73,47 @@ class AdmissionTests(BaselineFixture):
         self.assertNotIn(str(self.source), json.dumps(state))
         self.assertEqual(self.git("rev-parse", "main"), self.base)
 
+    def test_new_pin_cannot_skip_a_large_advance_but_net_change_can_shrink(self):
+        self.grant()
+        first = self.decide(self.preview(self.observe()))
+        blob = self.git("hash-object", "-w", "--stdin", data=b"x")
+        entries = [f"100644 blob {blob}\tf{i}\n".encode() for i in range(257)]
+        self.tree = self.git("mktree", data=b"".join(entries))
+        large = self.commit("large", self.base)
+        self.point(large)
+        observed = self.observe(large)
+        self.assertEqual(observed["classification"], "in_sync")
+        with self.assertRaisesRegex(ConflictError, "path limit"):
+            self.preview(observed)
+        self.assertEqual(self.state(), {"admitted": first, "decisions": [first]})
+
+        self.tree = self.git("mktree", data=entries[0])
+        smaller = self.commit("reduce net change", large)
+        self.point(smaller)
+        preview = self.preview(self.observe(smaller))
+        self.assertEqual(preview["prior"]["sequence"], first["sequence"])
+        self.assertEqual([p["path"] for p in preview["delta"]["paths"]], ["f0"])
+        self.assertEqual(self.state()["admitted"], first)
+        accepted = self.decide(preview)
+        self.assertEqual(self.state()["decisions"], [accepted, first])
+
+    def test_new_pin_cannot_replace_missing_admitted_objects(self):
+        self.grant()
+        first = self.decide(self.preview(self.observe()))
+        other = self.commit("unrelated")
+        self.point(other)
+        observed = self.observe(other)
+        obj = self.source / "objects" / self.base[:2] / self.base[2:]
+        saved = obj.rename(self.root / "archived-object")
+        with self.assertRaisesRegex(ConflictError, "prior admission"):
+            self.preview(observed)
+        self.assertEqual(self.state(), {"admitted": first, "decisions": [first]})
+        saved.rename(obj)
+        preview = self.preview(self.observe(other))
+        self.assertEqual(preview["prior"]["sequence"], first["sequence"])
+        self.assertEqual(preview["delta"]["paths"], [])
+        self.assertEqual(self.state()["admitted"], first)
+
     def test_decline_retains_old_admission_and_consumes_preview(self):
         self.grant()
         first = self.decide(self.preview(self.observe()))
