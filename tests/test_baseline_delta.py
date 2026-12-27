@@ -109,6 +109,9 @@ class DeltaTests(BaselineFixture):
         self.assertNotIn("pyproject.toml", facts)
 
     def test_caps_and_malformed_git_fail_without_diagnostics(self):
+        from magic_glass_box.baseline_delta import _PathLimitError
+        from magic_glass_box.workspace import GitOutputLimitError
+
         base = Revision(self.base, self.tree)
         many = self.revision({f"f{i}": b"one" for i in range(3)})
         with (
@@ -116,13 +119,54 @@ class DeltaTests(BaselineFixture):
             self.assertRaises(ConflictError),
         ):
             self.describe(base, many)
-        for error in (WorkspaceError("private"), OSError("private")):
-            with (
-                patch.object(GitSnapshotter, "_run", side_effect=error),
-                self.assertRaises(ConflictError) as failure,
-            ):
-                self.describe(base, many)
-            self.assertNotIn("private", str(failure.exception))
+        source = "baseline source unavailable, check the complete bare repository"
+        for error, expected in (
+            (WorkspaceError("private"), source),
+            (OSError("private"), source),
+            (
+                GitOutputLimitError("private"),
+                "baseline comparison exceeds the Git output limit",
+            ),
+            (_PathLimitError("private"), "baseline change exceeds the path limit"),
+        ):
+            with self.subTest(error=type(error)):
+                with (
+                    patch.object(GitSnapshotter, "_run", side_effect=error),
+                    self.assertRaises(ConflictError) as failure,
+                ):
+                    self.describe(base, many)
+                self.assertEqual(str(failure.exception), expected)
+                self.assertTrue(failure.exception.__suppress_context__)
+                self.assertIsNone(failure.exception.__cause__)
+
+    def test_missing_git_object_identifies_diff_or_correct_metadata_side(self):
+        def blob(data):
+            return self.git("hash-object", "-w", "--stdin", data=data)
+
+        old = blob(b"FROM alpine\n")
+        subtree = self.git("mktree", data=f"100644 blob {old}\tfile\n".encode())
+        rows = f"040000 tree {subtree}\tsrc\n100644 blob {old}\tDockerfile\n"
+        self.tree = self.git("mktree", data=rows.encode())
+        prior = Revision(self.commit("prior"), self.tree)
+        proposed = self.revision({"Dockerfile": b"FROM scratch\n"}, prior.head)
+        new = self.git("rev-parse", f"{proposed.head}:Dockerfile")
+        paths = self.describe(prior, proposed)["paths"]
+        self.assertEqual({row["path"] for row in paths}, {"Dockerfile", "src/file"})
+        for oid, expected in (
+            (subtree, "baseline diff unavailable, verify both trees and changed paths"),
+            (old, "prior admission metadata unavailable, verify the admitted objects"),
+            (new, "proposed metadata unavailable, verify the proposed objects"),
+        ):
+            with self.subTest(expected=expected):
+                obj = self.source / "objects" / oid[:2] / oid[2:]
+                saved = obj.rename(self.root / "archived-object")
+                try:
+                    with self.assertRaises(ConflictError) as failure:
+                        self.describe(prior, proposed)
+                    self.assertEqual(str(failure.exception), expected)
+                finally:
+                    saved.rename(obj)
+        self.assertEqual(self.describe(prior, proposed)["paths"], paths)
 
     def test_pinned_trees_deadline_and_no_workspace(self):
         a = Revision(self.base, self.tree)
@@ -296,10 +340,11 @@ class DeltaTests(BaselineFixture):
         raw = b"[project]\ndependencies=" + json.dumps([exact] * 512).encode()
         self.assertEqual(_facts("pyproject.toml", raw)["dependencies"], [exact] * 512)
         static = b"[project.optional-dependencies]\n" + b"".join(
-            f"e{i}=[]\n".encode() for i in range(32)
+            f"Extra{i}=[]\n".encode() for i in range(32)
         )
         self.assertEqual(
-            len(_facts("pyproject.toml", static)["optional_dependencies"]), 32
+            _facts("pyproject.toml", static)["optional_dependencies"],
+            {f"Extra{i}": [] for i in range(32)},
         )
         for raw in (
             static + b"other=[]",
@@ -379,6 +424,14 @@ class DeltaTests(BaselineFixture):
     def test_image_evidence_excludes_stage_aliases_and_ambiguous_lines(self):
         from magic_glass_box.baseline_delta import _facts
 
+        self.assertEqual(
+            _facts(
+                "Dockerfile",
+                b"FROM alpine AS Build\r\nRUN echo test\r\n"
+                b"FROM build\r\nFROM python:3.13\r\n",
+            ),
+            {"images": ["alpine", "python:3.13"]},
+        )
         for raw in (
             b"from alpine As build\nFROM BUILD AS test\nFROM test\n",
             b"FROM alpine AS Build\nFROM build\n",
