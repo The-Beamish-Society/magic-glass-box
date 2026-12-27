@@ -206,6 +206,7 @@ class DeltaTests(BaselineFixture):
         right = b"a" * 40
         add = b":000000 100644 " + left + b" " + right + b" A\0x\0"
         for invalid in (
+            add + b"unterminated",
             add[:-1],
             add[:-2],
             add.replace(b"x", b"../x"),
