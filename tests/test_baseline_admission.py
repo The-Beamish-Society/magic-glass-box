@@ -487,3 +487,60 @@ class AdmissionTests(BaselineFixture):
         state = self.state()
         self.assertEqual(state["admitted"], admitted)
         self.assertEqual(state["decisions"], declined[::-1][:20])
+
+    def test_grant_checks_operator_recipient_and_project_independently(self):
+        owner = self.db.create_user("owner", "Maintainer")["id"]
+        with closing(self.db.connect()) as connection:
+            for turn_off, restore in (
+                (
+                    "UPDATE users SET active=0 WHERE handle='operator'",
+                    "UPDATE users SET active=1",
+                ),
+                (
+                    "UPDATE users SET active=0 WHERE handle='owner'",
+                    "UPDATE users SET active=1",
+                ),
+                ("UPDATE projects SET active=0", "UPDATE projects SET active=1"),
+            ):
+                with self.subTest(turn_off=turn_off):
+                    connection.execute(turn_off)
+                    with self.assertRaises(ConflictError):
+                        self.grant(user="owner")
+                    connection.execute(restore)
+                    self.assertEqual(
+                        self.db.baseline_authority("sample", "owner")["version"], 0
+                    )
+            first = self.grant(user="owner")
+            self.assertEqual(first["changed_by"], self.user)
+            self.assertEqual(first["user_id"], owner)
+            connection.execute("UPDATE users SET active=0 WHERE handle='operator'")
+            with self.assertRaises(ConflictError):
+                self.grant(user="owner", version=1, enabled=False)
+            connection.execute("UPDATE users SET active=1 WHERE handle='operator'")
+            connection.execute("UPDATE users SET active=0 WHERE handle='owner'")
+            self.assertFalse(
+                self.grant(user="owner", version=1, enabled=False)["enabled"]
+            )
+
+    def test_regrant_records_exact_version_after_restart(self):
+        self.grant()
+        self.grant(version=1, enabled=False)
+        latest = self.grant(version=2)
+        self.assertEqual(latest["version"], 3)
+        self.decide(self.preview(self.observe()))
+        row = Database(self.db.path).project_baseline("sample")["admitted"]
+        self.assertEqual(row["authority_version"], 3)
+        self.assertEqual(row["preview"]["authority"], latest)
+
+    def test_identical_bare_copy_cannot_supply_another_sources_evidence(self):
+        import shutil
+
+        self.grant()
+        observed = self.observe()
+        preview = self.preview(observed)
+        other = self.root / "mirror.git"
+        shutil.copytree(self.source, other)
+        with self.assertRaises(ConcurrentUpdateError):
+            self.decide(preview, source=other)
+        self.assertEqual(self.state()["decisions"], [])
+        self.assertEqual(self.decide(preview)["preview"], preview)

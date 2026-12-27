@@ -52,25 +52,45 @@ def _requirements(values: object) -> list[str]:
     ]
 
 
+def _images(text: str) -> list[str]:
+    """Read simple FROM instructions, never a stage alias or embedded script."""
+    images = []
+    stages = set()
+    for line in text.split("\n"):
+        line = line.strip(" \t\r")
+        if not line or line.startswith("#"):
+            continue
+        # A later FROM may be data in an unfinished instruction or heredoc.
+        # Both Dockerfile escape characters are possible. Do not guess.
+        if line.endswith(("\\", "`")) or "<<" in line:
+            raise ValueError
+        tokens = line.split()
+        if not tokens or tokens[0].lower() != "from":
+            continue
+        if len(tokens) != 2 and (len(tokens) != 4 or tokens[2].lower() != "as"):
+            raise ValueError
+        image = _field(
+            tokens[1],
+            r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:@sha256:[0-9a-f]{64})?",
+        )
+        if "://" in image:
+            raise ValueError
+        if image.lower() not in stages:
+            images.append(image)
+        if len(tokens) == 4:
+            stages.add(_field(tokens[3], r"[a-zA-Z][a-zA-Z0-9_.-]*").lower())
+    if not images:
+        raise ValueError
+    return _items(images)
+
+
 def _facts(name: str, raw: bytes) -> dict[str, Any]:
     """Project only simple static declarations. Omit URLs, scripts and raw text."""
     text = raw.decode("utf-8")
     if name == ".python-version":
         return {"python": _field(text.strip(), r"[0-9]+(?:\.[0-9]+){0,2}")}
     if name == "Dockerfile":
-        images = []
-        for line in text.splitlines():
-            tokens = line.split()
-            if tokens and tokens[0].lower() == "from":
-                images.append(
-                    _field(
-                        tokens[1],
-                        r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*(?:@sha256:[0-9a-f]{64})?",
-                    )
-                )
-        if not images:
-            raise ValueError
-        return {"images": _items(images)}
+        return {"images": _images(text)}
     doc = tomllib.loads(text)
     if name == "uv.lock":
         return {
@@ -182,6 +202,8 @@ def describe_baseline(
         validate_git_source(observer.source, deadline=deadline)
         with tempfile.TemporaryDirectory(prefix="mgb-delta-") as scratch:
             env = git._environment(Path(scratch))
+            # Keep the observer's object view for commit resolution. No
+            # comparisons here need grafts or a cached ancestry graph.
             env["GIT_GRAFT_FILE"] = os.devnull
 
             def read(*args: str, limit: int = 256) -> bytes:
@@ -198,6 +220,8 @@ def describe_baseline(
                     deadline=deadline,
                 )
 
+            # The source path can have been replaced since observation. A
+            # checkout or shallow clone cannot stand in for the bare source.
             info = read(
                 "rev-parse",
                 "--is-bare-repository",

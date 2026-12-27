@@ -252,3 +252,149 @@ class DeltaTests(BaselineFixture):
                 "pyproject.toml",
                 b'[project]\ndependencies=["pkg @ https://example.org/"]',
             )
+
+    def test_gitlink_change_is_visible_even_when_normal_diffs_hide_submodules(self):
+        a = Revision(self.base, self.tree)
+        self.tree = self.git(
+            "mktree", data=f"160000 commit {self.fork}\tchild\n".encode()
+        )
+        b = Revision(self.commit("add gitlink", a.head), self.tree)
+        self.git("config", "diff.ignoreSubmodules", "all")
+        delta = self.describe(a, b)
+        self.assertEqual(
+            delta["paths"],
+            [
+                {
+                    "path": "child",
+                    "status": "A",
+                    "before": None,
+                    "after": {"mode": "160000", "oid": self.fork},
+                }
+            ],
+        )
+
+    def test_sha256_source_reports_type_changes_and_never_follows_a_link(self):
+        self.source = self.root / "sha256.git"
+        self.git("init", "--bare", "--object-format=sha256", str(self.source))
+        old = self.revision({".python-version": ("120000", b"/ignored")})
+        new = self.revision({".python-version": ("100755", b"3.15\n")}, old.head)
+        data = self.describe(old, new)
+        (change,) = data["paths"]
+        self.assertEqual(change["status"], "T")
+        self.assertEqual(change["before"]["mode"], "120000")
+        self.assertEqual(change["after"]["mode"], "100755")
+        self.assertEqual(len(change["after"]["oid"]), 64)
+        self.assertEqual(
+            data["before"][".python-version"]["unavailable"], "not_regular"
+        )
+        self.assertEqual(data["after"][".python-version"]["python"], "3.15")
+
+    def test_metadata_bounds_and_dynamic_groups(self):
+        from magic_glass_box.baseline_delta import _facts, _metadata
+
+        exact = "x" * 160
+        raw = b"[project]\ndependencies=" + json.dumps([exact] * 512).encode()
+        self.assertEqual(_facts("pyproject.toml", raw)["dependencies"], [exact] * 512)
+        static = b"[project.optional-dependencies]\n" + b"".join(
+            f"e{i}=[]\n".encode() for i in range(32)
+        )
+        self.assertEqual(
+            len(_facts("pyproject.toml", static)["optional_dependencies"]), 32
+        )
+        for raw in (
+            static + b"other=[]",
+            b'[project]\ndynamic=["optional-dependencies"]',
+        ):
+            with self.assertRaises(ValueError):
+                _facts("pyproject.toml", raw)
+
+        def wrong_file(*args, **kwargs):
+            return b"100644 blob " + b"a" * 40 + b" 9\tother\0"
+
+        with self.assertRaises(WorkspaceError):
+            _metadata(wrong_file, self.tree)
+
+    def test_validate_source_and_all_git_operations_share_one_real_budget(self):
+        import itertools
+        import os
+
+        from magic_glass_box import baseline_delta
+
+        head = b"a" * 40
+        tree = b"b" * 40
+        contents = b"3.13".ljust(512 * 1024)
+        listing = b"100644 blob " + b"c" * 40 + b" 524288\t.python-version\0"
+        replies = [
+            b"true\nfalse\nsha1\n",
+            b"commit\n",
+            tree + b"\n",
+            listing,
+            contents,
+            head + b"\n",
+        ]
+        git = GitSnapshotter(timeout=1.25)
+        with (
+            patch.object(
+                baseline_delta, "GitSnapshotter", return_value=git, wraps=GitSnapshotter
+            ),
+            patch.object(
+                baseline_delta.time,
+                "monotonic",
+                side_effect=itertools.count(100.0, 0.01),
+            ),
+            patch.object(baseline_delta, "validate_git_source") as validate,
+            patch.object(git, "_run", side_effect=replies) as run,
+        ):
+            result = baseline_delta.describe_baseline(
+                GitBaselineObserver(self.source),
+                ref="refs/heads/main",
+                previous=None,
+                proposed=Revision(head.decode(), tree.decode()),
+            )
+        validate.assert_called_once_with(self.source, deadline=101.25)
+        self.assertEqual(result["after"][".python-version"]["python"], "3.13")
+        self.assertEqual(
+            [c.kwargs["limit"] for c in run.call_args_list],
+            [256, 256, 256, 4096, len(contents), 256],
+        )
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["deadline"], 101.25)
+            self.assertEqual(call.kwargs["environment"]["GIT_GRAFT_FILE"], os.devnull)
+            self.assertIn("core.commitGraph=false", call.args[0])
+        self.assertNotEqual(run.call_args.kwargs["environment"]["HOME"], "None")
+        self.assertEqual(
+            run.call_args.args[0][-4:],
+            ["show-ref", "--verify", "--hash", "refs/heads/main"],
+        )
+
+    def test_path_limit_accepts_256_and_refuses_the_next_entry(self):
+        from magic_glass_box.baseline_delta import _paths
+
+        header = b":000000 100644 " + b"0" * 40 + b" " + b"a" * 40 + b" A\0"
+        records = b"".join(header + str(i).encode() + b"\0" for i in range(256))
+        self.assertEqual(len(_paths(records, 40)), 256)
+        with self.assertRaises(WorkspaceError):
+            _paths(records + header + b"256\0", 40)
+
+    def test_image_evidence_excludes_stage_aliases_and_ambiguous_lines(self):
+        from magic_glass_box.baseline_delta import _facts
+
+        self.assertEqual(
+            _facts(
+                "Dockerfile", b"from alpine As build\nFROM BUILD AS test\nFROM test\n"
+            ),
+            {"images": ["alpine"]},
+        )
+
+    def test_image_evidence_rejects_complex_syntax(self):
+        from magic_glass_box.baseline_delta import _facts
+
+        for raw in (
+            b"FROM alpine\nRUN echo \\\nFROM ignored\n",
+            b"FROM alpine\nRUN <<EOF\nFROM ignored\nEOF\n",
+            b"# escape=`\nFROM alpine\nRUN echo `\nFROM ignored\n",
+            b"FROM alpine invalid syntax\n",
+            b"FROM https://invalid.example",
+        ):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                _facts("Dockerfile", raw)

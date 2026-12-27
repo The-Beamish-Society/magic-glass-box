@@ -109,8 +109,10 @@ Use `--revoke` with the current version to withdraw the permission. The
 controller checks the active user and project, and the exact grant version,
 again when recording a decision. Revocation leaves past decisions intact.
 
-From the latest complete observation of this source and branch, take
-`sequence`. Read the preview before deciding.
+Take `sequence` from the newest observation of this source and branch.
+If it is incomplete or belongs to an earlier context, repair the source
+and observe again. An older complete observation cannot replace it.
+Read the preview before deciding.
 
 ```sh
 magic-glass-box --db "$db" project baseline-preview "$project" \
@@ -149,6 +151,23 @@ new observation. A different source must contain the prior admitted pair
 to make a comparison. There is no automatic reset after a rewrite or
 object format change.
 
+### When the comparison cannot be made
+
+First inspect `project baseline` to find the last admitted head and tree.
+Check that the selected repository contains that pair as well as the new
+one. If a rewrite or pruning removed the old objects, restore them from
+a trusted archive into a complete bare copy and verify both pairs. Observe
+the intended branch there and review the source change and delta afresh.
+Supplying a different comparison pin to `observe` cannot repair missing
+admission evidence.
+
+A large advance can exceed the comparison limits below. A later tip may
+fit if the net change shrinks. Otherwise admission stays blocked. If the old
+objects are irretrievable or use another object format, the comparison can
+remain impossible indefinitely. M21B has no reset or override. Preserve
+the record and escalate to the project owner. A new admission without the
+normal evidence would require a separate recovery policy.
+
 ## Interpret the comparison
 
 Each changed path records status, old and new modes and object IDs. A
@@ -165,7 +184,7 @@ For each tree, MGB also reads these root files when present.
 | `pyproject.toml` | Declared Python constraint, direct dependencies and optional groups. Simple Python version conditions remain unevaluated. |
 | `uv.lock` | Package names and versions in the lock. Multiple versions can coexist. |
 | `.python-version` | A plain numeric Python version. |
-| `Dockerfile` | Literal image references on simple `FROM` lines, including SHA-256 pins. |
+| `Dockerfile` | Literal references on simple `FROM image [AS stage]` lines, including SHA-256 pins. Earlier stage aliases are excluded. A continuation, heredoc or unsupported FROM syntax marks the file unavailable. |
 
 Each entry carries its Git object ID. Nonregular files, files over 512 KiB
 and unsupported declarations are labelled `unavailable`. Lists allow at

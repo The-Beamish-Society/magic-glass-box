@@ -4355,7 +4355,14 @@ semantics separately from that deterministic merge verdict.
 
 ## Milestone 21: project baseline drift awareness
 
-**Status: in progress, M21A**
+**M21A merged in [PR #17](https://github.com/The-Beamish-Society/magic-glass-box/pull/17).
+M21B is in review.**
+
+Before M21C, decide how to recover when the prior pair cannot be compared
+with the proposed tip. [Normal admission](baseline-observations.md#when-the-comparison-cannot-be-made)
+remains blocked. Any future recovery path needs a separate explicit decision,
+a record of missing evidence and both identities. Never clear history or
+treat a new comparison pin as permission to reset.
 
 | Slice | Scope and proof |
 | --- | --- |
