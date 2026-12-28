@@ -342,7 +342,7 @@ class ControlPlane:
             else:
                 candidate_store.bind_candidate_identity(existing["id"], recorded)
                 return existing | self._candidate_capacity(
-                    recorded, candidate_store, source["repository_path"]
+                    recorded, candidate_store, None
                 )
         repository_path = source["repository_path"]
         if repository_path is None:
@@ -423,9 +423,7 @@ class ControlPlane:
                     "candidate materialization does not match durable record"
                 )
             candidate_store.bind_candidate_identity(existing["id"], manifest)
-            return existing | self._candidate_capacity(
-                manifest, candidate_store, repository_path
-            )
+            return existing | self._candidate_capacity(manifest, candidate_store, None)
         created = self.database.create_candidate(manifest, created_by=creator["id"])
         candidate_store.bind_candidate_identity(created["id"], manifest)
         return created | self._candidate_capacity(
@@ -454,9 +452,7 @@ class ControlPlane:
             Path(repository_path),
         )
         candidate_store.bind_candidate_identity(candidate["id"], manifest)
-        return candidate | self._candidate_capacity(
-            manifest, candidate_store, repository_path
-        )
+        return candidate | self._candidate_capacity(manifest, candidate_store, None)
 
     def list_candidates(
         self,
@@ -630,14 +626,15 @@ class ControlPlane:
             generation=self.database.next_integration_fold_generation(queue_item_id),
             materialized=materialized,
         )
-        usage = self._candidate_capacity(manifest, candidate_store, repository_path)
         result = self.database.record_integration_fold(
             queue_item_id,
             manifest,
             expected_version=expected_version,
             created_by=creator["id"],
         )
-        return result | usage
+        return result | self._candidate_capacity(
+            manifest, candidate_store, repository_path
+        )
 
     def activate_integration_fold(
         self,
@@ -730,7 +727,6 @@ class ControlPlane:
             manifest,
             Path(repository_path),
         )
-        usage = self._candidate_capacity(manifest, candidate_store, repository_path)
         result = self.database.issue_landing_plan(
             queue_item_id,
             owner_id=owner_id,
@@ -743,7 +739,9 @@ class ControlPlane:
             workflow_execution_id=workflow_execution_id,
             workflow_execution_version=workflow_execution_version,
         )
-        return result | usage
+        return result | self._candidate_capacity(
+            manifest, candidate_store, repository_path
+        )
 
     def record_landing_receipt(
         self, request: object, *, recorded_by_handle: str
@@ -769,12 +767,6 @@ class ControlPlane:
     ) -> dict[str, Any]:
         issuer = self.database.get_user(issued_by_handle)
         queue = self.database.get_integration_queue_item(queue_item_id)
-        revision = self.database.get_gate_revision(queue["current_policy_id"])
-        usage = self._candidate_capacity(
-            CandidateManifest.from_mapping(revision["manifest"]),
-            candidate_store,
-            revision["repository_path"],
-        )
         result = self.database.issue_provider_landing(
             queue_item_id,
             owner_id=owner_id,
@@ -789,7 +781,14 @@ class ControlPlane:
             workflow_execution_id=workflow_execution_id,
             workflow_execution_version=workflow_execution_version,
         )
-        return result | usage
+        # Issuance checks authority, version and workflow binding. Only a
+        # successful issue may cause a cache fill. Dispatch is a separate step.
+        revision = self.database.get_gate_revision(queue["current_policy_id"])
+        return result | self._candidate_capacity(
+            CandidateManifest.from_mapping(revision["manifest"]),
+            candidate_store,
+            revision["repository_path"],
+        )
 
     def get_provider_landing(self, provider_landing_id: str) -> dict[str, Any]:
         landing = self.database.get_provider_landing(provider_landing_id)

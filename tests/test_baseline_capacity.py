@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import fcntl
 import io
+import subprocess
+import tempfile
+import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
 from unittest.mock import patch
 
 from magic_glass_box import cli
@@ -13,14 +18,115 @@ from tests.test_baseline import BaselineFixture
 
 
 class PageBoundaryTests(unittest.TestCase):
+    def test_contended_comparison_cache_spends_only_its_remaining_time(self):
+        from magic_glass_box.candidates import CandidateError, GitCandidateStore
+
+        with tempfile.TemporaryDirectory() as root:
+            store = GitCandidateStore(Path(root), timeout=1.0)
+            store._format_directory("project", "sha1", create=True)
+            with (
+                patch("magic_glass_box.candidates.time") as clock,
+                patch(
+                    "magic_glass_box.candidates.fcntl.flock",
+                    side_effect=[BlockingIOError(), BlockingIOError(), None],
+                ) as lock,
+                patch.object(store, "_repository") as lookup,
+            ):
+                clock.monotonic.side_effect = [10.0, 10.995, 11.001]
+                clock.sleep.side_effect = [None, AssertionError("waited past deadline")]
+                with self.assertRaisesRegex(CandidateError, "timed out"):
+                    store.comparison_repository(
+                        "project", "sha1", admitted_head="a" * 40, source=None
+                    )
+            lookup.assert_not_called()
+            self.assertEqual(
+                [call.args[1] for call in lock.call_args_list],
+                [fcntl.LOCK_EX | fcntl.LOCK_NB] * 2 + [fcntl.LOCK_UN],
+            )
+            clock.sleep.assert_called_once()
+            self.assertAlmostEqual(clock.sleep.call_args.args[0], 0.005)
+
+    def test_git_timeout_reports_incomplete_without_guessing_capacity(self):
+        from magic_glass_box.baseline_delta import measure_trees
+        from magic_glass_box.workspace import GitSnapshotter
+
+        def stall(command, *, timeout, **kwargs):
+            self.assertGreater(timeout, 0)
+            self.assertLessEqual(timeout, 1.0)
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        git = GitSnapshotter(timeout=1.0, runner=stall)
+        admitted = {"head": "a" * 40, "tree": "b" * 40}
+        proposed = {"head": "c" * 40, "tree": "d" * 40}
+        self.assertEqual(
+            measure_trees(git, Path("cache.git"), admitted, proposed),
+            {
+                "admitted": admitted,
+                "proposed": proposed,
+                "status": "unavailable",
+                "basis": "incomplete",
+            },
+        )
+
+    def test_different_tree_formats_never_reach_git(self):
+        from magic_glass_box.baseline_delta import measure_trees
+        from magic_glass_box.workspace import GitSnapshotter
+
+        git = GitSnapshotter()
+        admitted = {"head": "a" * 40, "tree": "b" * 40}
+        proposed = {"head": "c" * 64, "tree": "d" * 64}
+        with patch.object(git, "_run") as invoke:
+            result = measure_trees(git, Path("cache.git"), admitted, proposed)
+        invoke.assert_not_called()
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["basis"], "incomplete")
+        self.assertNotIn("paths", result)
+
+    def test_producer_uses_the_same_bounded_raw_git_comparison(self):
+        from magic_glass_box.baseline_delta import measure_trees
+        from magic_glass_box.workspace import GitSnapshotter
+
+        git = GitSnapshotter()
+        admitted = {"head": "a" * 40, "tree": "b" * 40}
+        proposed = {"head": "c" * 40, "tree": "d" * 40}
+        before = time.monotonic()
+        with patch.object(git, "_run", return_value=b"") as run:
+            usage = measure_trees(git, Path("cache.git"), admitted, proposed)
+        self.assertEqual(usage["basis"], "measured")
+        self.assertEqual(usage["paths"], 0)
+        run.assert_called_once()
+        args, options = run.call_args
+        self.assertEqual(options["limit"], 2097152)
+        self.assertIsNotNone(options["deadline"])
+        self.assertGreaterEqual(options["deadline"], before + git.timeout)
+        self.assertLessEqual(options["deadline"], time.monotonic() + git.timeout)
+        argv = args[0]
+        self.assertEqual(argv[-3:], [admitted["tree"], proposed["tree"], "--"])
+        for flag in (
+            "--raw",
+            "-z",
+            "--no-abbrev",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-commit-id",
+            "-r",
+        ):
+            self.assertIn(flag, argv)
+
     def test_account_for_the_whole_byte_record_on_each_page(self):
         from magic_glass_box.baseline_pages import ComparisonLimit, partition
         from magic_glass_box.workspace import WorkspaceError
 
         # Framing only. Path and Git header validation run after partitioning.
         record = b"header\0" + b"x" * (4096 - 8) + b"\0"
+        small = b"h\0p\0"
+        self.assertEqual(partition(small * 257)[0], [small * 256, small])
+        exact = b"h\0" + b"x" * 131069 + b"\0"
+        self.assertEqual(partition(exact)[0], [exact])
         pages, usage = partition(record * 512)
-        self.assertEqual(pages, [record * 32] * 16)
+        self.assertEqual([len(page) for page in pages], [131072] * 16)
+        self.assertEqual(b"".join(pages), record * 512)
         self.assertEqual(usage["raw_bytes"], 2097152)
         self.assertEqual(usage["paths"], 512)
         with self.assertRaises(ComparisonLimit):
@@ -159,9 +265,13 @@ class CapacityTests(BaselineFixture):
         ]:
             with self.assertRaises(ConflictError):
                 self.db.baseline_decision_page("sample", sequence, number)
-        for number in (0, True, -1):
+        for number in (0, True, -1, 2**63):
             with self.assertRaises(ValidationError):
                 self.db.baseline_decision_page("sample", decision["sequence"], number)
+            with self.assertRaises(ValidationError):
+                self.db.baseline_decision_page("sample", number, 1)
+        with self.assertRaisesRegex(ConflictError, "no such baseline decision"):
+            self.db.baseline_decision_page("sample", 2**63 - 1, 1)
 
     def test_raw_bytes_split_before_the_path_limit(self):
         prefix = "/".join(["abc" * 70] * 3)
@@ -210,6 +320,7 @@ class CapacityTests(BaselineFixture):
         ):
             tip = combined(left | other)
             measured = measure_trees(GitSnapshotter(), self.source, anchor, tip)
+            self.assertEqual(measured["basis"], "measured")
             self.assertEqual(measured["paths"], expected)
             self.assertEqual(measured["remaining_paths"], max(0, 256 - expected))
             self.assertEqual(measured["status"], status)
@@ -230,11 +341,13 @@ class CapacityTests(BaselineFixture):
         tip = {"head": self.advance(4097), "tree": self.tree}
         over = measure_trees(GitSnapshotter(), self.source, anchor, tip)
         self.assertEqual(over["status"], "exceeds_budget")
+        self.assertEqual(over["basis"], "incomplete")
         self.assertNotIn("remaining_paths", over)
         missing = measure_trees(
             GitSnapshotter(), self.root / "missing.git", anchor, tip
         )
         self.assertEqual(missing["status"], "unavailable")
+        self.assertEqual(missing["basis"], "incomplete")
         self.assertNotIn("remaining_paths", missing)
         self.assertNotIn(str(self.root), str(missing))
 
@@ -327,6 +440,7 @@ class CapacityTests(BaselineFixture):
 
     def test_paging_cannot_create_a_prior_admission_or_skip_a_bad_last_page(self):
         self.register("other", "2")
+        self.assertIsNone(self.db.baseline_anchor(self.db.get_project("other")["id"]))
         self.db.set_baseline_authority(
             "other",
             user_handle="operator",

@@ -605,7 +605,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="number of observations, 1 to 500 (default 20)",
     )
     baseline = project_commands.add_parser(
-        "baseline", help="show the admitted baseline and 20 latest decisions"
+        "baseline",
+        help="show baseline history, saved pages or capacity estimates",
     )
     baseline.add_argument("project_key")
     baseline.add_argument(
@@ -615,9 +616,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--estimated-raw-bytes", type=int, help="projected Git diff metadata bytes"
     )
     baseline.add_argument(
-        "--decision-sequence", type=int, help="archived decision to inspect"
+        "--decision-sequence",
+        type=int,
+        help="sequence of a paged decision (requires --page)",
     )
-    baseline.add_argument("--page", type=int, help="one-based archived page number")
+    baseline.add_argument(
+        "--page",
+        type=int,
+        help="one-based page from a paged decision (requires --decision-sequence)",
+    )
     authority = project_commands.add_parser(
         "baseline-authority", help="inspect or change a user's baseline authority"
     )

@@ -182,8 +182,10 @@ with 40 shared paths could yield 240 paths, while disjoint edits could yield
 | `unavailable` | Verify the admitted and proposed objects and restore missing evidence. |
 
 `remaining_paths` and `remaining_bytes` describe room on one page.
-MGB can restore a missing admitted commit from the project's local repository
-into its private Git cache. If measurement fails or stops at the total limit,
+Initial creation, refold and successful landing issuance can restore a
+missing admitted commit from the project's local repository into its private
+Git cache. Showing or retrying a candidate measures from the cache alone.
+If measurement fails or stops at the total limit,
 `basis: incomplete` reports no remaining room figures. The controller logs
 a warning for every status except `fits`. These point-in-time signals grant
 no authority. They do not split work, block a landing or update the baseline.
