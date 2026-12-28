@@ -18,6 +18,16 @@ from tests.test_baseline import BaselineFixture
 
 
 class PageBoundaryTests(unittest.TestCase):
+    def test_continuation_uses_the_entire_preview_identity(self):
+        from magic_glass_box.baseline_pages import page_number, render_page
+
+        preview = {"preview_sha256": "a" * 64, "delta": {"pages": [[], []]}}
+        token = render_page(preview, 1)["page"]["next"]
+        self.assertEqual(page_number(preview, token), 2)
+        changed = preview | {"preview_sha256": "a" * 63 + "b"}
+        with self.assertRaises(ConcurrentUpdateError):
+            page_number(changed, token)
+
     def test_contended_comparison_cache_spends_only_its_remaining_time(self):
         from magic_glass_box.candidates import CandidateError, GitCandidateStore
 
@@ -384,6 +394,11 @@ class CapacityTests(BaselineFixture):
         )
         self.assertEqual(result["decision"], "decline")
         self.assertEqual(self.db.project_baseline("sample")["admitted"], admitted)
+        estimate = self.command(
+            "baseline", "--estimated-paths", "258", "--estimated-raw-bytes", "30000"
+        )
+        self.assertEqual(estimate["admitted"], admitted["preview"]["proposed"])
+        self.assertNotEqual(estimate["admitted"], result["preview"]["proposed"])
         with self.assertRaises(ConcurrentUpdateError):
             self.page(token)
 
