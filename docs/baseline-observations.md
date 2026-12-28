@@ -348,7 +348,11 @@ Read `review.records` in two parts.
   Imported titles and log text are untrusted.
   These are selected fields and references, with no message bodies,
   prompts, worker transcripts or service payloads. Their applicability
-  to the replacement stays `unknown`.
+  to the replacement stays `unknown`. For a `discovery_ruling`, read
+  `ruling_disposition` for the original decision (`GO`, `NO_GO` or
+  `ASK_HUMAN`). The separate `disposition` field describes applicability
+  to the proposed code. An unknown value there cannot clear a refusal
+  or answer an outstanding question.
 * **File evidence.** Each `landed_path` compares the captured producer
   result behind a landed queue item to the proposed tree. Check its
   work item, integration ref, result, receipt, assurance and observed

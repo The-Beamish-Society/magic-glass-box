@@ -56,6 +56,12 @@ def isolated_inventory(test, database, key):
     test.assertEqual([row["kind"] for row in separate], ["charter"])
     test.assertEqual(separate[0]["id"], other["context_version_id"])
     test.assertEqual(select(rows, "charter")[0]["id"], project["context_version_id"])
+    # Review fields annotate the source. They must never replace stored facts.
+    for record in rows:
+        test.assertFalse(
+            {"disposition", "attention", "actual"}.intersection(record),
+            f"review metadata would overwrite {record['kind']} evidence",
+        )
     test.assertEqual(before, dump(database))
     return rows
 
@@ -478,8 +484,8 @@ class LandingReviewTests(unittest.TestCase):
             self.review()
         self.assertNotIn("private", str(exc.exception))
         with self.subTest(failure="unclassified"):
-            self.assertIn("tree limits", str(exc.exception))
-            self.assertIn("only transient", str(exc.exception))
+            self.assertIn("check the source and tree limits", str(exc.exception))
+            self.assertIn("Retry only transient failures", str(exc.exception))
 
         with (
             patch("magic_glass_box.recovery_review.MAX_TREE_BYTES", 10),
@@ -489,6 +495,9 @@ class LandingReviewTests(unittest.TestCase):
         ):
             self.review()
         self.assertNotIn("retry", str(limited.exception).lower())
+        self.assertIn(
+            "check the mirror and escalate to the project owner", str(limited.exception)
+        )
 
         def missing_tip(git, args, **kwargs):
             if "show-ref" in args:
@@ -659,12 +668,71 @@ class InventoryTests(unittest.TestCase):
     def test_discovery_outcome_is_confined_to_the_original_execution(self):
         from tests.test_discovery_execution import DiscoveryExecutionStorageTests
 
+        for decision in ("GO", "NO_GO"):
+            with self.subTest(decision=decision):
+                t = self.fixture(DiscoveryExecutionStorageTests)
+                overrides = (
+                    {}
+                    if decision == "GO"
+                    else {
+                        "disposition": "NO_GO",
+                        "summary": "Stop this change.",
+                        "work_ready_brief": None,
+                    }
+                )
+                done = t.complete_discovery(**overrides)
+                self.check_discovery_ruling(t, done["id"], decision, None)
+
+    def test_ask_human_retains_the_open_question_in_the_rendered_review(self):
+        from tests.test_discovery_execution import (
+            DiscoveryExecutionStorageTests,
+            DiscoveryRuling,
+            ruling_value,
+        )
+
         t = self.fixture(DiscoveryExecutionStorageTests)
-        done = t.complete_discovery()
+        execution, _ = t.prepare_coordinate()
+        coordinator = t.create_role_run(execution, "coordinator")
+        attempt = t.run_attempt(coordinator, complete=False)
+        opened = t.database.open_interaction(
+            coordinator["id"],
+            kind=InteractionKind.QUESTION,
+            recipient_krab_identity_id=t.decision_owner["id"],
+            request_item_id="itm_" + "6" * 32,
+            expected_run_version=attempt["run_version"],
+        )
+        t.database.submit_discovery_ruling(
+            coordinator["id"],
+            ruling=DiscoveryRuling.from_mapping(
+                ruling_value(
+                    disposition="ASK_HUMAN",
+                    interaction_id=opened["id"],
+                    work_ready_brief=None,
+                )
+            ),
+            idempotency_key="ask-key-1",
+        )
+        self.check_discovery_ruling(t, execution["id"], "ASK_HUMAN", opened["id"])
+
+    def check_discovery_ruling(self, t, execution_id, ruling, interaction_id):
+        from magic_glass_box.recovery_review import review_page
+
         rows = isolated_inventory(self, t.database, "discovery-project")
-        (outcome,) = select(rows, "discovery_ruling")
-        self.assertEqual(outcome["execution_id"], done["id"])
-        self.assertEqual(outcome["disposition"], "GO")
+        review = review_page("a" * 64, rows, {}, "first")
+        (outcome,) = select(review["records"], "discovery_ruling")
+        self.assertEqual(outcome["execution_id"], execution_id)
+        self.assertEqual(outcome["interaction_id"], interaction_id)
+        self.assertEqual(outcome["disposition"], "unknown")
+        self.assertEqual(outcome.get("ruling_disposition"), ruling)
+        if interaction_id:
+            self.assertIn(
+                interaction_id,
+                [
+                    row["id"]
+                    for row in select(review["records"], "interaction")
+                    if row["state"] == "open"
+                ],
+            )
 
     def test_manual_wake_retains_its_project_role_and_execution(self):
         from tests.test_workflow_policy import WorkflowPolicyStorageTests

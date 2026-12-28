@@ -87,8 +87,8 @@ _HISTORY = {
         SELECT id, work_thread_id, stage, state, version, content_sha256
         FROM discovery_executions WHERE project_id=? ORDER BY id""",
     "discovery_ruling": """
-        SELECT r.id, r.execution_id, r.sequence, r.disposition, r.interaction_id,
-               r.content_sha256
+        SELECT r.id, r.execution_id, r.sequence, r.disposition AS ruling_disposition,
+               r.interaction_id, r.content_sha256
         FROM discovery_executions e JOIN discovery_rulings r ON r.execution_id=e.id
         WHERE e.project_id=? ORDER BY e.id,r.sequence""",
     "advisory": """
