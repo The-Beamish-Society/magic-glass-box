@@ -48,6 +48,10 @@ class GitOutputLimitError(WorkspaceError):
     """Git exceeded the bounded reader's allowance for stdout or stderr."""
 
 
+class GitObjectMissing(WorkspaceError):
+    """A silent negative response to an exact Git object existence query."""
+
+
 def _require_git_deadline(deadline: float | None) -> None:
     if deadline is not None and time.monotonic() >= deadline:
         raise WorkspaceError("source Git metadata validation timed out")
@@ -430,6 +434,13 @@ class GitSnapshotter:
         if len(completed.stdout) > limit or len(completed.stderr) > MAX_STDERR_BYTES:
             raise GitOutputLimitError("Git command exceeds output limit")
         if completed.returncode != 0:
+            if (
+                arguments[-3:-1] == ["cat-file", "-e"]
+                and completed.returncode == 1
+                and not completed.stdout
+                and not completed.stderr
+            ):
+                raise GitObjectMissing("Git object is absent")
             detail = completed.stderr.decode("utf-8", "replace").strip()
             suffix = f": {detail[:4096]}" if detail else ""
             raise WorkspaceError(f"Git cannot {operation}{suffix}")

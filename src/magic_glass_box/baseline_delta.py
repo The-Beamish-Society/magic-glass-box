@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .baseline import GitBaselineObserver, Revision
+from .baseline import GitBaselineObserver, Revision, confirm_object_absent
 from .baseline_pages import (
     MAX_CHANGED_PATHS,
     MAX_DIFF_BYTES,
@@ -298,12 +298,21 @@ def _object_width(read: _Read) -> int:
     return {b"true\nfalse\nsha1\n": 40, b"true\nfalse\nsha256\n": 64}[info]
 
 
+def _revision_width(pair: Revision) -> int:
+    if (
+        not isinstance(pair.head, str)
+        or not isinstance(pair.tree, str)
+        or not COMMIT_RE.fullmatch(pair.head)
+        or not COMMIT_RE.fullmatch(pair.tree)
+        or len(pair.head) != len(pair.tree)
+    ):
+        raise WorkspaceError("invalid revision pair")
+    return len(pair.head)
+
+
 def _verify_revision(read: _Read, pair: Revision, width: int) -> None:
     if (
-        len(pair.head) != width
-        or not COMMIT_RE.fullmatch(pair.head)
-        or len(pair.tree) != width
-        or not COMMIT_RE.fullmatch(pair.tree)
+        _revision_width(pair) != width
         or read("cat-file", "-t", pair.head) != b"commit\n"
         or read("rev-parse", "--verify", f"{pair.head}^{{tree}}")
         != (pair.tree + "\n").encode()
@@ -325,8 +334,10 @@ def recovery_evidence(
 ) -> dict[str, Any]:
     """Only report a specific gap at this source, never infer global loss."""
     ref = normalize_branch_ref(ref, field="ref")
-    reason = "recovery source unavailable, check the complete bare repository"
+    reason = "cannot verify prior admission identifiers"
     try:
+        previous_width = _revision_width(previous)
+        reason = "recovery source unavailable, check the complete bare repository"
         git = GitSnapshotter()
         deadline = time.monotonic() + git.timeout
         validate_git_source(observer.source, deadline=deadline)
@@ -336,8 +347,8 @@ def recovery_evidence(
             reason = "cannot verify proposed commit, tree or metadata"
             _verify_revision(read, proposed, width)
             metadata = _metadata(read, proposed.tree)
-            reason = "cannot determine availability of prior admission"
-            if len(previous.head) != width:
+            reason = "cannot verify prior admission, check and repair the source"
+            if previous_width != width:
                 gap = "object_format_changed"
             else:
                 # A failed diff might mean a timeout, a size limit or a broken
@@ -356,6 +367,7 @@ def recovery_evidence(
                     )
                 if present != b"0\n":
                     raise WorkspaceError("invalid prior commit count")
+                confirm_object_absent(read, previous.head)
                 gap = "admitted_commit_unavailable"
             reason = "branch unavailable, check the ref and observe again"
             _confirm_tip(read, ref, proposed.head)

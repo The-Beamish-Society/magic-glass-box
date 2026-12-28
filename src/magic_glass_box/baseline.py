@@ -13,7 +13,13 @@ from typing import Protocol
 
 from .domain import ValidationError, content_sha256, require_string
 from .git_refs import normalize_branch_ref
-from .workspace import COMMIT_RE, GitSnapshotter, WorkspaceError, validate_git_source
+from .workspace import (
+    COMMIT_RE,
+    GitObjectMissing,
+    GitSnapshotter,
+    WorkspaceError,
+    validate_git_source,
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,16 @@ class BaselineObserver(Protocol):
     ) -> Observation: ...
 
 
+def confirm_object_absent(read: Callable[..., str | bytes], head: str) -> None:
+    # --ignore-missing can also count a damaged loose object as zero.
+    # cat-file -e checks presence without walking the object's parents.
+    try:
+        read("cat-file", "-e", head)
+    except GitObjectMissing:
+        return
+    raise WorkspaceError("expected a missing Git object")
+
+
 def _relation(
     read: Callable[..., str], left: str, right: str, *, prior_tip: bool = False
 ) -> str:
@@ -56,6 +72,7 @@ def _relation(
         prior = read("rev-list", "--ignore-missing", "--no-walk", "--count", left, "--")
         if prior != "0":
             raise
+        confirm_object_absent(read, left)
         reachable = read("rev-list", "--count", right, "--")
         if not re.fullmatch(r"[1-9][0-9]*", reachable):
             raise WorkspaceError("invalid ancestry count") from None

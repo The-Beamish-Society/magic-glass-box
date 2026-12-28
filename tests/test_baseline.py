@@ -165,6 +165,22 @@ class BaselineTests(BaselineFixture):
         self.assertEqual(recovered["classification"], "remote_ahead")
         self.assertEqual(recovered["previous_remote"], rewrite["remote"])
 
+    def test_corrupt_previous_tip_cannot_be_counted_as_pruned(self):
+        self.point(self.next)
+        prior = self.observe()
+        self.point(self.fork)
+        obj = self.source / "objects" / self.next[:2] / self.next[2:]
+        saved = obj.rename(self.root / "saved-tip")
+        obj.touch()
+        damaged = self.observe()
+        self.assertEqual(damaged["classification"], "unknown")
+        self.assertEqual(damaged["unavailable"], "history")
+        self.assertEqual(damaged["previous_remote"], prior["remote"])
+        saved.replace(obj)
+        restored = self.observe()
+        self.assertEqual(restored["classification"], "rewritten")
+        self.assertEqual(restored["previous_remote"], prior["remote"])
+
     def test_an_incomplete_new_history_cannot_prove_a_rewrite(self):
         self.point(self.next)
         prior = self.observe()
@@ -740,14 +756,44 @@ class GitObservationBoundaryTests(unittest.TestCase):
         self.assertEqual(result.baseline_tree, "b" * 40)
         self.assertEqual(result.remote, Revision(self.head, self.tree))
 
-    def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
-        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+    def test_silent_status_one_only_signals_absence_for_the_existence_check(self):
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
 
-        outputs = self.outputs[:-1] + [WorkspaceError("missing"), b"0\n", b"250000\n"]
+        def fail(command, **kwargs):
+            return subprocess.CompletedProcess(command, 1, b"", b"")
+
+        reader = GitSnapshotter(binary=Path("/usr/bin/git"), runner=fail)
+        for command, expected in (
+            (["cat-file", "-e", self.head], GitObjectMissing),
+            (["cat-file", "-t", self.head], WorkspaceError),
+            (["show-ref", "--verify", self.ref], WorkspaceError),
+        ):
+            with self.subTest(command=command):
+                with self.assertRaises(WorkspaceError) as exc:
+                    reader._run(command, environment={}, operation="probe", limit=256)
+                self.assertIs(type(exc.exception), expected)
+
+    def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
+
+        outputs = self.outputs[:-1] + [
+            WorkspaceError("comparison failed"),
+            b"0\n",
+            GitObjectMissing("absent"),
+            b"250000\n",
+        ]
         with patch.object(GitSnapshotter, "_run", side_effect=outputs) as git:
             event = self.read()
         self.assertEqual(event.classification, "rewritten")
-        probe, walk = git.call_args_list[-2:]
+        probe, existence, walk = git.call_args_list[-3:]
         self.assertEqual(
             probe.args[0][3:],
             [
@@ -759,26 +805,34 @@ class GitObservationBoundaryTests(unittest.TestCase):
                 "--",
             ],
         )
+        self.assertEqual(existence.args[0][3:], ["cat-file", "-e", self.previous.head])
         self.assertEqual(walk.args[0][3:], ["rev-list", "--count", self.head, "--"])
-        for call in (probe, walk):
+        for call in (probe, existence, walk):
             self.assertEqual(call.kwargs["limit"], 256)
             self.assertEqual(
                 call.kwargs["deadline"], git.call_args_list[0].kwargs["deadline"]
             )
 
     def test_prior_lookup_failure_alone_cannot_establish_a_rewrite(self):
-        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
 
+        missing = GitObjectMissing("absent")
         for proof in (
             [b"1\n"],
             [b"invalid\n"],
             [b""],
-            [b"0\n", b"0\n"],
-            [b"0\n", b"-1\n"],
-            [b"0\n", b"00\n"],
-            [b"0\n", b"1x\n"],
             [b"0\n", b""],
-            [b"0\n", WorkspaceError("incomplete walk")],
+            [b"0\n", WorkspaceError("ambiguous")],
+            [b"0\n", missing, b"0\n"],
+            [b"0\n", missing, b"-1\n"],
+            [b"0\n", missing, b"00\n"],
+            [b"0\n", missing, b"1x\n"],
+            [b"0\n", missing, b""],
+            [b"0\n", missing, WorkspaceError("incomplete walk")],
         ):
             outputs = self.outputs[:-1] + [WorkspaceError("comparison failed"), *proof]
             with (

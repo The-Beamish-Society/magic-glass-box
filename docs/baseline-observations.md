@@ -292,15 +292,15 @@ authority and proposed static metadata. The report distinguishes two cases.
 
 | Evidence gap | What the maintainer still needs to check |
 | --- | --- |
-| `admitted_commit_unavailable` | Git could not find the old commit in this source. Check other trusted copies before concluding it was lost. |
+| `admitted_commit_unavailable` | Git could not find the old commit in this source. A separate object lookup confirmed its absence. Check other trusted copies before concluding it was lost. |
 | `object_format_changed` | The old and new repositories use different object ID formats. Check the migration records for the relationship between the two histories. |
 
 The report cannot establish that the new code preserves previous work.
 The notes are operator statements. The `recovery_preview_sha256` identifies
 the exact report and has no decision authority. A timeout, an oversized
-change or a missing tree with the previous commit still present requires
-ordinary review or source repair. If the source, observation, grant or
-context changes, inspect the new state before retrying.
+change, damaged object or missing tree with the previous commit still
+present requires ordinary review or source repair. If the source, observation,
+grant or context changes, inspect the new state before retrying.
 
 ## Interpret the comparison
 

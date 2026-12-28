@@ -7,6 +7,7 @@ import io
 import json
 import shutil
 import sqlite3
+import subprocess
 from contextlib import closing, redirect_stderr, redirect_stdout
 from unittest.mock import patch
 
@@ -177,6 +178,64 @@ class RecoveryAuthorityTests(RecoveryFixture):
         grant = self.grant(generation=2, version=0)
         self.assertEqual((grant["generation"], grant["version"]), (2, 1))
 
+    def test_unseeded_project_cannot_display_or_issue_a_recovery_grant(self):
+        # Simulate a registration regression in a disposable database.
+        with closing(self.db.connect()) as db:
+            db.execute("DROP TRIGGER project_first_generation")
+            db.commit()
+        self.register("unseeded", "2")
+        with self.assertRaisesRegex(ConflictError, "no current generation"):
+            self.db.recovery_authority("unseeded", "operator")
+        with self.assertRaisesRegex(ConflictError, "no current generation"):
+            self.grant(project="unseeded")
+
+    def test_large_valid_selectors_are_checked_for_staleness(self):
+        high = 2**63 - 1
+        for args in ({"version": high}, {"generation": high}):
+            with self.subTest(**args), self.assertRaises(ConcurrentUpdateError):
+                self.grant(**args)
+        self.grant()
+        self.admit()
+        self.advance()
+        with self.assertRaises(ConcurrentUpdateError):
+            self.preview(observation=high)
+
+    def test_prior_with_parent_does_not_require_a_history_walk(self):
+        from magic_glass_box import baseline_delta
+        from magic_glass_box.workspace import GitSnapshotter
+
+        self.point(self.next)
+        self.admit()
+        self.advance()
+        self.grant()
+        # The former admission is a real non-root commit. Never traverse
+        # its parent chain to establish the presence of this single object.
+        original = GitSnapshotter._run
+        calls = []
+
+        def run(git, args, **kwargs):
+            calls.append((args, kwargs["deadline"]))
+            return original(git, args, **kwargs)
+
+        with (
+            patch.object(GitSnapshotter, "_run", run),
+            patch.object(
+                baseline_delta,
+                "validate_git_source",
+                wraps=baseline_delta.validate_git_source,
+            ) as validate,
+            self.assertRaisesRegex(ConflictError, "ordinary"),
+        ):
+            self.preview()
+        deadline = calls[0][1]
+        self.assertIsNotNone(deadline)
+        validate.assert_called_once_with(self.source, deadline=deadline)
+        self.assertEqual({end for _, end in calls}, {deadline})
+        self.assertEqual(
+            [args[args.index("rev-list") :] for args, _ in calls if "rev-list" in args],
+            [["rev-list", "--ignore-missing", "--no-walk", "--count", self.next, "--"]],
+        )
+
     def test_only_active_actors_and_a_valid_generation_can_receive_a_grant(self):
         self.db.create_user("other", "Other")
         self.grant(user="other")
@@ -206,8 +265,12 @@ class RecoveryAuthorityTests(RecoveryFixture):
             self.grant()
 
     def test_authority_cli_requires_explicit_version_generation_and_operator(self):
+        self.admit()
         args = ["--user", "operator"]
         current = self.command("recovery-authority", *args)
+        self.assertTrue(self.command("baseline-authority", *args)["enabled"])
+        self.assertEqual(current, self.db.recovery_authority("sample", "operator"))
+        self.assertEqual((current["generation"], current["version"]), (1, 0))
         self.assertFalse(current["enabled"])
         required = [
             ["--changed-by", "operator"],
@@ -252,6 +315,7 @@ class RecoveryAuthorityTests(RecoveryFixture):
         )
         self.assertEqual(grant, self.db.recovery_authority("sample", "operator"))
         self.assertTrue(grant["enabled"])
+        self.assertEqual(self.command("recovery-authority", *args), grant)
         self.assertFalse(
             self.command(
                 "recovery-authority",
@@ -265,6 +329,10 @@ class RecoveryAuthorityTests(RecoveryFixture):
                 "1",
             )["enabled"]
         )
+        revoked = self.command("recovery-authority", *args)
+        self.assertEqual((revoked["generation"], revoked["version"]), (1, 2))
+        self.assertFalse(revoked["enabled"])
+        self.assertTrue(self.command("baseline-authority", *args)["enabled"])
 
 
 class RecoveryPreviewTests(RecoveryFixture):
@@ -340,6 +408,46 @@ class RecoveryPreviewTests(RecoveryFixture):
             with self.assertRaisesRegex(ConflictError, "inactive"):
                 self.preview()
             run.assert_not_called()
+
+    def test_corrupt_prior_requires_repair_before_it_can_be_treated_as_absent(self):
+        self.grant()
+        self.lose_commit()
+        raw = self.saved.read_bytes()
+        for length in (0, 2, 10, 50):
+            with self.subTest(length=length):
+                self.original.write_bytes(raw[:length])
+                with self.assertRaisesRegex(ConflictError, "repair") as exc:
+                    self.preview()
+                self.assertNotIn(str(self.source), str(exc.exception))
+        self.original.unlink()
+        self.assertEqual(self.preview()["evidence_gap"], "admitted_commit_unavailable")
+
+    def test_absence_requires_a_clean_negative_object_lookup(self):
+        from magic_glass_box.workspace import GitSnapshotter
+
+        self.grant()
+        self.lose_commit()
+        original = GitSnapshotter._bounded_process
+        for status, out, err in (
+            (0, b"", b""),
+            (1, b"", b"private diagnostic"),
+            (1, b"unexpected", b""),
+            (2, b"", b""),
+            (-1, b"", b""),
+        ):
+
+            def run(git, command, *args, status=status, out=out, err=err, **kwargs):
+                if command[-3:] == ["cat-file", "-e", self.base]:
+                    return subprocess.CompletedProcess(command, status, out, err)
+                return original(git, command, *args, **kwargs)
+
+            with (
+                self.subTest(status=status, stdout=out, stderr=err),
+                patch.object(GitSnapshotter, "_bounded_process", run),
+            ):
+                with self.assertRaisesRegex(ConflictError, "repair") as exc:
+                    self.preview()
+                self.assertNotIn("private", str(exc.exception))
 
     def test_timeout_and_ambiguous_history_read_do_not_prove_a_gap(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
