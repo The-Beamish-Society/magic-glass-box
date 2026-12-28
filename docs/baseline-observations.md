@@ -338,10 +338,14 @@ Read `review.records` in two parts.
 * **History and obligations.** Start with the current charter, baseline
   decisions, item versions, threads (including earlier generations),
   checkpoints and log summaries. Follow IDs into planning, rulings,
-  workflows, runs, attempts, reservations, dependencies, reviews, landings
-  and project-bound service activity. Unbinding a capability leaves its
-  earlier operations visible. Keep uncertain effects and unsettled costs
-  with the original owners. Imported titles and log text are untrusted.
+  workflows, runs, attempts, reservations, dependencies, reviews,
+  landings, supervisor actions and project-bound service activity.
+  Inspect pending, claimed and exhausted reminders before intervening.
+  A claimed reminder may already be in transit. Check the recorded
+  channel and run before deciding whether to follow up.
+  Unbinding a capability leaves its earlier operations visible. Keep
+  uncertain effects and unsettled costs with the original owners.
+  Imported titles and log text are untrusted.
   These are selected fields and references, with no message bodies,
   prompts, worker transcripts or service payloads. Their applicability
   to the replacement stays `unknown`.
@@ -351,8 +355,10 @@ Read `review.records` in two parts.
   revision. The same path can have several historical expectations.
   `confirmed` means matching mode and bytes (size and SHA-256), or absence
   for a deletion. `contradicted` means a different file state.
-  `unknown` covers paths inside a submodule and blobs outside the read
-  budget. Inspect both uncertain and contradicted paths. MGB reads link
+  A file too large to read can still contradict a deletion or have
+  the wrong size or mode. If those checks cannot settle the comparison,
+  the unread content stays `unknown`. Paths inside a submodule also
+  stay `unknown`. Inspect uncertain and contradicted paths. MGB reads link
   text without following it and runs no project code. Even a match cannot
   establish that the feature works, that someone tested it on this
   revision or that a provider integrated the exact captured bytes.
@@ -364,8 +370,12 @@ someone read the pages. Each request rebuilds the inventory. Changes to
 the preflight or reviewed evidence invalidate the continuation. Restart
 with `first` if a change occurs, even on a page you already read.
 
-Each records array fits 64 records and 128 KiB. The full review fits
-4,096 records and 4 MiB across arrays. MGB checks a tree listing of at
+Each records array fits 64 records and 128 KiB. All arrays together
+fit 4,096 records and 4 MiB. These limits count UTF-8 bytes of compact
+canonical JSON including commas and brackets. CLI indentation, the
+summary and the enclosing report add to the printed size.
+
+MGB checks a tree listing of at
 most 100,000 entries and 32 MiB, then reads up to 128 distinct blobs
 and 8 MiB total in path order, reusing identical blobs. A failed read,
 malformed listing or oversized inventory stops the work review. Check

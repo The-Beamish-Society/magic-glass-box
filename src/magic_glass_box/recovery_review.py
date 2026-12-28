@@ -69,6 +69,14 @@ def replacement_paths(
 
 def _disposition(expected: Record | None, actual: Record | None) -> str:
     if actual is not None and "unavailable" in actual:
+        # An opaque ancestor supplies no evidence about this path. A listed
+        # blob still proves existence, mode and length without reading bytes.
+        if "mode" in actual and (
+            expected is None
+            or expected["mode"] != actual["mode"]
+            or expected["size"] != actual["size"]
+        ):
+            return "contradicted"
         return "unknown"
     if expected is None or actual is None:
         matches = expected is actual
@@ -81,6 +89,8 @@ def _attention(record: Record) -> str | None:
     kind, state = record["kind"], record.get("state")
     if kind == "landed_path" and record["disposition"] != "confirmed":
         return "inspect_paths"
+    if kind == "escalation" and state in ("pending", "claimed", "exhausted"):
+        return "outstanding_reminders"
     if kind == "thread" and state == "active":
         return "open_work"
     if (
@@ -143,7 +153,9 @@ def _pages(records: list[Record]) -> list[list[Record]]:
         used += cost
         total += cost
         if total > MAX_BYTES:
-            raise ConflictError("work evidence exceeds the recovery review limit")
+            raise ConflictError(
+                f"work inventory exceeds {MAX_BYTES} bytes after comparison"
+            )
         pages[-1].append(row)
     return pages
 

@@ -135,6 +135,12 @@ _HISTORY = {
         WHERE a.state!='succeeded'
           AND ? IN (r.project_id,w.project_id,d.project_id,v.project_id,p.project_id)
         ORDER BY a.id""",
+    "escalation": """
+        SELECT e.id, e.run_id, e.kind AS reason, e.subject_type, e.subject_id,
+               e.channel, e.state, e.version, e.attempt_count, e.available_at,
+               e.lease_expires_at, e.delivered_at
+        FROM runs r JOIN supervisor_escalations e ON e.run_id=r.id
+        WHERE r.project_id=? ORDER BY e.id""",
     "attempt": """
         SELECT a.id, a.run_id, a.state, a.version, a.source_revision,
                a.lease_expires_at,
@@ -314,7 +320,9 @@ def work_records(db: sqlite3.Connection, project_id: str) -> list[dict[str, Any]
     remaining = MAX_BYTES
     for record in _records(db, project_id):
         remaining -= len(canonical_json(record).encode("utf-8"))
-        if len(records) >= MAX_RECORDS or remaining < 0:
-            raise ConflictError("work record exceeds the recovery review limit")
+        if len(records) >= MAX_RECORDS:
+            raise ConflictError(f"work inventory exceeds {MAX_RECORDS} records")
+        if remaining < 0:
+            raise ConflictError(f"work inventory exceeds {MAX_BYTES} bytes")
         records.append(record)
     return records
