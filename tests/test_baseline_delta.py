@@ -57,6 +57,30 @@ class DeltaTests(BaselineFixture):
                     )
                 reader.assert_not_called()
 
+    def test_normal_review_rejects_noncanonical_ids_even_if_git_resolves_them(self):
+        from magic_glass_box.baseline_delta import describe_baseline
+
+        old = self.revision({"a": b"before"})
+        new = self.revision({"a": b"after"}, old.head)
+        self.point(new.head)
+        self.assertEqual(self.git("cat-file", "-t", old.head.upper()), "commit")
+        for before, after, reason in (
+            (Revision(old.head.upper(), old.tree), new, "prior admission"),
+            (old, Revision(new.head.upper(), new.tree), "proposed revision"),
+            (Revision(old.head, old.tree.upper()), new, "prior admission"),
+            (old, Revision(new.head, new.tree.upper()), "proposed revision"),
+        ):
+            with (
+                self.subTest(before=before, after=after),
+                self.assertRaisesRegex(ConflictError, reason),
+            ):
+                describe_baseline(
+                    GitBaselineObserver(self.source),
+                    ref="refs/heads/main",
+                    previous=before,
+                    proposed=after,
+                )
+
     def test_exact_raw_metadata_and_static_facts_without_execution(self):
         def files(version):
             return {

@@ -729,6 +729,38 @@ class GitObservationBoundaryTests(unittest.TestCase):
                     self.read()
             runner.assert_not_called()
 
+    def test_noncanonical_previous_pair_never_enters_git_history_queries(self):
+        from magic_glass_box.baseline import Revision
+        from magic_glass_box.workspace import GitSnapshotter
+
+        for previous in (
+            Revision("A" * 40, "b" * 40),
+            Revision("a" * 40, "Z" * 40),
+            Revision("a" * 40, "b" * 64),
+            Revision("X" * 64, "b" * 64),
+            Revision("a" * 12, "b" * 12),
+            Revision(None, "b" * 40),
+        ):
+            with (
+                self.subTest(previous=previous),
+                patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as git,
+            ):
+                self.previous = previous
+                result = self.read()
+                self.assertEqual(result.classification, "unknown")
+                self.assertEqual(result.unavailable, "history")
+                self.assertEqual(result.remote, Revision(self.head, self.tree))
+                self.assertEqual(git.call_count, len(self.outputs) - 1)
+                self.assertEqual(
+                    git.call_args.args[0][3:],
+                    [
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        self.base + "..." + self.head,
+                    ],
+                )
+
     def test_mixed_object_formats_cannot_prove_a_rewrite(self):
         from magic_glass_box.baseline import Revision
         from magic_glass_box.workspace import GitSnapshotter

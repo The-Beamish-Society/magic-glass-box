@@ -299,8 +299,12 @@ The report cannot establish that the new code preserves previous work.
 The notes are operator statements. The `recovery_preview_sha256` identifies
 the exact report and has no decision authority. A timeout, an oversized
 change, damaged object or missing tree with the previous commit still
-present requires ordinary review or source repair. If the source, observation,
-grant or context changes, inspect the new state before retrying.
+present requires ordinary review or source repair. Git warnings can also
+make an absence check inconclusive. Check the local Git installation and
+its access to temporary storage before repairing a healthy repository.
+MGB withholds raw diagnostics because they may contain repository data or
+private paths. If the source, observation, grant or context changes, inspect
+the new state before retrying.
 
 ## Interpret the comparison
 

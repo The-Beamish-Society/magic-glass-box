@@ -81,7 +81,12 @@ class RecoveryFixture(BaselineFixture):
 class RecoveryAuthorityTests(RecoveryFixture):
     def test_upgrade_preserves_admission_and_routes_without_inheriting_grants(self):
         self.admit()
-        self.register("other", "2")
+        with patch.object(self.db, "now", return_value="2026-01-01T00:00:00+00:00"):
+            other = self.register("other", "2")
+        with patch.object(self.db, "now", return_value="2026-01-02T00:00:00+00:00"):
+            self.db.add_project_context(
+                "other", ProjectContext(purpose="Revised"), self.user
+            )
         prior = self.db.baseline_authority("sample", "operator")
         with closing(self.db.connect()) as db:
             db.executescript("""
@@ -114,6 +119,13 @@ class RecoveryAuthorityTests(RecoveryFixture):
             self.assertEqual(
                 db.execute("SELECT count(*) FROM project_generations").fetchone()[0], 3
             )
+            times = db.execute(
+                "SELECT created_at, updated_at, started_at FROM projects p "
+                "JOIN project_generations g ON p.id=g.project_id WHERE p.id=?",
+                (other["id"],),
+            ).fetchone()
+            self.assertLess(times["created_at"], times["updated_at"])
+            self.assertEqual(times["started_at"], times["created_at"])
 
     def test_grants_are_project_generation_and_user_scoped_and_append_only(self):
         other = self.db.create_user("other", "Other")
@@ -448,6 +460,8 @@ class RecoveryPreviewTests(RecoveryFixture):
                 with self.assertRaisesRegex(ConflictError, "repair") as exc:
                     self.preview()
                 self.assertNotIn("private", str(exc.exception))
+                if err:
+                    self.assertIn("Git diagnostics", str(exc.exception))
 
     def test_timeout_and_ambiguous_history_read_do_not_prove_a_gap(self):
         from magic_glass_box.workspace import GitSnapshotter, WorkspaceError

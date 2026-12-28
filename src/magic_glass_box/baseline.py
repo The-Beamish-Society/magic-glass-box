@@ -46,6 +46,19 @@ class BaselineObserver(Protocol):
     ) -> Observation: ...
 
 
+def revision_width(pair: Revision) -> int:
+    """Require a canonical commit and tree in the same Git object format."""
+    if (
+        not isinstance(pair.head, str)
+        or not isinstance(pair.tree, str)
+        or not COMMIT_RE.fullmatch(pair.head)
+        or not COMMIT_RE.fullmatch(pair.tree)
+        or len(pair.head) != len(pair.tree)
+    ):
+        raise WorkspaceError("invalid revision pair")
+    return len(pair.head)
+
+
 def confirm_object_absent(read: Callable[..., str | bytes], head: str) -> None:
     # --ignore-missing can also count a damaged loose object as zero.
     # cat-file -e checks presence without walking the object's parents.
@@ -168,7 +181,7 @@ class GitBaselineObserver:
                 baseline_tree = remote.tree if baseline == head else tree(baseline)
                 stage = "history"
                 classification = _relation(read, baseline, head)
-                if previous is not None and len(previous.head) != width:
+                if previous is not None and revision_width(previous) != width:
                     # Both current identities are verified. Ancestry across
                     # object formats cannot be inferred from their hashes.
                     return Observation(
