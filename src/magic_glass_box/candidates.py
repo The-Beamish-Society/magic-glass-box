@@ -1716,6 +1716,48 @@ class GitCandidateStore:
             expected=manifest,
         )
 
+    def comparison_repository(
+        self,
+        project_id: str,
+        object_format: str,
+        *,
+        admitted_head: str,
+        source: str | None,
+    ) -> Path:
+        """Restore a missing admitted base in the private cache after a refold."""
+        length = GIT_OBJECT_FORMATS.get(object_format)
+        if (
+            OBJECT_ID_RE.fullmatch(admitted_head) is None
+            or len(admitted_head) != length
+        ):
+            raise CandidateError("incompatible comparison base")
+        operation = self._new_operation()
+        with self._lock(
+            project_id, object_format, operation, create=False
+        ) as directory:
+            repository = self._repository(
+                directory, object_format, operation, create=False
+            )
+            if not self._stored_commit(
+                repository, admitted_head, object_length=length, operation=operation
+            ):
+                if source is None:
+                    raise CandidateError("admitted base is unavailable")
+                local = self._source_repository(Path(source))
+                if self._source_identity(local, admitted_head, operation) != (
+                    object_format,
+                    admitted_head,
+                ):
+                    raise CandidateError("incompatible comparison source")
+                self._ensure_base(
+                    repository,
+                    local,
+                    admitted_head,
+                    object_length=length,
+                    operation=operation,
+                )
+            return repository
+
     def repository_path(self, project_id: str, object_format: str) -> Path:
         """Return the validated private repository backing one project."""
 

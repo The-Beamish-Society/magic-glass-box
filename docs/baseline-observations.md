@@ -141,7 +141,9 @@ The last command returns the admitted record and the newest 20 decisions.
 After a lost reply, check that history before trying again. Either decision
 consumes the preview. For a new decision, read a fresh preview.
 
-The digest covers the canonical JSON preview excluding the digest itself.
+For an ordinary preview the digest covers the canonical JSON preview
+excluding the digest itself. For paged review it covers the full comparison
+described below.
 Confirmation rebuilds the comparison outside the database write lock and
 checks the selected local ref again. A changed tip, unavailable comparison,
 newer observation in this stream, different context, competing decision
@@ -150,6 +152,79 @@ There is no lock on the Git branch. Movement after the final read needs a
 new observation. A different source must contain the prior admitted pair
 to make a comparison. There is no automatic reset after a rewrite or
 object format change.
+
+### Plan for a large comparison
+
+Estimate the net change since the last admission before assigning work.
+Supply both counts. The byte count includes Git's raw headers, object IDs,
+paths and NUL delimiters. File contents and lines changed do not count.
+
+```sh
+magic-glass-box --db "$db" project baseline "$project" \
+  --estimated-paths 240 --estimated-raw-bytes 36000
+```
+
+This read-only estimate returns `basis: estimate` and the current admitted
+pair, or null before first admission. MGB accepts your figures as supplied.
+After admission, candidate creation and retrieval, integration refolds and
+manual or provider landing issuance return a separate `comparison_capacity`
+advisory. With `basis: measured`, check the admitted and proposed pins.
+The comparison uses their exact trees. For two 140-path changes, a refold
+with 40 shared paths could yield 240 paths, while disjoint edits could yield
+280. Reverted edits drop out. Check again after a change of base.
+
+| Status | What to do |
+| --- | --- |
+| `fits` | Both figures are below 80% of one page. |
+| `near_limit` | At least 205 paths or 104,858 bytes. Check remaining room before adding work. |
+| `paged` | More than 256 paths or 128 KiB. Plan a paged review or split the work. |
+| `exceeds_budget` | More than 4,096 paths or 2 MiB. Reduce the net change before admission. |
+| `unavailable` | Verify the admitted and proposed objects and restore missing evidence. |
+
+`remaining_paths` and `remaining_bytes` describe room on one page.
+MGB can restore a missing admitted commit from the project's local repository
+into its private Git cache. If measurement fails or stops at the total limit,
+`basis: incomplete` reports no remaining room figures. The controller logs
+a warning for every status except `fits`. These point-in-time signals grant
+no authority. They do not split work, block a landing or update the baseline.
+
+### Review a comparison in pages
+
+After first admission, start with `first`. Read the page, then repeat this
+command with `cursor` set to the returned `page.next` until that value is null.
+
+```sh
+cursor=first
+magic-glass-box --db "$db" project baseline-preview "$project" \
+  --source "$absolute_bare_repository" --observation "$sequence" \
+  --recorded-by "$owner" --page "$cursor"
+```
+
+Check `page.number`, `page.count`, `delta.paths` and the whole comparison's
+`delta.capacity`. Each call validates all pages against the same inputs.
+Only the final page returns `preview_sha256`. Keep the **input cursor** used
+to get that page, even if it was `first`. Use it and the final digest to
+admit or decline.
+
+```sh
+magic-glass-box --db "$db" project baseline-decide "$project" \
+  --source "$absolute_bare_repository" --observation "$sequence" \
+  --recorded-by "$owner" --page "$cursor" \
+  --decision admit --preview-sha256 "$preview_sha256"
+```
+
+The digest binds all ordered pages, both revisions, metadata and the usual
+decision inputs. A continuation identifies a page in that exact preview.
+It cannot establish that a human read it. If the comparison changes, restart
+the review from page one with current evidence. MGB saves the complete
+comparison on decision. History shows the last page by default. To retrieve
+any saved page without contacting Git, use the **decision** sequence and
+a one-based page number.
+
+```sh
+magic-glass-box --db "$db" project baseline "$project" \
+  --decision-sequence "$decision_sequence" --page 1
+```
 
 ### When the comparison cannot be made
 
@@ -169,8 +244,9 @@ admission evidence.
 
 A path limit error means the change list is too long. A Git output limit
 error means a bounded read exceeded its byte budget. Check the size of
-the raw diff and any Git diagnostics locally. A later tip may
-fit if the net change shrinks. Otherwise admission stays blocked. If the old
+the raw diff and any Git diagnostics locally. If the diff exceeds one page,
+retry with `--page first`. If the aggregate limit is exceeded, a later tip
+may fit if the net change shrinks. Otherwise admission stays blocked. If the old
 objects are irretrievable or use another object format, the comparison can
 remain impossible indefinitely. M21B has no reset or override. Preserve
 the record and escalate to the project owner. A new admission without the
@@ -179,9 +255,10 @@ normal evidence would require a separate recovery policy.
 ## Interpret the comparison
 
 Each changed path records status, old and new modes and object IDs. A
-missing side is null. Renames appear as deletion and addition. Git returns
-at most 128 KiB of raw diff metadata covering at most 256 paths. A larger
-comparison stops the decision instead of presenting a partial path list.
+missing side is null. Renames appear as deletion and addition. The default
+comparison and each review page allow 128 KiB of raw diff metadata and
+256 paths. Paged review allows up to 2 MiB and 4,096 paths in total.
+No partial comparison can become a decision.
 The reader uses a shared Git deadline and never runs changed code, hooks,
 external diffs, text conversions, package managers or image builds.
 

@@ -608,6 +608,16 @@ def build_parser() -> argparse.ArgumentParser:
         "baseline", help="show the admitted baseline and 20 latest decisions"
     )
     baseline.add_argument("project_key")
+    baseline.add_argument(
+        "--estimated-paths", type=int, help="projected net path count"
+    )
+    baseline.add_argument(
+        "--estimated-raw-bytes", type=int, help="projected Git diff metadata bytes"
+    )
+    baseline.add_argument(
+        "--decision-sequence", type=int, help="archived decision to inspect"
+    )
+    baseline.add_argument("--page", type=int, help="one-based archived page number")
     authority = project_commands.add_parser(
         "baseline-authority", help="inspect or change a user's baseline authority"
     )
@@ -626,6 +636,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     for action in (preview, decide):
         action.add_argument("project_key")
+        action.add_argument(
+            "--page",
+            help="first or the previous page's next token. Reuse the final "
+            "page's input when confirming.",
+        )
         action.add_argument(
             "--source",
             required=True,
@@ -2139,6 +2154,18 @@ def _dispatch(
                 args.project_key, limit=args.limit
             )
         if args.project_command == "baseline":
+            if args.estimated_paths is not None or args.estimated_raw_bytes is not None:
+                if args.decision_sequence is not None or args.page is not None:
+                    raise ValidationError("choose estimation or archive lookup")
+                return control.estimate_baseline_capacity(
+                    args.project_key,
+                    paths=args.estimated_paths,
+                    raw_bytes=args.estimated_raw_bytes,
+                )
+            if args.decision_sequence is not None or args.page is not None:
+                return control.database.baseline_decision_page(
+                    args.project_key, args.decision_sequence, args.page
+                )
             return control.database.project_baseline(args.project_key)
         if args.project_command == "baseline-authority":
             if args.grant or args.revoke:
@@ -2159,6 +2186,7 @@ def _dispatch(
         if args.project_command == "baseline-preview":
             return control.preview_baseline(
                 args.project_key,
+                page=args.page,
                 source=args.source,
                 observation=args.observation,
                 recorded_by=args.recorded_by,
@@ -2166,6 +2194,7 @@ def _dispatch(
         if args.project_command == "baseline-decide":
             return control.decide_baseline(
                 args.project_key,
+                page=args.page,
                 source=args.source,
                 observation=args.observation,
                 recorded_by=args.recorded_by,

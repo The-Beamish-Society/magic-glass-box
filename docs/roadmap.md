@@ -4356,13 +4356,25 @@ semantics separately from that deterministic merge verdict.
 ## Milestone 21: project baseline drift awareness
 
 **M21A merged in [PR #17](https://github.com/The-Beamish-Society/magic-glass-box/pull/17).
-M21B is in review.**
+M21B merged in [PR #19](https://github.com/The-Beamish-Society/magic-glass-box/pull/19).**
 
-Before M21C, decide how to recover when the prior pair cannot be compared
-with the proposed tip. [Normal admission](baseline-observations.md#when-the-comparison-cannot-be-made)
-remains blocked. Any future recovery path needs a separate explicit decision,
-a record of missing evidence and both identities. Never clear history or
-treat a new comparison pin as permission to reset.
+Two steps precede M21C.
+
+- **M21B.1 in review.** [Comparison capacity and paged review](baseline-observations.md#plan-for-a-large-comparison).
+  Estimate before assignment and measure net changes against the admitted
+  tree as candidates are produced, combined and prepared for landing. Require
+  a complete, fresh comparison before recording a decision.
+- **M21B.2 planned.** Give disaster recovery a separate project permission.
+  One maintainer may hold both grants. Verify a replacement baseline, record
+  both identities, missing evidence and a reason, then reconcile the new code
+  with the work record. Settle live work and outstanding effects before explicit
+  activation. Archive the original generation and link a fresh successor to
+  reviewed knowledge and outstanding obligations. Preserve budget history.
+  Prior operational grants and approvals do not carry over. Prove replay
+  activates one successor and late results stay with the original generation.
+
+[Normal admission](baseline-observations.md#when-the-comparison-cannot-be-made)
+stays blocked when evidence is missing. A new comparison pin cannot reset a project.
 
 | Slice | Scope and proof |
 | --- | --- |
