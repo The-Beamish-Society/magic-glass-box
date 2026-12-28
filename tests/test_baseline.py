@@ -348,11 +348,14 @@ class BaselineTests(BaselineFixture):
     def test_upgrade_from_59_preserves_context_without_guessing_a_baseline(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE IF EXISTS project_observations; PRAGMA user_version = 59;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 61)
+        self.assertEqual(self.db.initialize()["schema_version"], 62)
         self.assertEqual(self.db.get_project("sample"), self.project)
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()
@@ -362,6 +365,9 @@ class BaselineTests(BaselineFixture):
     def test_unmigrated_commands_name_the_old_schema_before_git_io(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE project_observations; PRAGMA user_version = 59;"

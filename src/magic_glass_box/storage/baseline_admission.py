@@ -66,6 +66,59 @@ def _admitted(connection: sqlite3.Connection, project_id: str) -> dict[str, Any]
     return None if row is None else _decision(row)
 
 
+def comparison_inputs(
+    connection: sqlite3.Connection,
+    context: sqlite3.Row,
+    *,
+    project_id: str,
+    source_id: str,
+    observation: int,
+) -> dict[str, Any]:
+    """Evidence shared by normal admission and read-only recovery inspection."""
+    ref = normalize_branch_ref(
+        json.loads(context["context_json"])["default_branch"],
+        field="default_branch",
+        allow_short=True,
+    )
+    row = connection.execute(
+        "SELECT * FROM project_observations "
+        "WHERE project_id = ? AND source_id = ? AND ref = ? "
+        "ORDER BY sequence DESC LIMIT 1",
+        (project_id, source_id, ref),
+    ).fetchone()
+    if (
+        row is None
+        or row["sequence"] != observation
+        or row["context_version_id"] != context["id"]
+    ):
+        raise ConcurrentUpdateError(
+            "need the latest observation for this context and source"
+        )
+    observed = observation_record(row)
+    if observed["classification"] == "unknown":
+        raise ConflictError("cannot decide on an incomplete observation")
+    last = connection.execute(
+        "SELECT MAX(sequence) FROM baseline_decisions WHERE project_id = ?",
+        (project_id,),
+    ).fetchone()[0]
+    admitted = _admitted(connection, project_id)
+    prior = None
+    if admitted is not None:
+        old = admitted["preview"]["observation"]
+        prior = {
+            "sequence": admitted["sequence"],
+            "revision": old["remote"],
+            "source_id": old["source_id"],
+            "ref": old["ref"],
+            "context_version_id": old["context_version_id"],
+        }
+    return {
+        "observation": observed,
+        "prior": prior,
+        "last_decision": last,
+    }
+
+
 class BaselineAdmissionStorage:
     def baseline_authority(self, project_key: str, user_handle: str) -> dict[str, Any]:
         project_id = self.get_project(project_key)["id"]
@@ -171,49 +224,13 @@ class BaselineAdmissionStorage:
         authority = _authority(connection, project_id, user_id)
         if not authority["enabled"]:
             raise ConflictError("user lacks project baseline authority")
-        ref = normalize_branch_ref(
-            json.loads(context["context_json"])["default_branch"],
-            field="default_branch",
-            allow_short=True,
+        return {"authority": authority} | comparison_inputs(
+            connection,
+            context,
+            project_id=project_id,
+            source_id=source_id,
+            observation=observation,
         )
-        row = connection.execute(
-            "SELECT * FROM project_observations "
-            "WHERE project_id = ? AND source_id = ? AND ref = ? "
-            "ORDER BY sequence DESC LIMIT 1",
-            (project_id, source_id, ref),
-        ).fetchone()
-        if (
-            row is None
-            or row["sequence"] != observation
-            or row["context_version_id"] != context["id"]
-        ):
-            raise ConcurrentUpdateError(
-                "need the latest observation for this context and source"
-            )
-        observed = observation_record(row)
-        if observed["classification"] == "unknown":
-            raise ConflictError("cannot decide on an incomplete observation")
-        last = connection.execute(
-            "SELECT MAX(sequence) FROM baseline_decisions WHERE project_id = ?",
-            (project_id,),
-        ).fetchone()[0]
-        admitted = _admitted(connection, project_id)
-        prior = None
-        if admitted is not None:
-            old = admitted["preview"]["observation"]
-            prior = {
-                "sequence": admitted["sequence"],
-                "revision": old["remote"],
-                "source_id": old["source_id"],
-                "ref": old["ref"],
-                "context_version_id": old["context_version_id"],
-            }
-        return {
-            "authority": authority,
-            "observation": observed,
-            "prior": prior,
-            "last_decision": last,
-        }
 
     def review_project_baseline(
         self,

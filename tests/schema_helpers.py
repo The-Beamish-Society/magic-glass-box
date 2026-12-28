@@ -11,6 +11,9 @@ def downgrade_workflow_policy_activation(connection: sqlite3.Connection) -> None
     if work_planning is not None:
         connection.executescript(
             """
+            DROP TRIGGER IF EXISTS project_first_generation;
+            DROP TABLE IF EXISTS recovery_authority_versions;
+            DROP TABLE IF EXISTS project_generations;
             DROP TABLE IF EXISTS baseline_decisions;
             DROP TABLE IF EXISTS baseline_authority_versions;
             DROP TABLE IF EXISTS project_observations;

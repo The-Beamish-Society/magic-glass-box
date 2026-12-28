@@ -250,9 +250,57 @@ the raw diff and any Git diagnostics locally. If the diff exceeds one page,
 retry with `--page first`. If the aggregate limit is exceeded, a later tip
 may fit if the net change shrinks. Otherwise admission stays blocked. If the old
 objects are irretrievable or use another object format, the comparison can
-remain impossible indefinitely. M21B has no reset or override. Preserve
-the record and escalate to the project owner. A new admission without the
-normal evidence would require a separate recovery policy.
+remain impossible indefinitely. Preserve the record and escalate to the
+project owner. There is no reset or override.
+
+### Check what recovery would need
+
+**The current project stays active.** A recovery preview lets a maintainer
+inspect the gap in the evidence. It leaves the last admission, work, budget
+and permissions alone. It cannot archive a project, start a successor,
+approve a replacement or start work. It does not freeze other activity.
+
+First try to restore the old commit and tree. If that fails, record a
+fresh observation in the selected complete bare repository. When the old
+commit is unavailable, use the full proposed tip ID for the observation's
+`--baseline`. This checks the new tip against itself. Even an `in_sync`
+result here says nothing about the difference from the last admission.
+
+Recovery has a separate permission for each project generation. The same
+person may hold both baseline and recovery permissions. The trusted local
+operator administers grants. Handles provide attribution only. Inspect
+the current generation and version before changing a grant. For example,
+for a first grant in generation 1, use the following commands.
+
+```sh
+magic-glass-box --db "$db" project recovery-authority "$project" --user "$reviewer"
+magic-glass-box --db "$db" project recovery-authority "$project" --user "$reviewer" \
+  --grant --generation 1 --expected-version 0 --changed-by "$operator"
+magic-glass-box --db "$db" project recovery-preview "$project" \
+  --generation 1 --recorded-by "$reviewer" --source "$absolute_bare_repository" \
+  --observation "$sequence" --reason "Rebuilt mirror after disk loss" \
+  --restoration-attempts "Checked both archive copies for the admitted head"
+```
+
+Use `--revoke` with the current version and generation to remove access.
+Grant changes are durable. The preview and both notes are returned to the
+caller only. Each note must have non-whitespace text and fit in 2,048 UTF-8
+bytes. Use your actual findings and leave secrets out of command arguments.
+
+Check the prior and proposed commit and tree, branch, source, observation,
+authority and proposed static metadata. The report distinguishes two cases.
+
+| Evidence gap | What the maintainer still needs to check |
+| --- | --- |
+| `admitted_commit_unavailable` | Git could not find the old commit in this source. Check other trusted copies before concluding it was lost. |
+| `object_format_changed` | The old and new repositories use different object ID formats. Check the migration records for the relationship between the two histories. |
+
+The report cannot establish that the new code preserves previous work.
+The notes are operator statements. The `recovery_preview_sha256` identifies
+the exact report and has no decision authority. A timeout, an oversized
+change or a missing tree with the previous commit still present requires
+ordinary review or source repair. If the source, observation, grant or
+context changes, inspect the new state before retrying.
 
 ## Interpret the comparison
 

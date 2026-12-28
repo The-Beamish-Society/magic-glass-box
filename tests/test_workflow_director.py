@@ -3694,6 +3694,9 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.assertNotIn("plan_binding", json.loads(proof))
             self.assertEqual(content_sha256(proof), digest)
             connection.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE project_observations; "
@@ -6837,6 +6840,9 @@ class WorkflowDirectorTests(unittest.TestCase):
         # An unbound historical execution cannot acquire a plan via an owner decision.
         with closing(self.database.connect()) as connection, connection:
             connection.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE project_observations; "
