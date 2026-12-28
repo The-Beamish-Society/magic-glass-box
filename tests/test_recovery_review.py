@@ -147,6 +147,8 @@ class ReviewTests(RecoveryFixture):
         )
         self.assertEqual(cli, preflight | {"review": section})
         self.assertEqual(before, dump(self.db))
+        scoped = isolated_inventory(self, self.db, "sample")
+        self.assertEqual(select(scoped, "baseline_decision")[0]["decision"], "admit")
 
     def test_recheck_permission_and_reject_bad_cursor_before_git(self):
         with patch.object(GitSnapshotter, "_run") as git:
@@ -445,6 +447,11 @@ class LandingReviewTests(unittest.TestCase):
             [(1, "completed"), (2, "active")],
         )
         self.assertEqual(select(again["records"], "landed_path"), [path])
+        scoped = isolated_inventory(self, self.db, "project")
+        (plan,) = select(scoped, "landing_plan")
+        self.assertEqual(plan["receipt_id"], path["receipt_id"])
+        (link,) = select(scoped, "dependency")
+        self.assertEqual(link["id"], dependency["id"])
 
     def test_exact_file_claims_are_narrow_and_bad_git_reads_are_not_deletions(self):
         for data, mode, expected in (
@@ -470,6 +477,18 @@ class LandingReviewTests(unittest.TestCase):
         ):
             self.review()
         self.assertNotIn("private", str(exc.exception))
+        with self.subTest(failure="unclassified"):
+            self.assertIn("tree limits", str(exc.exception))
+            self.assertIn("only transient", str(exc.exception))
+
+        with (
+            patch("magic_glass_box.recovery_review.MAX_TREE_BYTES", 10),
+            self.assertRaisesRegex(
+                ConflictError, "work paths.*Git output limit"
+            ) as limited,
+        ):
+            self.review()
+        self.assertNotIn("retry", str(limited.exception).lower())
 
         def missing_tip(git, args, **kwargs):
             if "show-ref" in args:
@@ -498,6 +517,9 @@ class InventoryTests(unittest.TestCase):
         db = t.database
         (action,) = db.enqueue_supervisor_actions()
         rows = isolated_inventory(self, db, "box-project")
+        # A scheduled run need not have any reminder. No placeholder may
+        # consume its own record or change the review digest.
+        self.assertEqual(select(rows, "escalation"), [])
         (pending,) = select(rows, "supervisor_action")
         self.assertEqual(pending["id"], action["id"])
         self.assertEqual(pending["run_id"], run["id"])
@@ -509,7 +531,12 @@ class InventoryTests(unittest.TestCase):
 
         t = self.fixture(SupervisionDatabaseTests)
         claimed, _ = t.create_claimed_escalation()
+        t.create_run()  # A second run has no escalations.
         rows = isolated_inventory(self, t.database, "box-project")
+        self.assertCountEqual(
+            [r["id"] for r in select(rows, "escalation")],
+            [r["id"] for r in t.database.list_supervisor_escalations()],
+        )
         view = review_page("a" * 64, rows, {}, "first")
         notice = next(
             r for r in select(view["records"], "escalation") if r["id"] == claimed["id"]
@@ -629,6 +656,107 @@ class InventoryTests(unittest.TestCase):
                     {thread["id"] for thread in select(rows, "thread")},
                 )
 
+    def test_discovery_outcome_is_confined_to_the_original_execution(self):
+        from tests.test_discovery_execution import DiscoveryExecutionStorageTests
+
+        t = self.fixture(DiscoveryExecutionStorageTests)
+        done = t.complete_discovery()
+        rows = isolated_inventory(self, t.database, "discovery-project")
+        (outcome,) = select(rows, "discovery_ruling")
+        self.assertEqual(outcome["execution_id"], done["id"])
+        self.assertEqual(outcome["disposition"], "GO")
+
+    def test_manual_wake_retains_its_project_role_and_execution(self):
+        from tests.test_workflow_policy import WorkflowPolicyStorageTests
+
+        t = self.fixture(WorkflowPolicyStorageTests)
+        t.activate()
+        item = t.create_work_item("manual-wake")
+        execution = t.start_activated(
+            item, expected_activation_version=1, idempotency_key="manual-wake"
+        )
+        run = t.create_producer_run(execution, item)
+        rows = isolated_inventory(self, t.database, "policy-project")
+        (wake,) = select(rows, "manual_wake")
+        self.assertEqual(wake["execution_id"], execution["id"])
+        self.assertEqual(wake["run_id"], run["id"])
+        self.assertEqual(wake["state"], "requested")
+
+    def test_quota_retry_and_dispatch_slots_never_cross_projects(self):
+        from magic_glass_box.provider import ProviderRateLimitError
+        from tests.test_inference_dispatch_service import InferenceDispatchServiceTests
+        from tests.test_provider_service import ProviderServiceTests
+
+        t = self.fixture(InferenceDispatchServiceTests)
+        run = t.create_run()
+        t.client.outcome = "failed"
+        t.client.error_code = "rate_limit_exceeded"
+        t.client.provider_status = 429
+        t.client.retry_after_seconds = 30
+        with self.assertRaises(ProviderRateLimitError):
+            t.control.invoke_provider(
+                run["id"], grant_name="example-main", request={"input": "one"}
+            )
+        rows = isolated_inventory(self, t.database, "box-project")
+        (recovery,) = select(rows, "provider_recovery")
+        self.assertEqual(recovery["run_id"], run["id"])
+        self.assertEqual(recovery["state"], "active")
+        self.assertEqual(recovery["invocation_id"], select(rows, "invocation")[0]["id"])
+
+        p = self.fixture(ProviderServiceTests)
+        booked = p.create_run()
+        slot = p.database.reserve_provider_dispatch(
+            booked["id"],
+            "example-main",
+            expected_grant_id=p.grant["id"],
+            lease_seconds=30,
+        )
+        reserved = isolated_inventory(self, p.database, "box-project")
+        (held,) = select(reserved, "provider_reservation")
+        self.assertEqual(held["id"], slot["id"])
+        self.assertEqual(held["run_id"], booked["id"])
+
+    def test_failed_producer_ruling_requires_its_own_project(self):
+        from tests.test_workflow_director import WorkflowDirectorTests
+
+        t = self.fixture(WorkflowDirectorTests)
+        execution = t.execution
+        t.director().advance(execution["id"], expected_version=execution["version"])
+        producer = t.database.find_workflow_run(execution["id"], 0, "producer")
+        t.finish_run(
+            producer,
+            source_revision=producer["source_revision"],
+            before="base\n",
+            after="partial\n",
+            exit_code=17,
+        )
+        self.assertTrue(
+            t.director().advance(execution["id"], expected_version=execution["version"])
+        )
+        rows = isolated_inventory(self, t.database, "workflow-project")
+        (ruling,) = select(rows, "workflow_ruling")
+        self.assertEqual(ruling["execution_id"], execution["id"])
+        self.assertEqual(ruling["state"], "open")
+        self.assertEqual(ruling["ruling_kind"], "producer_failed")
+
+    def test_target_hold_survives_a_pending_provider_landing(self):
+        from tests.test_workflow_director import WorkflowDirectorTests
+
+        t = self.fixture(WorkflowDirectorTests)
+        waiting, _, _ = t.issue_activated_provider_landing(external_id="review-hold")
+        hold = t.control.place_integration_target_hold(
+            waiting["id"],
+            expected_execution_version=waiting["version"],
+            reason_summary="Regression before dispatch.",
+            placed_by_handle="operator",
+            idempotency_key="review-hold",
+        )
+        rows = isolated_inventory(self, t.database, "workflow-project")
+        (entry,) = select(rows, "target_hold")
+        self.assertEqual(entry["id"], hold["id"])
+        self.assertEqual(entry["state"], "open")
+        self.assertEqual(entry["workflow_execution_id"], waiting["id"])
+
     def test_uncertain_bound_effect_survives_unbinding_without_payloads(self):
         t = self.fixture(bindings.ProjectCapabilityBindingTests)
         db = t.database
@@ -728,7 +856,17 @@ class InventoryTests(unittest.TestCase):
             declaration=t.deferred_declaration(),
             declared_by_handle="operator",
         )
+        ready = t.database.get_workflow_execution(waiting["id"])
+        self.assertTrue(
+            t.director().advance(ready["id"], expected_version=ready["version"])
+        )
+        waiting = t.database.get_workflow_execution(waiting["id"])
         rows = isolated_inventory(self, t.database, "workflow-project")
+        (completed,) = select(rows, "completion")
+        self.assertEqual(completed["execution_id"], waiting["id"])
+        (review,) = select(rows, "maintainer_review")
+        self.assertEqual(review["decision"], "approved")
+        self.assertEqual(review["policy_id"], completed["policy_id"])
         workflow = next(r for r in select(rows, "workflow") if r["id"] == waiting["id"])
         self.assertEqual(workflow["state"], waiting["state"])
         self.assertEqual(workflow["stage"], waiting["stage"])
@@ -989,7 +1127,9 @@ class PathEvidenceTests(unittest.TestCase):
             reads.append(args[2])
             return blobs[args[2]]
 
-        seen = replacement_paths(read, "1" * 64, set(paths))
+        # Reaching a read limit does not erase later observations.
+        seen = replacement_paths(read, "1" * 64, {*paths, "z-missing"})
+        self.assertIsNone(seen["z-missing"])
         self.assertEqual(reads, list(blobs)[:-1])
         self.assertIn("sha256", seen[paths[-2]])
         self.assertEqual(seen[paths[-1]]["unavailable"], "over_budget")

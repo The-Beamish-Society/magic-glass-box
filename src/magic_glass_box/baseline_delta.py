@@ -370,11 +370,18 @@ def recovery_evidence(
             evidence = {"evidence_gap": gap, "proposed_metadata": metadata}
             if work_paths:
                 reason = (
-                    "cannot verify replacement work paths, check the source and retry"
+                    "cannot verify replacement work paths, check the source "
+                    "and tree limits. Retry only transient failures"
                 )
-                evidence["replacement_paths"] = replacement_paths(
-                    read, proposed.tree, work_paths
-                )
+                try:
+                    evidence["replacement_paths"] = replacement_paths(
+                        read, proposed.tree, work_paths
+                    )
+                except GitOutputLimitError:
+                    raise ConflictError(
+                        "replacement work paths exceeded a Git output limit, "
+                        "check the mirror and escalate to the project owner"
+                    ) from None
             reason = "branch unavailable, check the ref and observe again"
             _confirm_tip(read, ref, proposed.head)
             return evidence
