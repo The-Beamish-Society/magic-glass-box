@@ -117,6 +117,13 @@ after complete cache loss. A reconstructed head and tree must exactly match the
 ledger before the command returns. Idempotent `candidate create` retries use the
 same inspect-first path.
 
+After baseline admission, `candidate show` and retries also report
+[comparison capacity](baseline-observations.md#plan-for-a-large-comparison)
+from the private cache. If the admitted tree is missing, the advisory is
+`unavailable`. These reads never fetch a commit just for the advisory.
+Initial creation, refold and successful landing issuance may restore the
+exact admitted commit from the local source to measure the net change.
+
 Inspection is targeted: it checks the named ref, exact raw commit, parent,
 tree, provenance message, base commit, and tree object. It does not run
 whole-repository `git fsck --strict` on every read. The cache has no independent

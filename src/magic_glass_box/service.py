@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import secrets
 import stat
@@ -21,12 +22,15 @@ from .advisory import (
     AdvisoryReport,
 )
 from .baseline import GitBaselineObserver
+from .baseline_delta import measure_trees
+from .baseline_pages import capacity
 from .candidate_recovery import ensure_candidate_revision
 from .candidates import (
     CANDIDATE_SCHEMA_VERSION,
     CandidateError,
     CandidateManifest,
     GitCandidateStore,
+    default_candidate_root,
 )
 from .credentials import (
     CredentialResolver,
@@ -131,6 +135,7 @@ from .workflow_closeout import WorkflowCloseoutDeclaration
 from .workflow_policy import WorkflowActivationSpec, WorkflowPolicySpec
 from .workflow_scope import WorkflowScopeReview
 from .workflows import WorkflowConfigurationSpec
+from .workspace import GitSnapshotter
 
 if TYPE_CHECKING:
     from .executor import DockerExecutor
@@ -264,6 +269,49 @@ class ControlPlane:
             client_factory=self.client_factory,
         ).snapshot(history_limit=history_limit, refresh_krab=refresh_krab)
 
+    def _candidate_capacity(
+        self,
+        manifest: CandidateManifest | FoldManifest,
+        store: GitCandidateStore | None,
+        source: str | None,
+    ) -> dict[str, Any]:
+        """Keep the point-in-time advisory separate from immutable manifests."""
+        anchor = self.database.baseline_anchor(manifest.project_id)
+        if anchor is None:
+            return {}
+        proposed = {"head": manifest.head_revision, "tree": manifest.tree_revision}
+        try:
+            if store is None:
+                store = GitCandidateStore(default_candidate_root(self.database.path))
+            repository = store.comparison_repository(
+                manifest.project_id,
+                manifest.object_format,
+                admitted_head=anchor["head"],
+                source=source,
+            )
+            usage = measure_trees(
+                GitSnapshotter(binary=store.binary, timeout=store.timeout),
+                repository,
+                anchor,
+                proposed,
+            )
+        except (CandidateError, OSError):
+            usage = {
+                "basis": "incomplete",
+                "status": "unavailable",
+                "admitted": anchor,
+                "proposed": proposed,
+            }
+        if usage["status"] != "fits":
+            logging.getLogger(__name__).warning(
+                "baseline comparison project=%s admitted=%s proposed=%s status=%s",
+                manifest.project_id,
+                anchor["head"],
+                manifest.head_revision,
+                usage["status"],
+            )
+        return {"comparison_capacity": usage}
+
     def create_candidate(
         self,
         attempt_id: str,
@@ -293,7 +341,9 @@ class ControlPlane:
                 pass
             else:
                 candidate_store.bind_candidate_identity(existing["id"], recorded)
-                return existing
+                return existing | self._candidate_capacity(
+                    recorded, candidate_store, None
+                )
         repository_path = source["repository_path"]
         if repository_path is None:
             raise ConflictError("candidate project has no repository path")
@@ -373,10 +423,12 @@ class ControlPlane:
                     "candidate materialization does not match durable record"
                 )
             candidate_store.bind_candidate_identity(existing["id"], manifest)
-            return existing
+            return existing | self._candidate_capacity(manifest, candidate_store, None)
         created = self.database.create_candidate(manifest, created_by=creator["id"])
         candidate_store.bind_candidate_identity(created["id"], manifest)
-        return created
+        return created | self._candidate_capacity(
+            manifest, candidate_store, repository_path
+        )
 
     def get_candidate(
         self,
@@ -400,7 +452,7 @@ class ControlPlane:
             Path(repository_path),
         )
         candidate_store.bind_candidate_identity(candidate["id"], manifest)
-        return candidate
+        return candidate | self._candidate_capacity(manifest, candidate_store, None)
 
     def list_candidates(
         self,
@@ -574,11 +626,14 @@ class ControlPlane:
             generation=self.database.next_integration_fold_generation(queue_item_id),
             materialized=materialized,
         )
-        return self.database.record_integration_fold(
+        result = self.database.record_integration_fold(
             queue_item_id,
             manifest,
             expected_version=expected_version,
             created_by=creator["id"],
+        )
+        return result | self._candidate_capacity(
+            manifest, candidate_store, repository_path
         )
 
     def activate_integration_fold(
@@ -672,7 +727,7 @@ class ControlPlane:
             manifest,
             Path(repository_path),
         )
-        return self.database.issue_landing_plan(
+        result = self.database.issue_landing_plan(
             queue_item_id,
             owner_id=owner_id,
             expected_version=expected_version,
@@ -683,6 +738,9 @@ class ControlPlane:
             issued_by=issuer["id"],
             workflow_execution_id=workflow_execution_id,
             workflow_execution_version=workflow_execution_version,
+        )
+        return result | self._candidate_capacity(
+            manifest, candidate_store, repository_path
         )
 
     def record_landing_receipt(
@@ -703,12 +761,13 @@ class ControlPlane:
         resource_id: str,
         merge_method: str,
         issued_by_handle: str,
+        candidate_store: GitCandidateStore | None = None,
         workflow_execution_id: str | None = None,
         workflow_execution_version: int | None = None,
     ) -> dict[str, Any]:
         issuer = self.database.get_user(issued_by_handle)
         queue = self.database.get_integration_queue_item(queue_item_id)
-        return self.database.issue_provider_landing(
+        result = self.database.issue_provider_landing(
             queue_item_id,
             owner_id=owner_id,
             expected_version=expected_version,
@@ -721,6 +780,14 @@ class ControlPlane:
             issued_by=issuer["id"],
             workflow_execution_id=workflow_execution_id,
             workflow_execution_version=workflow_execution_version,
+        )
+        # Issuance checks authority, version and workflow binding. Only a
+        # successful issue may cause a cache fill. Dispatch is a separate step.
+        revision = self.database.get_gate_revision(queue["current_policy_id"])
+        return result | self._candidate_capacity(
+            CandidateManifest.from_mapping(revision["manifest"]),
+            candidate_store,
+            revision["repository_path"],
         )
 
     def get_provider_landing(self, provider_landing_id: str) -> dict[str, Any]:
@@ -2125,14 +2192,30 @@ class ControlPlane:
             project_key, observer=GitBaselineObserver(source), baseline=baseline
         )
 
+    def estimate_baseline_capacity(
+        self, project_key: str, *, paths: int, raw_bytes: int
+    ) -> dict[str, Any]:
+        project_id = self.database.get_project(project_key)["id"]
+        return capacity(paths, raw_bytes) | {
+            "basis": "estimate",
+            "admitted": self.database.baseline_anchor(project_id),
+        }
+
     def preview_baseline(
-        self, project_key: str, *, source: Path, observation: int, recorded_by: str
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        observation: int,
+        recorded_by: str,
+        page: str | None = None,
     ) -> dict[str, Any]:
         return self.database.review_project_baseline(
             project_key,
             observer=GitBaselineObserver(source),
             observation=observation,
             recorded_by=recorded_by,
+            page=page,
         )
 
     def decide_baseline(
@@ -2144,6 +2227,7 @@ class ControlPlane:
         recorded_by: str,
         decision: str,
         preview_sha256: str,
+        page: str | None = None,
     ) -> dict[str, Any]:
         if decision is None:
             raise ValidationError("a baseline decision is required")
@@ -2154,6 +2238,7 @@ class ControlPlane:
             recorded_by=recorded_by,
             decision=decision,
             preview_sha256=preview_sha256,
+            page=page,
         )
 
     def revise_project_context(

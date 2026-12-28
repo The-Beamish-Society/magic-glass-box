@@ -894,7 +894,10 @@ class CLITests(unittest.TestCase):
                         "compare a bare Git branch with an exact commit",
                     ),
                     ("observations", "list recorded branch observations, newest first"),
-                    ("baseline", "show the admitted baseline and 20 latest decisions"),
+                    (
+                        "baseline",
+                        "show baseline history, saved pages or capacity estimates",
+                    ),
                     (
                         "baseline-authority",
                         "inspect or change a user's baseline authority",
@@ -3306,7 +3309,7 @@ class CLITests(unittest.TestCase):
             "project": {
                 "observe": "compare a bare Git branch with an exact commit",
                 "observations": "list recorded branch observations, newest first",
-                "baseline": "show the admitted baseline and 20 latest decisions",
+                "baseline": "show baseline history, saved pages or capacity estimates",
                 "baseline-authority": "inspect or change a user's baseline authority",
                 "baseline-preview": "compare an observation with the admitted baseline",
                 "baseline-decide": "admit or decline an exact baseline preview",

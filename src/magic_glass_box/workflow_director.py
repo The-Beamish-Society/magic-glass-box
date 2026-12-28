@@ -645,6 +645,7 @@ class WorkflowDirector:
                 return False
             self.control.issue_provider_landing(
                 landing["queue_item_id"],
+                candidate_store=self.candidate_store,
                 owner_id=owner_id,
                 expected_version=landing["queue_version"],
                 resource_id=target["resource_id"],

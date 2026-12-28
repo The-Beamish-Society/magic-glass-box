@@ -9,6 +9,7 @@ from typing import Any
 
 from ..baseline import GitBaselineObserver, Revision
 from ..baseline_delta import describe_baseline
+from ..baseline_pages import page_number, render_page, validate_cursor
 from ..domain import ValidationError, canonical_json, content_sha256
 from ..git_refs import normalize_branch_ref
 from .baseline import _record as observation_record
@@ -45,9 +46,14 @@ def _authority(
     return dict(row) | {"enabled": bool(row["enabled"])}
 
 
-def _decision(row: sqlite3.Row) -> dict[str, Any]:
+def _decision(row: sqlite3.Row, page: int | None = None) -> dict[str, Any]:
     result = dict(row)
-    result["preview"] = json.loads(result.pop("preview_json"))
+    preview = json.loads(result.pop("preview_json"))
+    if page is not None:
+        preview = render_page(preview, page)
+    elif "pages" in preview["delta"]:
+        preview = render_page(preview, len(preview["delta"]["pages"]))
+    result["preview"] = preview
     return result
 
 
@@ -126,6 +132,30 @@ class BaselineAdmissionStorage:
                 "decisions": [_decision(row) for row in rows],
             }
 
+    def baseline_anchor(self, project_id: str) -> dict[str, str] | None:
+        """Only admitted revisions anchor capacity measurements."""
+        with self._read_snapshot() as connection:
+            self._check_schema_version(connection)
+            admitted = _admitted(connection, project_id)
+            return admitted["preview"]["proposed"] if admitted else None
+
+    def baseline_decision_page(
+        self, project_key: str, sequence: int, page: int
+    ) -> dict[str, Any]:
+        if any(type(n) is not int or not 1 <= n < 2**63 for n in (sequence, page)):
+            raise ValidationError("provide a positive decision sequence and page")
+        project_id = self.get_project(project_key)["id"]
+        with self._read_snapshot() as connection:
+            self._check_schema_version(connection)
+            row = connection.execute(
+                "SELECT * FROM baseline_decisions "
+                "WHERE project_id = ? AND sequence = ?",
+                (project_id, sequence),
+            ).fetchone()
+            if row is None:
+                raise ConflictError("no such baseline decision")
+            return _decision(row, page)
+
     def _baseline_inputs(
         self,
         connection: sqlite3.Connection,
@@ -194,7 +224,9 @@ class BaselineAdmissionStorage:
         recorded_by: str,
         decision: str | None = None,
         preview_sha256: str | None = None,
+        page: str | None = None,
     ) -> dict[str, Any]:
+        validate_cursor(page)
         if type(observation) is not int or not 1 <= observation < 2**63:
             raise ValidationError("observation must be a positive SQLite sequence")
         if decision is not None or preview_sha256 is not None:
@@ -217,11 +249,14 @@ class BaselineAdmissionStorage:
         # on confirmation so disappeared evidence cannot authorize admission.
         prior = inputs["prior"]
         observed = inputs["observation"]
+        if page is not None and prior is None:
+            raise ConflictError("first admission has no comparison to page")
         delta = describe_baseline(
             observer,
             ref=observed["ref"],
             previous=None if prior is None else Revision(**prior["revision"]),
             proposed=Revision(**observed["remote"]),
+            paged=page is not None,
         )
         preview = inputs | {
             "proposed": observed["remote"],
@@ -234,6 +269,12 @@ class BaselineAdmissionStorage:
             },
         }
         preview["preview_sha256"] = content_sha256(canonical_json(preview))
+        if page is not None:
+            view = render_page(preview, page_number(preview, page))
+            if decision is None:
+                return view
+            if view["page"]["next"] is not None:
+                raise ConflictError("finish reviewing all baseline pages first")
         if decision is None:
             return preview
         if preview["preview_sha256"] != preview_sha256:

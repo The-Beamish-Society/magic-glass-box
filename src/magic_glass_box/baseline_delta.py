@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from .baseline import GitBaselineObserver, Revision
+from .baseline_pages import (
+    MAX_CHANGED_PATHS,
+    MAX_DIFF_BYTES,
+    TOTAL_BYTES,
+    ComparisonLimit,
+    partition,
+)
 from .git_refs import normalize_branch_ref
 from .storage.errors import ConflictError
 from .workspace import (
@@ -22,8 +29,6 @@ from .workspace import (
     validate_git_source,
 )
 
-MAX_CHANGED_PATHS = 256
-MAX_DIFF_BYTES = 128 * 1024
 MAX_FACT_BYTES = 512 * 1024
 _ROOT_FILES = ("pyproject.toml", "uv.lock", ".python-version", "Dockerfile")
 _Read = Callable[..., bytes]
@@ -199,12 +204,96 @@ def _paths(raw: bytes, width: int) -> list[dict[str, Any]]:
     return paths
 
 
+def _raw_diff(read: _Read, prior_tree: str, proposed_tree: str, limit: int) -> bytes:
+    return read(
+        "diff-tree",
+        "-r",
+        "--raw",
+        "--no-commit-id",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        "-z",
+        prior_tree,
+        proposed_tree,
+        "--",
+        limit=limit,
+    )
+
+
+def _comparison(
+    read: _Read, previous: Revision, proposed: Revision, *, paged: bool
+) -> dict[str, Any]:
+    width = len(proposed.head)
+    if not paged:
+        raw = _raw_diff(read, previous.tree, proposed.tree, MAX_DIFF_BYTES)
+        return {"paths": _paths(raw, width)}
+    try:
+        raw = _raw_diff(read, previous.tree, proposed.tree, TOTAL_BYTES)
+    except GitOutputLimitError:
+        raise ComparisonLimit from None
+    parts, usage = partition(raw)
+    # Validate every path before returning even the first page.
+    return {"pages": [_paths(part, width) for part in parts], "capacity": usage}
+
+
+def _reader(
+    git: GitSnapshotter, repository: Path, scratch: str, deadline: float
+) -> _Read:
+    env = git._environment(Path(scratch))
+    # Keep the observer's object view for commit resolution. No
+    # comparisons here need grafts or a cached ancestry graph.
+    env["GIT_GRAFT_FILE"] = os.devnull
+
+    def read(*args: str, limit: int = 256) -> bytes:
+        return git._run(
+            [
+                f"--git-dir={repository}",
+                "-c",
+                "core.commitGraph=false",
+                *args,
+            ],
+            environment=env,
+            operation="describe baseline",
+            limit=limit,
+            deadline=deadline,
+        )
+
+    return read
+
+
+def measure_trees(
+    git: GitSnapshotter,
+    repository: Path,
+    admitted: dict[str, str],
+    proposed: dict[str, str],
+) -> dict[str, Any]:
+    """Advisory only. Compare exact trees already in the private candidate cache."""
+    pins = {"admitted": admitted, "proposed": proposed}
+    try:
+        previous = Revision(**admitted)
+        candidate = Revision(**proposed)
+        if len(previous.tree) != len(candidate.tree):
+            raise WorkspaceError("different Git object formats")
+        deadline = time.monotonic() + git.timeout
+        with tempfile.TemporaryDirectory(prefix="mgb-capacity-") as scratch:
+            read = _reader(git, repository, scratch, deadline)
+            usage = _comparison(read, previous, candidate, paged=True)["capacity"]
+        return pins | usage | {"basis": "measured"}
+    except ComparisonLimit:
+        return pins | {"basis": "incomplete", "status": "exceeds_budget"}
+    except (WorkspaceError, OSError, ValueError):
+        return pins | {"basis": "incomplete", "status": "unavailable"}
+
+
 def describe_baseline(
     observer: GitBaselineObserver,
     *,
     ref: str,
     previous: Revision | None,
     proposed: Revision,
+    paged: bool = False,
 ) -> dict[str, Any]:
     """Compare with the last admission, regardless of the observation's pin."""
     ref = normalize_branch_ref(ref, field="ref")
@@ -216,25 +305,7 @@ def describe_baseline(
         deadline = time.monotonic() + git.timeout
         validate_git_source(observer.source, deadline=deadline)
         with tempfile.TemporaryDirectory(prefix="mgb-delta-") as scratch:
-            env = git._environment(Path(scratch))
-            # Keep the observer's object view for commit resolution. No
-            # comparisons here need grafts or a cached ancestry graph.
-            env["GIT_GRAFT_FILE"] = os.devnull
-
-            def read(*args: str, limit: int = 256) -> bytes:
-                return git._run(
-                    [
-                        f"--git-dir={observer.source}",
-                        "-c",
-                        "core.commitGraph=false",
-                        *args,
-                    ],
-                    environment=env,
-                    operation="describe baseline",
-                    limit=limit,
-                    deadline=deadline,
-                )
-
+            read = _reader(git, observer.source, scratch, deadline)
             # The source path can have been replaced since observation. A
             # checkout or shallow clone cannot stand in for the bare source.
             info = read(
@@ -267,30 +338,13 @@ def describe_baseline(
                     != (pair.tree + "\n").encode()
                 ):
                     raise WorkspaceError("unverified revision")
-            paths = None
+            comparison: dict[str, Any] = {"paths": None}
             before = None
             if previous is not None:
                 reason = (
                     "baseline diff unavailable, verify both trees and changed paths"
                 )
-                paths = _paths(
-                    read(
-                        "diff-tree",
-                        "-r",
-                        "--raw",
-                        "--no-commit-id",
-                        "--no-abbrev",
-                        "--no-renames",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "-z",
-                        previous.tree,
-                        proposed.tree,
-                        "--",
-                        limit=MAX_DIFF_BYTES,
-                    ),
-                    width,
-                )
+                comparison = _comparison(read, previous, proposed, paged=paged)
                 reason = (
                     "prior admission metadata unavailable, verify the admitted objects"
                 )
@@ -307,9 +361,13 @@ def describe_baseline(
             return {
                 "before": before,
                 "after": after,
-                "paths": paths,
+                **comparison,
                 "runtime": "unmeasured",
             }
+    except ComparisonLimit:
+        raise ConflictError(
+            "baseline comparison exceeds the aggregate review budget"
+        ) from None
     except _PathLimitError:
         raise ConflictError("baseline change exceeds the path limit") from None
     except GitOutputLimitError:

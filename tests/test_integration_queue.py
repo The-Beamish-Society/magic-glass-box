@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from magic_glass_box.candidates import (
     CANDIDATE_SCHEMA_VERSION,
+    CandidateError,
     CandidateManifest,
     GitCandidateStore,
     MaterializedCandidate,
@@ -2985,6 +2986,26 @@ class IntegrationGoldenPathTests(unittest.TestCase):
             self.root / "candidates", binary=self.git_binary
         )
         self.control = ControlPlane(self.database)
+        self.database.set_baseline_authority(
+            "project",
+            user_handle="operator",
+            enabled=True,
+            changed_by="operator",
+            expected_version=0,
+        )
+        observed = self.control.observe_project(
+            "project", source=self.remote, baseline=self.base
+        )
+        args = dict(
+            source=self.remote, observation=observed["sequence"], recorded_by="operator"
+        )
+        preview = self.control.preview_baseline("project", **args)
+        self.control.decide_baseline(
+            "project",
+            **args,
+            decision="admit",
+            preview_sha256=preview["preview_sha256"],
+        )
         self.item_a, self.candidate_a = self._candidate("a", "landed-a\n", "4")
         self.item_b, self.candidate_b = self._candidate("b", "landed-b\n", "5")
 
@@ -3125,6 +3146,12 @@ class IntegrationGoldenPathTests(unittest.TestCase):
             candidate_store=self.candidates,
         )
         plan = LandingPlan.from_mapping(issued["plan"])
+        capacity = issued["comparison_capacity"]
+        self.assertEqual(capacity["admitted"]["head"], self.base)
+        self.assertEqual(capacity["proposed"]["head"], plan.head_revision)
+        self.assertEqual(
+            capacity["paths"], 1 if plan.expected_base_revision == self.base else 2
+        )
         for command in plan.commands:
             subprocess.run(  # noqa: S603 - exact argv emitted by tested code
                 command,
@@ -3146,7 +3173,155 @@ class IntegrationGoldenPathTests(unittest.TestCase):
         )
         return plan, receipt
 
+    def test_refused_provider_landing_never_opens_the_comparison_cache(self) -> None:
+        queue = self.control.enqueue_integration(
+            self._policy(self.candidate_a)["id"], created_by_handle="operator"
+        )
+        args = dict(
+            owner_id="test",
+            resource_id="demo",
+            merge_method="merge",
+            expected_version=queue["version"],
+            issued_by_handle="operator",
+            candidate_store=self.candidates,
+        )
+        for changes, error in (
+            ({"expected_version": queue["version"] + 1}, ConcurrentUpdateError),
+            ({"workflow_execution_id": "unpaired"}, ValidationError),
+        ):
+            with (
+                self.subTest(changes=changes),
+                patch.object(
+                    self.candidates,
+                    "comparison_repository",
+                    wraps=self.candidates.comparison_repository,
+                ) as lookup,
+            ):
+                with self.assertRaises(error):
+                    self.control.issue_provider_landing(queue["id"], **(args | changes))
+                lookup.assert_not_called()
+        with closing(sqlite3.connect(self.database.path)) as conn:
+            conn.execute("UPDATE users SET active = 0 WHERE id = ?", (self.user["id"],))
+            conn.commit()
+        with patch.object(
+            self.candidates,
+            "comparison_repository",
+            wraps=self.candidates.comparison_repository,
+        ) as lookup:
+            with self.assertRaisesRegex(ConflictError, "inactive"):
+                self.control.issue_provider_landing(queue["id"], **args)
+            lookup.assert_not_called()
+
+    def test_cached_candidate_retries_do_not_fetch_a_missing_admission(self) -> None:
+        previous = {"head": "1" * 40, "tree": "2" * 40}
+        stores = dict(result_store=self.results, candidate_store=self.candidates)
+        with (
+            patch.object(self.database, "baseline_anchor", return_value=previous),
+            patch.object(
+                self.candidates,
+                "_source_repository",
+                wraps=self.candidates._source_repository,
+            ) as read,
+            self.assertLogs("magic_glass_box.service", "WARNING"),
+        ):
+            shown = self.control.get_candidate(self.candidate_a["id"], **stores)
+            retried = self.control.create_candidate(
+                self.candidate_a["manifest"]["attempt_id"],
+                created_by_handle="operator",
+                **stores,
+            )
+        read.assert_not_called()
+        self.assertEqual(shown, retried)
+        self.assertEqual(shown["manifest"], self.candidate_a["manifest"])
+        self.assertEqual(shown["comparison_capacity"]["status"], "unavailable")
+
+    def test_comparison_cache_checks_exact_commit_and_format_before_fetch(self) -> None:
+        store = self.candidates
+        project = self.project["id"]
+        fmt = self.candidate_a["manifest"]["object_format"]
+        with patch.object(
+            store, "_new_operation", side_effect=AssertionError("unexpected Git setup")
+        ) as operation:
+            for head in ("-" * 40, "a" * 64):
+                with self.assertRaisesRegex(
+                    CandidateError, "incompatible comparison base"
+                ):
+                    store.comparison_repository(
+                        project, fmt, admitted_head=head, source=None
+                    )
+            operation.assert_not_called()
+        missing = "1" * 40
+        with patch.object(store, "_ensure_base") as fetch:
+            with self.assertRaisesRegex(CandidateError, "admitted base is unavailable"):
+                store.comparison_repository(
+                    project, fmt, admitted_head=missing, source=None
+                )
+            for identity in ((fmt, self.base), ("sha256", missing)):
+                with (
+                    patch.object(store, "_source_identity", return_value=identity),
+                    self.assertRaisesRegex(
+                        CandidateError, "incompatible comparison source"
+                    ),
+                ):
+                    store.comparison_repository(
+                        project, fmt, admitted_head=missing, source=str(self.repository)
+                    )
+            fetch.assert_not_called()
+
+    def test_provider_issue_and_cached_read_keep_capacity_advisory(self) -> None:
+        candidate = self.control.get_candidate(
+            self.candidate_a["id"],
+            result_store=self.results,
+            candidate_store=self.candidates,
+        )
+        self.assertEqual(candidate, self.candidate_a)
+        queue = self.control.enqueue_integration(
+            self._policy(candidate)["id"], created_by_handle="operator"
+        )
+        args = dict(
+            owner_id="test",
+            resource_id="demo",
+            merge_method="merge",
+            expected_version=queue["version"],
+            issued_by_handle="operator",
+            candidate_store=self.candidates,
+        )
+        with patch.object(
+            self.database, "issue_provider_landing", return_value={"id": "draft"}
+        ) as issue:
+            measured = self.control.issue_provider_landing(queue["id"], **args)
+            self.assertEqual(
+                measured["comparison_capacity"], candidate["comparison_capacity"]
+            )
+            original = issue.call_args
+            self.assertNotIn("comparison_capacity", original.kwargs)
+            with (
+                patch.object(
+                    self.candidates,
+                    "comparison_repository",
+                    side_effect=OSError("private"),
+                ),
+                self.assertLogs("magic_glass_box.service", "WARNING") as log,
+            ):
+                unavailable = self.control.issue_provider_landing(queue["id"], **args)
+            self.assertEqual(issue.call_count, 2)
+            self.assertEqual(issue.call_args, original)
+            self.assertEqual(unavailable["id"], "draft")
+            advisory = unavailable["comparison_capacity"]
+            self.assertEqual(advisory["status"], "unavailable")
+            self.assertEqual(advisory["basis"], "incomplete")
+            self.assertNotIn("remaining_paths", advisory)
+            self.assertIn("status=unavailable", log.output[0])
+            self.assertNotIn("private", str(unavailable) + str(log.output))
+
     def test_two_candidates_land_in_order_through_real_force_with_lease(self) -> None:
+        for candidate in (self.candidate_a, self.candidate_b):
+            measured = candidate["comparison_capacity"]
+            self.assertEqual(measured["basis"], "measured")
+            self.assertEqual(measured["admitted"]["head"], self.base)
+            self.assertEqual(measured["paths"], 1)
+            self.assertEqual(measured["remaining_paths"], 255)
+            self.assertNotIn("comparison_capacity", candidate["manifest"])
         policy_a = self._policy(self.candidate_a)
         policy_b = self._policy(self.candidate_b)
         self.control.add_landing_dependency(
@@ -3210,6 +3385,12 @@ class IntegrationGoldenPathTests(unittest.TestCase):
             candidate_store=self.candidates,
         )
         self.assertEqual(replayed_fold_b, fold_b)
+        self.assertEqual(fold_b["comparison_capacity"]["paths"], 2)
+        self.assertEqual(fold_b["comparison_capacity"]["admitted"]["head"], self.base)
+        self.assertEqual(
+            fold_b["comparison_capacity"]["proposed"]["tree"],
+            fold_b["manifest"]["tree_revision"],
+        )
         policy_b_folded = self._policy(self.candidate_b, fold=fold_b)
         ready_b = self.control.activate_integration_fold(
             stale_b["id"],
