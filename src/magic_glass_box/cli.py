@@ -655,6 +655,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     recovery.add_argument("--generation", type=int, required=True)
     recovery.add_argument(
+        "--work-page",
+        help="review work against replacement (first or next page token)",
+    )
+    recovery.add_argument(
         "--reason", required=True, help="why recovery is under consideration"
     )
     recovery.add_argument(
@@ -2230,6 +2234,7 @@ def _dispatch(
         if args.project_command == "recovery-preview":
             return control.preview_project_recovery(
                 args.project_key,
+                work_page=args.work_page,
                 source=args.source,
                 observation=args.observation,
                 generation=args.generation,

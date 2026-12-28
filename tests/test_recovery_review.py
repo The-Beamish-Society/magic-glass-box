@@ -1,0 +1,751 @@
+"""Read-only reconciliation of lost-history replacements."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import unittest
+from contextlib import closing
+from unittest.mock import patch
+
+from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
+from magic_glass_box.domain import (
+    InteractionKind,
+    ValidationError,
+    WorkItemEnvelope,
+    canonical_json,
+)
+from magic_glass_box.service import ControlPlane
+from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+from tests import test_integration_queue as integration
+from tests import test_project_capability_bindings as bindings
+from tests import test_work_memory as memory
+from tests.test_project_recovery import RecoveryFixture
+
+
+def select(rows, kind):
+    return [r for r in rows if r["kind"] == kind]
+
+
+def inventory(database, project_id):
+    from magic_glass_box.storage.recovery_records import work_records
+
+    with database._read_snapshot() as connection:
+        return work_records(connection, project_id)
+
+
+def dump(database):
+    with closing(sqlite3.connect(database.path)) as connection:
+        return list(connection.iterdump())
+
+
+class ReviewTests(RecoveryFixture):
+    def setUp(self):
+        super().setUp()
+        self.admit()
+        self.advance()
+        self.lose_commit()
+
+    def item(self, n, project="sample"):
+        return self.db.import_work_item(
+            project_key=project,
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": "manual",
+                    "external_id": f"recovery-{n}",
+                    "title": f"Restore item {n}",
+                    "brief": "Do not echo this brief",
+                    "source_updated_at": "2026-10-15T00:00:00Z",
+                }
+            ),
+            imported_by=self.user,
+        )
+
+    def test_optional_cli_page_binds_preflight_and_separates_history_from_authority(
+        self,
+    ):
+        self.grant()
+        item = self.item(1)
+        before = dump(self.db)
+        preflight = self.preview()
+        self.assertNotIn("review", preflight)
+        view = self.preview(work_page="first")
+        section = view.pop("review")
+        self.assertEqual(preflight, view)
+        self.assertTrue(view["effects"]["review_only"])
+        self.assertEqual(section["page"], {"number": 1, "count": 1, "next": None})
+        self.assertEqual(
+            section["path_counts"], {"confirmed": 0, "contradicted": 0, "unknown": 0}
+        )
+        self.assertEqual(section["attention"]["open_work"], 1)
+        rows = section["records"]
+        self.assertEqual(section["record_count"], len(rows))
+        (charter,) = select(rows, "charter")
+        self.assertEqual(charter["purpose"], "Read only")
+        self.assertEqual(charter["id"], self.current["context_version_id"])
+        self.assertEqual(select(rows, "baseline_decision")[0]["decision"], "admit")
+        self.assertEqual(
+            select(rows, "item_version")[0]["untrusted_title"], "Restore item 1"
+        )
+        (thread,) = select(rows, "thread")
+        self.assertEqual(thread["work_item_id"], item["id"])
+        self.assertEqual(thread["disposition"], "unknown")
+        self.assertNotIn("Do not echo", json.dumps(section))
+        self.assertNotIn(str(self.root), json.dumps(section))
+        self.assertNotEqual(
+            section["reconciliation_sha256"], preflight["recovery_preview_sha256"]
+        )
+        self.assertEqual(len(section["reconciliation_sha256"]), 64)
+        cli = self.command(
+            "recovery-preview",
+            "--source",
+            str(self.source),
+            "--observation",
+            str(self.current["sequence"]),
+            "--generation",
+            "1",
+            "--recorded-by",
+            "operator",
+            "--reason",
+            view["reason"],
+            "--restoration-attempts",
+            view["restoration_attempts"],
+            "--work-page",
+            "first",
+        )
+        self.assertEqual(cli, preflight | {"review": section})
+        self.assertEqual(before, dump(self.db))
+
+    def test_recheck_permission_and_reject_bad_cursor_before_git(self):
+        with patch.object(GitSnapshotter, "_run") as git:
+            with self.assertRaisesRegex(ConflictError, "recovery authority"):
+                self.preview(work_page="first")
+            self.grant()
+            for page in ("", "0", "A" * 64, "first\n", True):
+                with self.subTest(page=page), self.assertRaises(ValidationError):
+                    self.preview(work_page=page)
+            git.assert_not_called()
+        with self.assertRaises(ConcurrentUpdateError):
+            self.preview(work_page="a" * 64)
+
+    def test_paging_replays_after_restart_and_rejects_stale_full_inventory(self):
+        self.grant()
+        self.register("other", "2")
+        ids = [self.item(i)["id"] for i in range(22)]
+        first = self.preview(work_page="first")["review"]
+        cursor = first["page"]["next"]
+        self.assertIsNotNone(cursor)
+        self.assertNotIn("reconciliation_sha256", first)
+        self.item(999, "other")
+        self.service = ControlPlane(Database(self.db.path))
+        self.assertEqual(self.preview(work_page="first")["review"], first)
+        rows = list(first["records"])
+        page = first
+        for n in range(2, first["page"]["count"] + 1):
+            page = self.preview(work_page=page["page"]["next"])["review"]
+            self.assertEqual(page["page"]["number"], n)
+            rows.extend(page["records"])
+        self.assertIsNone(page["page"]["next"])
+        self.assertEqual(page["record_count"], len(rows))
+        self.assertCountEqual([r["work_item_id"] for r in select(rows, "thread")], ids)
+        self.assertNotIn("item 999", json.dumps(rows))
+        self.assertEqual(len(page["reconciliation_sha256"]), 64)
+        for args in (
+            {"reason": "Updated"},
+            {"restoration_attempts": "New restore attempt"},
+        ):
+            with self.assertRaises(ConcurrentUpdateError):
+                self.preview(work_page=cursor, **args)
+        self.item(23)
+        with self.assertRaises(ConcurrentUpdateError):
+            self.preview(work_page=cursor)
+        self.assertNotEqual(
+            self.preview(work_page="first")["review"]["page"]["next"], cursor
+        )
+
+    def test_change_during_git_requires_fresh_review(self):
+        self.grant()
+        original = GitSnapshotter._run
+
+        def read(git, args, **kwargs):
+            if "show-ref" in args:
+                self.item(2)
+            return original(git, args, **kwargs)
+
+        with (
+            patch.object(GitSnapshotter, "_run", read),
+            self.assertRaises(ConcurrentUpdateError),
+        ):
+            self.preview(work_page="first")
+        self.assertEqual(
+            self.preview(work_page="first")["review"]["attention"]["open_work"], 1
+        )
+
+    def test_inventory_limits_fail_before_git_without_affecting_preflight(self):
+        from magic_glass_box.storage import recovery_records
+
+        self.grant()
+        self.item(1)
+        with patch.object(GitSnapshotter, "_run") as git:
+            for limit in ("MAX_BYTES", "MAX_RECORDS"):
+                with (
+                    self.subTest(limit=limit),
+                    patch.object(recovery_records, limit, 1),
+                    self.assertRaisesRegex(ConflictError, "review limit"),
+                ):
+                    self.preview(work_page="first")
+            git.assert_not_called()
+        with patch.object(recovery_records, "MAX_RECORDS", 1):
+            self.assertNotIn("review", self.preview())
+
+
+class LandingReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.case = integration.IntegrationGoldenPathTests()
+        self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
+        t = self.case
+        self.db = t.database
+        self.a, self.b = t.item_a["id"], t.item_b["id"]
+        t.control.add_landing_dependency(self.b, self.a, created_by_handle="operator")
+        qa, qb = [
+            t.control.enqueue_integration(
+                t._policy(c)["id"], created_by_handle="operator"
+            )
+            for c in (t.candidate_a, t.candidate_b)
+        ]
+        self.plan, self.receipt = t._execute_and_receipt(qa, owner="supervisor-a")
+        self.assertEqual(
+            t.control.get_integration_queue_item(qb["id"])["state"], "refold_required"
+        )
+        self.db.set_recovery_authority(
+            "project",
+            generation=1,
+            user_handle="operator",
+            enabled=True,
+            expected_version=0,
+            changed_by="operator",
+        )
+        self.repo = RecoveryFixture()
+        self.addCleanup(self.repo.doCleanups)
+        self.repo.setUp()
+
+    def complete_a(self):
+        t = self.case
+        run = self.db.create_run(
+            project_key="project",
+            profile_name="Worker",
+            work_item_id=self.a,
+            requested_by=t.user["id"],
+            source_revision=self.plan.head_revision,
+        )
+        prep = self.db.begin_run_attempt(
+            run["id"],
+            runtime_adapter="command",
+            owner_id="verify",
+            expected_run_version=run["version"],
+        )
+        image = "sha256:" + "8" * 64
+        attempt = self.db.start_run_attempt(
+            prep["id"],
+            owner_id="verify",
+            expected_attempt_version=prep["version"],
+            expected_run_version=prep["run_version"],
+            source_revision=self.plan.head_revision,
+            container_id="8" * 64,
+            container_name="verification",
+            image_id=image,
+        )
+        self.db.append_work_log(
+            run["id"],
+            memory.log_entry("A delivered", kind="outcome"),
+            idempotency_key="outcome-a",
+        )
+        workspace = t.root / "verify"
+        workspace.mkdir()
+        GitSnapshotter(binary=t.git_binary).snapshot(
+            t.remote, self.plan.head_revision, workspace
+        )
+        t.results.stage(attempt["id"], workspace, self.plan.head_revision)
+        captured = t.results.capture(attempt["id"], workspace)
+        self.db.record_attempt_result(attempt["id"], captured.manifest)
+        self.db.complete_run_attempt(
+            attempt["id"],
+            owner_id="verify",
+            expected_attempt_version=attempt["version"],
+            exit_code=0,
+            image_id=image,
+        )
+        thread = self.db.get_work_item(self.a)["work_thread"]
+        t.control.complete_work_item(
+            self.a,
+            completed_by_handle="operator",
+            expected_thread_version=thread["version"],
+        )
+
+    def replace(self, data, mode="100644"):
+        repo = self.repo
+        record = b""
+        if data is not None:
+            blob = repo.git("hash-object", "-w", "--stdin", data=data)
+            record = f"{mode} blob {blob}\ta.txt\n".encode()
+        repo.tree = repo.git("mktree", data=record)
+        tip = repo.commit("replacement")
+        repo.point(tip)
+        self.obs = self.case.control.observe_project(
+            "project", source=repo.source, baseline=tip
+        )
+
+    def review(self, page="first"):
+        return self.case.control.preview_project_recovery(
+            "project",
+            source=self.repo.source,
+            observation=self.obs["sequence"],
+            recorded_by="operator",
+            generation=1,
+            reason="rebuild",
+            restoration_attempts="archive unavailable",
+            work_page=page,
+        )["review"]
+
+    def test_completed_landing_mismatch_and_unsettled_dependent_survive_reopen(self):
+        self.complete_a()
+        self.replace(b"missing!\n")
+        before = dump(self.db)
+        review = self.review()
+        rows = review["records"]
+        self.assertIsNone(review["page"]["next"])
+        self.assertEqual(
+            review["path_counts"], {"confirmed": 0, "contradicted": 1, "unknown": 0}
+        )
+        (path,) = select(rows, "landed_path")
+        self.assertEqual(path["work_item_id"], self.a)
+        self.assertEqual(path["path"], "a.txt")
+        self.assertEqual(path["disposition"], "contradicted")
+        self.assertEqual(
+            path["expected"]["sha256"], hashlib.sha256(b"landed-a\n").hexdigest()
+        )
+        self.assertEqual(
+            path["actual"]["sha256"], hashlib.sha256(b"missing!\n").hexdigest()
+        )
+        self.assertEqual(path["observed_revision"], self.plan.head_revision)
+        self.assertEqual(
+            path["receipt_id"], self.receipt["queue_item"]["landed_receipt_id"]
+        )
+        self.assertEqual(path["assurance"], "operator_attested")
+        self.assertEqual(path["integration_ref"], "refs/heads/main")
+        self.assertEqual(path["attention"], "inspect_paths")
+        self.assertEqual(review["attention"]["inspect_paths"], 1)
+        self.assertEqual(review["attention"]["unfinished_landings"], 1)
+        self.assertIn("historical", review["scope"])
+        self.assertTrue(select(rows, "gate_evidence"))
+        self.assertEqual(
+            path["untrusted_title"],
+            next(
+                r["untrusted_title"]
+                for r in select(rows, "item_version")
+                if r["id"] == path["work_item_version_id"]
+            ),
+        )
+        self.assertNotIn("missing!", json.dumps(rows))
+        self.assertNotIn(str(self.case.root), json.dumps(rows))
+        self.assertEqual(
+            {r["work_item_id"]: r["state"] for r in select(rows, "thread")},
+            {self.a: "completed", self.b: "active"},
+        )
+        self.assertEqual(select(rows, "log")[0]["untrusted_summary"], "A delivered")
+        (dependency,) = select(rows, "dependency")
+        self.assertEqual(dependency["prerequisite_work_item_id"], self.a)
+        self.assertEqual(dependency["dependent_work_item_id"], self.b)
+        self.assertEqual(
+            {r["work_item_id"]: r["state"] for r in select(rows, "queue")},
+            {self.a: "landed", self.b: "refold_required"},
+        )
+        self.assertEqual(review["attention"]["open_work"], 1)
+        self.assertEqual(before, dump(self.db))
+        thread = self.db.get_work_item(self.a)["work_thread"]
+        self.db.reopen_work_item(
+            self.a,
+            reopened_by=self.case.user["id"],
+            expected_thread_version=thread["version"],
+        )
+        again = self.review()
+        self.assertNotEqual(
+            again["reconciliation_sha256"], review["reconciliation_sha256"]
+        )
+        self.assertEqual(
+            sorted(
+                (r["generation"], r["state"])
+                for r in select(again["records"], "thread")
+                if r["work_item_id"] == self.a
+            ),
+            [(1, "completed"), (2, "active")],
+        )
+        self.assertEqual(select(again["records"], "landed_path"), [path])
+
+    def test_exact_file_claims_are_narrow_and_bad_git_reads_are_not_deletions(self):
+        for data, mode, expected in (
+            (b"landed-a\n", "100644", "confirmed"),
+            (b"landed-a\n", "100755", "contradicted"),
+            (None, "100644", "contradicted"),
+        ):
+            with self.subTest(mode=mode, expected=expected):
+                self.replace(data, mode)
+                (row,) = select(self.review()["records"], "landed_path")
+                self.assertEqual(row["disposition"], expected)
+        self.replace(b"landed-a\n")
+        real = GitSnapshotter._run
+
+        def read(git, args, **kwargs):
+            if "blob" in args:
+                raise WorkspaceError("private details")
+            return real(git, args, **kwargs)
+
+        with (
+            patch.object(GitSnapshotter, "_run", read),
+            self.assertRaisesRegex(ConflictError, "work") as exc,
+        ):
+            self.review()
+        self.assertNotIn("private", str(exc.exception))
+
+
+class InventoryTests(unittest.TestCase):
+    def fixture(self, cls):
+        t = cls()
+        self.addCleanup(t.doCleanups)
+        t.setUp()
+        return t
+
+    def test_pending_supervisor_work_stays_attached_to_original_run(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        run = t.create_run(t.automatic_policy())
+        db = t.database
+        (action,) = db.enqueue_supervisor_actions()
+        rows = inventory(db, db.get_project("box-project")["id"])
+        (pending,) = select(rows, "supervisor_action")
+        self.assertEqual(pending["id"], action["id"])
+        self.assertEqual(pending["run_id"], run["id"])
+        self.assertEqual(pending["state"], "pending")
+
+    def test_checkpoint_does_not_hide_later_work_or_open_questions(self):
+        t = self.fixture(memory.WorkMemoryDatabaseTests)
+        db = t.database
+        run, _ = t.running_run("Coordinator", session_id="ses_" + "3" * 32)
+        rid = run["id"]
+        db.append_work_log(
+            rid, memory.log_entry("first", kind="decision"), idempotency_key="first-log"
+        )
+        db.create_work_memory_checkpoint(
+            rid,
+            memory.checkpoint(),
+            through_sequence=1,
+            expected_thread_version=db.get_work_memory_for_run(rid)["version"],
+            idempotency_key="first-checkpoint",
+        )
+        db.append_work_log(
+            rid, memory.log_entry("after checkpoint"), idempotency_key="later-log"
+        )
+        interaction = db.open_interaction(
+            rid,
+            kind=InteractionKind.QUESTION,
+            recipient_krab_identity_id=t.identity["id"],
+            request_item_id="itm_" + "4" * 32,
+            expected_run_version=db.get_run(rid)["version"],
+        )
+        rows = inventory(db, db.get_project("box-project")["id"])
+        self.assertEqual(
+            [x["untrusted_summary"] for x in select(rows, "log")],
+            ["first", "after checkpoint"],
+        )
+        self.assertEqual(select(rows, "checkpoint")[0]["through_sequence"], 1)
+        self.assertEqual(select(rows, "interaction")[0]["id"], interaction["id"])
+        self.assertEqual(select(rows, "interaction")[0]["state"], "open")
+        self.assertEqual(select(rows, "run")[0]["state"], "waiting_for_input")
+        self.assertNotIn("agent.token", json.dumps(rows))
+        self.assertNotIn("itm_" + "4" * 32, json.dumps(rows))
+
+    def test_uncertain_bound_effect_survives_unbinding_without_payloads(self):
+        t = self.fixture(bindings.ProjectCapabilityBindingTests)
+        db = t.database
+        binding = t.bind()
+        op = db.create_service_operation(
+            spec=bindings.operation_spec(connector_name="primary-sidecar"),
+            created_by=t.user["id"],
+            project_capability_binding_id=binding["id"],
+        )
+        dispatch = db.begin_service_operation_attempt(
+            op["id"],
+            phase="invoke",
+            owner_id="supervisor-one",
+            expected_version=op["version"],
+            lease_seconds=30,
+        )
+        db.fail_service_operation_attempt(
+            dispatch["attempt"]["id"],
+            owner_id="supervisor-one",
+            expected_operation_version=dispatch["operation"]["version"],
+            outcome="ambiguous",
+            error_code="response_lost",
+        )
+        db.unbind_project_capability(
+            binding["id"], expected_version=binding["version"], unbound_by=t.user["id"]
+        )
+        before = dump(db)
+        rows = inventory(db, db.get_project("demo-project")["id"])
+        (effect,) = select(rows, "service_operation")
+        self.assertEqual(effect["state"], "uncertain")
+        self.assertEqual(effect["id"], op["id"])
+        (attempt,) = select(rows, "service_attempt")
+        self.assertEqual(attempt["outcome"], "ambiguous")
+        self.assertEqual(attempt["operation_id"], effect["id"])
+        self.assertNotIn("receipt_json", attempt)
+        self.assertNotIn("spec_json", json.dumps(rows))
+        self.assertNotIn("idempotency_key", json.dumps(rows))
+        self.assertEqual(before, dump(db))
+
+    def test_pending_planner_ruling_and_dispositions_have_evidence_links(self):
+        from tests.test_work_planning_rulings import RulingOpeningTests
+
+        t = self.fixture(RulingOpeningTests)
+        _, selection = t.at_ceiling()
+        self.assertTrue(t.open_ruling(selection))
+        db = t.database
+        rows = inventory(db, db.get_project("planning-execution")["id"])
+        (ruling,) = select(rows, "planning_ruling")
+        self.assertEqual(ruling["state"], "open")
+        self.assertEqual(ruling["selection_id"], selection["id"])
+        self.assertEqual(len(select(rows, "plan_disposition")), 2)
+        self.assertEqual(
+            [p["id"] for p in select(rows, "plan")],
+            [d["plan_id"] for d in select(rows, "plan_disposition")],
+        )
+        self.assertTrue(select(rows, "readiness"))
+        self.assertNotIn("plan_json", json.dumps(rows))
+
+    def test_unsettled_spend_stays_attached_to_the_original_run(self):
+        from tests.test_inference_dispatch_service import InferenceDispatchServiceTests
+
+        t = self.fixture(InferenceDispatchServiceTests)
+        run = t.create_budgeted_run()
+        db = t.database
+        with patch.object(db, "finalize_provider_invocation"):
+            t.control.invoke_provider(
+                run["id"],
+                grant_name="budget-main",
+                request={"input": "sensitive prompt"},
+            )
+        rows = inventory(db, db.get_project("box-project")["id"])
+        (invocation,) = select(rows, "invocation")
+        self.assertEqual(invocation["run_id"], run["id"])
+        self.assertEqual(invocation["outcome"], "dispatching")
+        self.assertEqual(invocation["reserved_microusd"], 10000)
+        self.assertNotIn("sensitive prompt", json.dumps(rows))
+        self.assertNotIn("credential", json.dumps(rows))
+
+
+class ReviewBoundsTests(unittest.TestCase):
+    def test_aggregate_limit_counts_every_array_including_multibyte_content(self):
+        from magic_glass_box import recovery_review as review
+
+        rows = [{"kind": "log", "untrusted_summary": "é"}] * 4
+        one = len(canonical_json([rows[0] | {"disposition": "unknown"}]).encode())
+        with patch.object(review, "PAGE_BYTES", one):
+            with patch.object(review, "MAX_BYTES", 4 * one):
+                first = review.review_page("a" * 64, rows, {}, "first")
+                self.assertEqual(first["page"]["count"], 4)
+                self.assertEqual(len(first["records"]), 1)
+            with (
+                patch.object(review, "MAX_BYTES", 4 * one - 1),
+                self.assertRaises(ConflictError),
+            ):
+                review.review_page("a" * 64, rows, {}, "first")
+
+    def test_attention_distinguishes_outstanding_work_from_settled_records(self):
+        from magic_glass_box.recovery_review import review_page
+
+        for kind, pending, settled, category in (
+            ("manual_wake", "delivered", "acknowledged", "pending_decisions"),
+            ("selection", "planned", "approved", "pending_decisions"),
+            ("workflow_ruling", "open", "resolved", "pending_decisions"),
+            ("supervisor_action", "claimed", "succeeded", "scheduled_work"),
+            ("provider_recovery", "active", "cancelled", "scheduled_work"),
+            ("run", "paused", "succeeded", "unfinished_runs"),
+            ("queue", "awaiting_receipt", "landed", "unfinished_landings"),
+            ("closeout", "open", "resolved", "open_obligations"),
+            ("target_hold", "open", "lifted", "open_obligations"),
+            ("provider_effect", "uncertain", "confirmed", "unsettled_effects"),
+            ("service_operation", "throttled", "succeeded", "unsettled_effects"),
+            ("provider_landing", "pending", "not_landed", "unsettled_effects"),
+            ("landing_plan", "pending", "landed", "unsettled_effects"),
+        ):
+            with self.subTest(kind=kind):
+                rows = [{"kind": kind, "state": s} for s in (pending, settled)]
+                view = review_page("a" * 64, rows, {}, "first")
+                self.assertEqual(view["attention"], {category: 1})
+                self.assertEqual(view["records"][0]["attention"], category)
+                self.assertNotIn("attention", view["records"][1])
+
+    def test_review_binds_in_place_state_on_every_page_and_refuses_partial_reads(self):
+        from magic_glass_box import recovery_review as review
+
+        rows = [
+            {"kind": "interaction", "id": str(i), "state": "open", "version": 1}
+            for i in range(5)
+        ]
+        digest = "a" * 64
+        with patch.object(review, "PAGE_RECORDS", 2):
+            first = review.review_page(digest, rows, {}, "first")
+            self.assertEqual(first["attention"]["pending_decisions"], 5)
+            self.assertEqual(first["page"]["count"], 3)
+            self.assertNotIn("reconciliation_sha256", first)
+            token = first["page"]["next"]
+            second = review.review_page(digest, rows, {}, token)
+            token = second["page"]["next"]
+            third = review.review_page(digest, rows, {}, token)
+            self.assertEqual(len(third["records"]), 1)
+            self.assertIsNone(third["page"]["next"])
+            self.assertEqual(len(third["reconciliation_sha256"]), 64)
+            rows[0]["state"] = "answered"
+            with self.assertRaises(ConcurrentUpdateError):
+                review.review_page(digest, rows, {}, token)
+            with (
+                patch.object(review, "PAGE_BYTES", 10),
+                self.assertRaises(ConflictError),
+            ):
+                review.review_page(digest, rows, {}, "first")
+            with (
+                patch.object(review, "MAX_BYTES", 150),
+                self.assertRaises(ConflictError),
+            ):
+                review.review_page(digest, rows, {}, "first")
+
+    def test_deletion_symlink_and_unknown_blob_are_distinct(self):
+        from magic_glass_box.recovery_review import review_page
+
+        link = hashlib.sha256(b"target").hexdigest()
+        expected = {"mode": "120000", "size": 6, "sha256": link}
+        actual = expected | {"oid": "a" * 40}
+        for want, seen, status in (
+            (None, None, "confirmed"),
+            (None, actual, "contradicted"),
+            (expected, None, "contradicted"),
+            (expected, actual, "confirmed"),
+            (expected, actual | {"mode": "100644"}, "contradicted"),
+            (expected, {"unavailable": "over_budget"}, "unknown"),
+        ):
+            row = {"kind": "landed_path", "path": "link", "expected": want}
+            with self.subTest(want=want, seen=seen):
+                view = review_page("a" * 64, [row], {"link": seen}, "first")
+                self.assertEqual(view["records"][0]["disposition"], status)
+                self.assertEqual(view["path_counts"][status], 1)
+                self.assertNotIn("disposition", row)
+
+
+class PathEvidenceTests(unittest.TestCase):
+    def test_blob_identity_size_reuse_and_opaque_descendants(self):
+        for algorithm in ("sha1", "sha256"):
+            with self.subTest(algorithm=algorithm):
+                self.check_reader(algorithm)
+
+    def check_reader(self, algorithm):
+        from magic_glass_box import recovery_review as review
+
+        blob = hashlib.new(algorithm, b"blob 3\0abc").hexdigest()
+        empty = hashlib.new(algorithm, b"blob 0\0").hexdigest()
+        tree = "3" * len(blob)
+        listing = (
+            f"040000 tree {tree} -\tdir\0"
+            f"100755 blob {blob} 3\tdir/x\0"
+            f"100644 blob {empty} 0\tempty\0"
+            f"120000 blob {blob} 3\tlink\0"
+            f"160000 commit {tree} -\tmod\0"
+        ).encode()
+        paths = {"dir", "dir/x", "empty", "link", "missing", "mod", "mod/x"}
+        calls = []
+
+        def read(*args, limit):
+            calls.append((args, limit))
+            if args[0] == "ls-tree":
+                return listing
+            return {blob: b"abc", empty: b""}[args[2]]
+
+        self.assertEqual(review.replacement_paths(read, tree, set()), {})
+        self.assertEqual(calls, [])
+        with (
+            self.subTest(algorithm=algorithm),
+            patch.object(review, "MAX_BLOB_BYTES", 3),
+            patch.object(review, "MAX_BLOBS", 2),
+        ):
+            seen = review.replacement_paths(read, tree, paths)
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        ("ls-tree", "-r", "-t", "-z", "-l", "--full-tree", tree),
+                        review.MAX_TREE_BYTES,
+                    ),
+                    (("cat-file", "blob", blob), 3),
+                    (("cat-file", "blob", empty), 0),
+                ],
+            )
+            self.assertEqual(seen["dir"], {"mode": "040000", "oid": tree})
+            self.assertEqual(seen["mod"], {"mode": "160000", "oid": tree})
+            self.assertIsNone(seen["missing"])
+            self.assertEqual(seen["mod/x"], {"unavailable": "inside_submodule"})
+            self.assertEqual(
+                seen["dir/x"],
+                {
+                    "mode": "100755",
+                    "size": 3,
+                    "oid": blob,
+                    "sha256": hashlib.sha256(b"abc").hexdigest(),
+                },
+            )
+            self.assertEqual(seen["link"], seen["dir/x"] | {"mode": "120000"})
+            self.assertEqual(seen["empty"]["sha256"], hashlib.sha256(b"").hexdigest())
+        for cap, n, unknown in (
+            ("MAX_BLOBS", 1, "empty"),
+            ("MAX_BLOB_BYTES", 2, "dir/x"),
+        ):
+            with self.subTest(cap=cap), patch.object(review, cap, n):
+                seen = review.replacement_paths(read, tree, paths)
+                self.assertEqual(seen[unknown]["unavailable"], "over_budget")
+                self.assertNotIn("sha256", seen[unknown])
+
+    def test_incomplete_or_substituted_bytes_abort_the_review(self):
+        from magic_glass_box.recovery_review import replacement_paths
+
+        for size, data in ((3, b"xyz"), (3, b"ab"), (4, b"abc")):
+
+            def read(*args, limit, size=size, data=data):
+                if args[0] == "ls-tree":
+                    oid = hashlib.sha1(
+                        f"blob {size}\0abc".encode(), usedforsecurity=False
+                    ).hexdigest()
+                    return f"100644 blob {oid} {size}\tx\0".encode()
+                return data
+
+            with (
+                self.subTest(size=size, data=data),
+                self.assertRaisesRegex(WorkspaceError, "incomplete"),
+            ):
+                replacement_paths(read, "1" * 40, {"x"})
+
+    def test_manifest_deletion_link_and_executable(self):
+        from magic_glass_box.storage.recovery_records import _expected
+
+        self.assertIsNone(_expected(None))
+        text = "réel"
+        facts = {"sha256": hashlib.sha256(text.encode()).hexdigest(), "size": 5}
+        self.assertEqual(
+            _expected({"kind": "symlink", "target": text}), facts | {"mode": "120000"}
+        )
+        for mode, git_mode in ((0o755, "100755"), (0o644, "100644")):
+            self.assertEqual(
+                _expected(facts | {"kind": "file", "mode": mode}),
+                facts | {"mode": git_mode},
+            )

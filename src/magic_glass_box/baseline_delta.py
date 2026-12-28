@@ -25,6 +25,7 @@ from .baseline_pages import (
     partition,
 )
 from .git_refs import normalize_branch_ref
+from .recovery_review import replacement_paths
 from .storage.errors import ConflictError
 from .workspace import (
     COMMIT_RE,
@@ -324,6 +325,7 @@ def recovery_evidence(
     ref: str,
     previous: Revision,
     proposed: Revision,
+    work_paths: set[str] | None = None,
 ) -> dict[str, Any]:
     """Only report a specific gap at this source, never infer global loss."""
     ref = normalize_branch_ref(ref, field="ref")
@@ -365,9 +367,17 @@ def recovery_evidence(
                     raise WorkspaceError("invalid prior commit count")
                 confirm_object_absent(read, previous.head)
                 gap = "admitted_commit_unavailable"
+            evidence = {"evidence_gap": gap, "proposed_metadata": metadata}
+            if work_paths:
+                reason = (
+                    "cannot verify replacement work paths, check the source and retry"
+                )
+                evidence["replacement_paths"] = replacement_paths(
+                    read, proposed.tree, work_paths
+                )
             reason = "branch unavailable, check the ref and observe again"
             _confirm_tip(read, ref, proposed.head)
-            return {"evidence_gap": gap, "proposed_metadata": metadata}
+            return evidence
     except (WorkspaceError, OSError, KeyError, ValueError):
         raise ConflictError(reason) from None
 

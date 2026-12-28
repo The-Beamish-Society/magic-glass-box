@@ -306,6 +306,72 @@ MGB withholds raw diagnostics because they may contain repository data or
 private paths. If the source, observation, grant or context changes, inspect
 the new state before retrying.
 
+### Compare replacement code with the work record
+
+Add `--work-page first` to the same preview. Use the same reviewer, source,
+generation, observation and notes on every page. This requires the existing
+recovery grant. Omitting the flag returns just the preflight above.
+
+```sh
+magic-glass-box --db "$db" project recovery-preview "$project" \
+  --generation 1 --recorded-by "$reviewer" --source "$absolute_bare_repository" \
+  --observation "$sequence" --reason "Rebuilt mirror after disk loss" \
+  --restoration-attempts "Checked both archive copies for the admitted head" \
+  --work-page first
+```
+
+Start with `review.attention` and `review.path_counts`. The counts cover
+the whole inventory. Attention counts records by reason and omits zeroes.
+Several records may describe one obligation. Check the underlying IDs
+before drawing conclusions about how much work remains.
+
+For example, suppose A landed and was completed. B depends on A and its
+queue entry says `refold_required`. The proposed tree has an older version
+of `a.txt`. The preview keeps A's completion and receipt, flags its file
+as `contradicted` and shows B's dependency and outstanding refold. Check
+whether another change superseded A before proposing repairs. Reconsider
+B against the proposed code. The preview cannot reopen A, move B, reuse
+approval, freeze the live project or repeat a provider request.
+
+Read `review.records` in two parts.
+
+* **History and obligations.** Start with the current charter, baseline
+  decisions, item versions, threads (including earlier generations),
+  checkpoints and log summaries. Follow IDs into planning, rulings,
+  workflows, runs, attempts, reservations, dependencies, reviews, landings
+  and project-bound service activity. Unbinding a capability leaves its
+  earlier operations visible. Keep uncertain effects and unsettled costs
+  with the original owners. Imported titles and log text are untrusted.
+  These are selected fields and references, with no message bodies,
+  prompts, worker transcripts or service payloads. Their applicability
+  to the replacement stays `unknown`.
+* **File evidence.** Each `landed_path` compares the captured producer
+  result behind a landed queue item to the proposed tree. Check its
+  work item, integration ref, result, receipt, assurance and observed
+  revision. The same path can have several historical expectations.
+  `confirmed` means matching mode and bytes (size and SHA-256), or absence
+  for a deletion. `contradicted` means a different file state.
+  `unknown` covers paths inside a submodule and blobs outside the read
+  budget. Inspect both uncertain and contradicted paths. MGB reads link
+  text without following it and runs no project code. Even a match cannot
+  establish that the feature works, that someone tested it on this
+  revision or that a provider integrated the exact captured bytes.
+
+Pass `review.page.next` to `--work-page` until it is null. Only the last
+page returns `review.reconciliation_sha256`. It identifies the preflight
+and every page of evidence. It grants no authority and cannot prove that
+someone read the pages. Each request rebuilds the inventory. Changes to
+the preflight or reviewed evidence invalidate the continuation. Restart
+with `first` if a change occurs, even on a page you already read.
+
+Each records array fits 64 records and 128 KiB. The full review fits
+4,096 records and 4 MiB across arrays. MGB checks a tree listing of at
+most 100,000 entries and 32 MiB, then reads up to 128 distinct blobs
+and 8 MiB total in path order, reusing identical blobs. A failed read,
+malformed listing or oversized inventory stops the work review. Check
+the mirror or escalate the limit to the owner. A successful preflight
+alone cannot substitute for the missing evidence.
+
 ## Interpret the comparison
 
 Each changed path records status, old and new modes and object IDs. A

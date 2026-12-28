@@ -7,9 +7,12 @@ from typing import Any
 
 from ..baseline import GitBaselineObserver, Revision
 from ..baseline_delta import recovery_evidence
+from ..baseline_pages import validate_cursor
 from ..domain import ValidationError, canonical_json, content_sha256, require_string
+from ..recovery_review import review_page
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
+from .recovery_records import work_records
 
 
 def _authority(
@@ -119,7 +122,9 @@ class ProjectRecoveryStorage:
         recorded_by: str,
         reason: str,
         restoration_attempts: str,
+        work_page: str | None = None,
     ) -> dict[str, Any]:
+        validate_cursor(work_page)
         _check_generation(generation)
         if type(observation) is not int or not 1 <= observation < 2**63:
             raise ValidationError("observation must be a positive SQLite sequence")
@@ -140,26 +145,38 @@ class ProjectRecoveryStorage:
                     raise ConcurrentUpdateError("project generation changed")
                 if not grant["enabled"]:
                     raise ConflictError("user lacks project recovery authority")
-                return {"authority": grant} | comparison_inputs(
+                snapshot = {"authority": grant} | comparison_inputs(
                     connection,
                     context,
                     project_id=project_id,
                     source_id=observer.source_id,
                     observation=observation,
                 )
+                if snapshot["prior"] is None:
+                    raise ConflictError(
+                        "use ordinary first admission for a new project"
+                    )
+                if work_page is not None:
+                    snapshot["records"] = work_records(connection, project_id)
+                return snapshot
 
         before = inputs()
-        if before["prior"] is None:
-            raise ConflictError("use ordinary first admission for a new project")
         observed = before["observation"]
         evidence = recovery_evidence(
             observer,
             ref=observed["ref"],
             previous=Revision(**before["prior"]["revision"]),
             proposed=Revision(**observed["remote"]),
+            work_paths={
+                r["path"]
+                for r in before.get("records", [])
+                if r["kind"] == "landed_path"
+            },
         )
         if inputs() != before:
             raise ConcurrentUpdateError("recovery preview inputs changed, review again")
+        records = before.pop("records", [])
+        replacements = evidence.pop("replacement_paths", {})
         preview = (
             before
             | notes
@@ -176,4 +193,8 @@ class ProjectRecoveryStorage:
             }
         )
         preview["recovery_preview_sha256"] = content_sha256(canonical_json(preview))
+        if work_page is not None:
+            preview["review"] = review_page(
+                preview["recovery_preview_sha256"], records, replacements, work_page
+            )
         return preview
