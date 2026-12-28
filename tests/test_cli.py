@@ -894,6 +894,16 @@ class CLITests(unittest.TestCase):
                         "compare a bare Git branch with an exact commit",
                     ),
                     ("observations", "list recorded branch observations, newest first"),
+                    ("baseline", "show the admitted baseline and 20 latest decisions"),
+                    (
+                        "baseline-authority",
+                        "inspect or change a user's baseline authority",
+                    ),
+                    (
+                        "baseline-preview",
+                        "compare an observation with the admitted baseline",
+                    ),
+                    ("baseline-decide", "admit or decline an exact baseline preview"),
                     ("add", "verify and register a visible Krab project"),
                     ("revise", "append an immutable project-context revision"),
                 ),
@@ -1429,6 +1439,19 @@ class CLITests(unittest.TestCase):
                     "--idempotency-key",
                 ),
                 ("project", "observe"): ("--source", "--baseline"),
+                ("project", "baseline-authority"): ("--user",),
+                ("project", "baseline-preview"): (
+                    "--source",
+                    "--observation",
+                    "--recorded-by",
+                ),
+                ("project", "baseline-decide"): (
+                    "--source",
+                    "--observation",
+                    "--recorded-by",
+                    "--decision",
+                    "--preview-sha256",
+                ),
                 ("project", "add"): (
                     "--instance",
                     "--as-user",
@@ -1824,6 +1847,7 @@ class CLITests(unittest.TestCase):
             choices,
             {
                 (("worker-storage", "pool-add"), "backend"): ("docker_tmpfs_v1",),
+                (("project", "baseline-decide"), "decision"): ("admit", "decline"),
                 (("krab", "instance-add"), "schema_contract"): (7, 8, 9),
                 (("krab", "instance-contract"), "schema_contract"): (7, 8, 9),
                 (("krab", "claims"), "kind"): ("issue", "pull_request"),
@@ -3282,6 +3306,10 @@ class CLITests(unittest.TestCase):
             "project": {
                 "observe": "compare a bare Git branch with an exact commit",
                 "observations": "list recorded branch observations, newest first",
+                "baseline": "show the admitted baseline and 20 latest decisions",
+                "baseline-authority": "inspect or change a user's baseline authority",
+                "baseline-preview": "compare an observation with the admitted baseline",
+                "baseline-decide": "admit or decline an exact baseline preview",
                 "add": "verify and register a visible Krab project",
                 "revise": "append an immutable project-context revision",
             },

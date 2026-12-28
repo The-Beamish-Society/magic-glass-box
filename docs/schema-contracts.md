@@ -533,6 +533,15 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v61 adds append-only `baseline_authority_versions`
+and `baseline_decisions` for [baseline admission](baseline-observations.md#decide-on-a-baseline).
+Migration preserves existing observations and starts with no grants or
+admissions. A decision references the observation, project, user and
+authority version and retains the exact preview and digest. The most recent
+`admit` determines the baseline even after subsequent declines. Earlier
+decisions remain attributable after a grant changes. This migration leaves
+project contexts, plans, execution pins, reviews and landing records intact.
+
 Control-plane schema v60 adds the append-only `project_observations`
 table for [branch observations](baseline-observations.md). Each entry
 pins a project context, source ID, branch, observation time and the

@@ -604,6 +604,43 @@ def build_parser() -> argparse.ArgumentParser:
         default=20,
         help="number of observations, 1 to 500 (default 20)",
     )
+    baseline = project_commands.add_parser(
+        "baseline", help="show the admitted baseline and 20 latest decisions"
+    )
+    baseline.add_argument("project_key")
+    authority = project_commands.add_parser(
+        "baseline-authority", help="inspect or change a user's baseline authority"
+    )
+    authority.add_argument("project_key")
+    authority.add_argument("--user", required=True)
+    change = authority.add_mutually_exclusive_group()
+    change.add_argument("--grant", action="store_true")
+    change.add_argument("--revoke", action="store_true")
+    authority.add_argument("--expected-version", type=int)
+    authority.add_argument("--changed-by")
+    preview = project_commands.add_parser(
+        "baseline-preview", help="compare an observation with the admitted baseline"
+    )
+    decide = project_commands.add_parser(
+        "baseline-decide", help="admit or decline an exact baseline preview"
+    )
+    for action in (preview, decide):
+        action.add_argument("project_key")
+        action.add_argument(
+            "--source",
+            required=True,
+            type=Path,
+            help="absolute path to the observed bare Git repository",
+        )
+        action.add_argument(
+            "--observation",
+            required=True,
+            type=int,
+            help="latest observation sequence for this source and branch",
+        )
+        action.add_argument("--recorded-by", required=True, help="local user handle")
+    decide.add_argument("--decision", required=True, choices=("admit", "decline"))
+    decide.add_argument("--preview-sha256", required=True)
     project_add = project_commands.add_parser(
         "add", help="verify and register a visible Krab project"
     )
@@ -2100,6 +2137,40 @@ def _dispatch(
         if args.project_command == "observations":
             return control.database.list_project_observations(
                 args.project_key, limit=args.limit
+            )
+        if args.project_command == "baseline":
+            return control.database.project_baseline(args.project_key)
+        if args.project_command == "baseline-authority":
+            if args.grant or args.revoke:
+                if args.expected_version is None or args.changed_by is None:
+                    raise ValidationError(
+                        "changes require --changed-by and --expected-version"
+                    )
+                return control.database.set_baseline_authority(
+                    args.project_key,
+                    user_handle=args.user,
+                    enabled=args.grant,
+                    expected_version=args.expected_version,
+                    changed_by=args.changed_by,
+                )
+            if args.expected_version is not None or args.changed_by is not None:
+                raise ValidationError("choose --grant or --revoke to change authority")
+            return control.database.baseline_authority(args.project_key, args.user)
+        if args.project_command == "baseline-preview":
+            return control.preview_baseline(
+                args.project_key,
+                source=args.source,
+                observation=args.observation,
+                recorded_by=args.recorded_by,
+            )
+        if args.project_command == "baseline-decide":
+            return control.decide_baseline(
+                args.project_key,
+                source=args.source,
+                observation=args.observation,
+                recorded_by=args.recorded_by,
+                decision=args.decision,
+                preview_sha256=args.preview_sha256,
             )
         context = ProjectContext.from_mapping(_json_file(args.context))
         if args.project_command == "add":
