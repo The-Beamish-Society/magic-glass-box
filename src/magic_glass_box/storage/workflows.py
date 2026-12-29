@@ -349,8 +349,8 @@ class WorkflowStorage:
             "JOIN users creator ON creator.id = cv.created_by "
             "WHERE "
             "((? IS NOT NULL AND cv.id = ?) OR "
-            "(? IS NULL AND p.archived_at IS NULL AND "
-            "p.krab_project_key = ? AND c.name = ? "
+            "(? IS NULL AND p.id = (SELECT id FROM current_projects "
+            "WHERE krab_project_key = ?) AND c.name = ? "
             "AND (? IS NULL OR cv.version = ?))) "
             "ORDER BY cv.version DESC LIMIT 1",
             (
