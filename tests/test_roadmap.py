@@ -30,12 +30,26 @@ class RoadmapTests(unittest.TestCase):
             with self.subTest(guide=name, decision=decision):
                 self.assertTrue(decision in text, f"check decision in {name}")
 
+    def table(self, text: str, header: str) -> list[tuple[str, str, str]]:
+        """Read all three-column rows, even when a new slice changes ID format."""
+        heading = f"| {header} |\n"
+        self.assertEqual(text.count(heading), 1, header)
+        lines = text.partition(heading)[2].partition("\n\n")[0].splitlines()
+        self.assertEqual(lines[:1], ["| --- | --- | --- |"])
+        rows = []
+        for line in lines[1:]:
+            cells = line.strip().strip("|").split("|")
+            self.assertEqual(len(cells), 3, line)
+            first, second, third = (cell.strip() for cell in cells)
+            rows.append((first, second, third))
+        return rows
+
     def test_delivery_snapshot(self) -> None:
         # Advance this record alongside the table when a slice lands.
         # This checks the recorded snapshot, never live GitHub state.
         roadmap = self.guide("roadmap.md")
         self.assertTrue(
-            "Delivery snapshot after PR #22" in roadmap, "missing delivery snapshot"
+            "Delivery snapshot after PR #23" in roadmap, "missing delivery snapshot"
         )
         merged = [
             ("M21A", 17),
@@ -44,20 +58,20 @@ class RoadmapTests(unittest.TestCase):
             ("M21B.2a", 21),
             ("M21B.2b", 21),
             ("M21B.2c", 22),
+            ("M21B.2d", 23),
         ]
         expected = [
             (part, f"[PR #{pr}]({REPO}/pull/{pr}) merged") for part, pr in merged
         ]
         expected.extend(
             [
-                ("M21B.2d", f"[PR #23]({REPO}/pull/23) in review"),
                 ("M21B.2e", "Next after M21B.2d"),
                 ("M21C", "Planned after M21B.2e"),
                 ("M21D", "Planned after M21C"),
             ]
         )
-        rows = re.findall(r"^\| (M21[A-D][.\w]*) \| ([^|]+) \|", roadmap, re.M)
-        self.assertEqual(rows, expected)
+        rows = self.table(roadmap, "Slice | Delivery | What the decision establishes")
+        self.assertEqual([(part, status) for part, status, _ in rows], expected)
         self.assertEqual(
             re.findall(r"^\| M21B\.2d .*?\]\(([^)]+/blob/[^)]+)\)", roadmap, re.M),
             [
@@ -68,7 +82,8 @@ class RoadmapTests(unittest.TestCase):
 
     def test_messaging_sequence(self) -> None:
         roadmap = self.guide("roadmap.md")
-        summary = roadmap.partition("## Post-M18 proof order")[2].split("\n## ")[0]
+        later = roadmap.partition("## Post-M18 proof order\n")[2]
+        summary = self.table(later, "Order | Slice | Why it comes here")
         # Pair each summary row with its reason for coming at this point.
         # A row number on its own cannot detect swapped prerequisites.
         schedule = [
@@ -88,11 +103,16 @@ class RoadmapTests(unittest.TestCase):
             "an actual workflow needs a capability the existing set cannot supply.",
         ]
         self.assertEqual(
-            re.findall(r"^\| (M2[1-6]\+? \| .+) \|$", summary, re.M), schedule
+            [part for part, _, _ in summary[:5]],
+            ["M19A", "M19B", "M20", "M20.5", "H-CI"],
         )
+        self.assertEqual([" | ".join(row) for row in summary[5:]], schedule)
         self.assertEqual(
-            re.findall(r"^## Milestone (2[1-6]\+?): (.+)$", roadmap, re.M),
+            re.findall(r"^## Milestone ([^:\n]+): (.+)$", later, re.M),
             [
+                ("19", "enforced execution substrate"),
+                ("20", "work readiness and human-approved plans"),
+                ("20.5", "Python 3.13 runtime baseline"),
                 ("21", "project baseline drift awareness"),
                 ("22", "read-only project workspace and process map"),
                 ("23", "human developer action surface"),
@@ -106,8 +126,11 @@ class RoadmapTests(unittest.TestCase):
             "Krab carries project messages through M24.",
             "**Planned after M24.**",
         )
+        checkpoints = self.table(
+            later, "Checkpoint | What to build | Evidence required before moving on"
+        )
         self.assertEqual(
-            re.findall(r"^\| (M25[A-Z]) \|", roadmap, re.M),
+            [part for part, _, _ in checkpoints],
             ["M25A", "M25B", "M25C", "M25D"],
         )
         self.assertEqual(
@@ -128,7 +151,9 @@ class RoadmapTests(unittest.TestCase):
             "[Seat quarantine]"
             "(roadmap.md#horizon-seat-quarantine-and-clean-replacement)"
             " and [latent communication research]"
-            "(roadmap.md#research-before-extending-messaging) remain unscheduled.",
+            "(roadmap.md#research-before-extending-messaging) remain unscheduled. "
+            "M25 authorizes neither an opaque payload nor a broker or translator "
+            "to act on a participant's behalf.",
         )
         self.check_decisions(
             "product-thesis.md",
@@ -189,8 +214,10 @@ class RoadmapTests(unittest.TestCase):
             "freeze, the replacement source, branch, commit and tree, the evidence "
             "gap and the reviewed inventory.",
             "Route late results back to their original generation.",
-            "Rehearse a legacy freeze with an unbound claim and verify the block.",
-            "replay a prior claim review and a delayed reply",
+            "Deliver an old result after cutover. Rehearse a legacy freeze with an "
+            "unbound claim and verify the block. After reconciliation and cutover "
+            "on the same Krab project, replay a prior claim review and a delayed "
+            "reply. Only the archive can record them.",
         )
         self.check_decisions(
             "native-coordination-messaging.md",

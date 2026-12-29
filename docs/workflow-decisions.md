@@ -4,9 +4,11 @@ Use this walkthrough to test what a person believes a decision will do
 against what the controller records and permits. A, B and C each identify
 an exact commit and tree in a disposable project.
 
-The current CLI supports [observation and admission](baseline-observations.md#decide-on-a-baseline),
-[paged comparisons](baseline-observations.md#review-a-comparison-in-pages)
-and [recovery freezes](baseline-observations.md#freeze-starts-and-publication).
+Through [PR #23](https://github.com/The-Beamish-Society/magic-glass-box/pull/23),
+the CLI on main supports [observation and admission](baseline-observations.md#decide-on-a-baseline),
+[paged comparisons](baseline-observations.md#review-a-comparison-in-pages),
+[recovery freezes](baseline-observations.md#freeze-starts-and-publication)
+and successor plan confirmation. Activation is planned for M21B.2e.
 Automatic consequences for planning, dispatch, review and landing are
 planned for M21C–D. The screen and replacement exercises describe future
 proofs for M22–M24. See [delivery status](roadmap.md#milestone-21-project-baseline-drift-awareness).
