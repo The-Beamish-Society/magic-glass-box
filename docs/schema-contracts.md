@@ -533,6 +533,24 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v65 separates a project's public identity from the
+generation that owns its work. Existing projects keep their IDs, Krab
+routes, activity flags, context versions and history. Migration creates
+no successors. Confirmation still leaves the original generation frozen.
+
+- `projects.id` identifies the scope that owns a run, work item, plan,
+  baseline, binding or workflow. Those foreign keys stay with that scope.
+  `current_projects` resolves a key to the single unarchived scope.
+  A suspended project still owns its key.
+- `projects.public_id` is the first scope's ID. Project lookup returns it
+  as `id`, alongside `scope_id` and `generation`. Recovery decisions use
+  the public ID and generation together. Project spending and reservations
+  use the public ID and budget account across generations.
+- `frozen_projects` includes archived scopes and each scope whose own
+  last recovery decision is a freeze. Starting a new generation cannot
+  release a queued action from a previous one. Historical records use their
+  own IDs and pinned versions, including the original workflow policy.
+
 Control-plane schema v64 adds append-only `project_recovery_confirmations` for
 [successor plans](baseline-observations.md#review-and-confirm-a-successor-plan).
 Each row references an exact freeze and a generation-scoped authority version.

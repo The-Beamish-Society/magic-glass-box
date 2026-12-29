@@ -292,7 +292,7 @@ class FreezeTests(RecoveryFixture):
                 DROP TABLE IF EXISTS project_recovery_events;
                 PRAGMA user_version=62;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 64)
+        self.assertEqual(self.db.initialize()["schema_version"], 65)
         self.assertEqual(self.db.recovery_authority("sample", "operator"), before)
         self.assertFalse(self.status()["frozen"])
         self.assertEqual(self.freeze(self.review())["authority_version"], 1)
@@ -357,10 +357,10 @@ class FreezeWorkTests(RecoveryFixture):
         t.setUp()
         return t
 
-    def freeze_request(self, t, project):
+    def freeze_request(self, t, project, *, generation=1):
         self.db = t.database
         self.service = ControlPlane(self.db)
-        self.grant(project=project)
+        self.grant(project=project, generation=generation)
         self.db.set_baseline_authority(
             project,
             user_handle="operator",
@@ -381,7 +381,7 @@ class FreezeWorkTests(RecoveryFixture):
         self.point(new)
         args.update(
             observation=self.observe(new, project)["sequence"],
-            generation=1,
+            generation=generation,
             reason="Mirror rebuilt",
             restoration_attempts="Archive unavailable",
             work_page="first",

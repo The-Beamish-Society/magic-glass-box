@@ -466,7 +466,7 @@ class ControlPlane:
 
         project_id = None
         if project_key is not None:
-            project_id = self.database.get_project(project_key)["id"]
+            project_id = self.database.get_project(project_key)["scope_id"]
         return self.database.list_candidates(
             project_id=project_id,
             producer_run_id=producer_run_id,
@@ -548,7 +548,7 @@ class ControlPlane:
     ) -> list[dict[str, Any]]:
         project_id = None
         if project_key is not None:
-            project_id = self.database.get_project(project_key)["id"]
+            project_id = self.database.get_project(project_key)["scope_id"]
         return self.database.list_landing_dependencies(
             project_id=project_id,
             active_only=active_only,
@@ -898,7 +898,7 @@ class ControlPlane:
     ) -> list[dict[str, Any]]:
         project_id = None
         if project_key is not None:
-            project_id = self.database.get_project(project_key)["id"]
+            project_id = self.database.get_project(project_key)["scope_id"]
         return self.database.list_integration_queue(project_id=project_id, limit=limit)
 
     def get_gate_policy(self, policy_id: str) -> dict[str, Any]:
@@ -914,7 +914,7 @@ class ControlPlane:
     ) -> list[dict[str, Any]]:
         project_id = None
         if project_key is not None:
-            project_id = self.database.get_project(project_key)["id"]
+            project_id = self.database.get_project(project_key)["scope_id"]
         return self.database.list_gate_policies(
             candidate_id=candidate_id,
             project_id=project_id,
@@ -2195,7 +2195,7 @@ class ControlPlane:
     def estimate_baseline_capacity(
         self, project_key: str, *, paths: int, raw_bytes: int
     ) -> dict[str, Any]:
-        project_id = self.database.get_project(project_key)["id"]
+        project_id = self.database.get_project(project_key)["scope_id"]
         return capacity(paths, raw_bytes) | {
             "basis": "estimate",
             "admitted": self.database.baseline_anchor(project_id),

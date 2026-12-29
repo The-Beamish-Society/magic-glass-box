@@ -358,12 +358,13 @@ class ControlRoom:
     @staticmethod
     def _projects(connection: sqlite3.Connection) -> list[dict[str, Any]]:
         rows = connection.execute(
-            "SELECT p.id, p.krab_project_id, p.krab_project_key AS project_key, "
+            "SELECT p.public_id AS id, p.krab_project_id, "
+            "p.krab_project_key AS project_key, "
             "p.display_name, p.active, p.created_at, p.updated_at, "
             "ksi.id AS krab_instance_id, ksi.name AS krab_instance_name, "
             "ksi.base_url AS krab_base_url, c.id AS context_version_id, "
             "c.version AS context_version, c.content_sha256 AS context_sha256 "
-            "FROM projects p JOIN krab_instances ksi "
+            "FROM current_projects p JOIN krab_instances ksi "
             "ON ksi.id = p.krab_instance_id JOIN project_context_versions c "
             "ON c.project_id = p.id WHERE c.version = "
             "(SELECT MAX(latest.version) FROM project_context_versions latest "
@@ -1761,7 +1762,7 @@ class ControlRoom:
             connection,
             run_ids,
             "SELECT rpg.run_id, rpg.authority_name, rpg.provider_grant_id, "
-            "r.project_id, p.krab_project_key AS project_key, pg.name AS grant_name, "
+            "p.public_id, p.krab_project_key AS project_key, pg.name AS grant_name, "
             "pg.policy_json, pg.content_sha256 FROM run_provider_grants rpg "
             "JOIN runs r ON r.id = rpg.run_id "
             "JOIN projects p ON p.id = r.project_id "
@@ -1837,7 +1838,8 @@ class ControlRoom:
             "FROM run_provider_grants rpg "
             "JOIN selected_runs sr ON sr.id = rpg.run_id"
             "), selected_projects AS ("
-            "SELECT DISTINCT project_id AS id FROM selected_runs"
+            "SELECT DISTINCT p.public_id FROM selected_runs sr "
+            "JOIN projects p ON p.id = sr.project_id"
             ") "
             "SELECT 'run' AS scope, pi.run_id AS scope_id, "
             f"pi.budget_account, SUM({amount}) AS consumed "
@@ -1853,13 +1855,14 @@ class ControlRoom:
             "WHERE pi.budget_account IS NOT NULL "
             "GROUP BY pi.provider_grant_id, pi.budget_account "
             "UNION ALL "
-            "SELECT 'project' AS scope, r.project_id AS scope_id, "
+            "SELECT 'project' AS scope, p.public_id AS scope_id, "
             f"pi.budget_account, SUM({amount}) AS consumed "
             "FROM provider_invocations pi "
             "JOIN runs r ON r.id = pi.run_id "
-            "JOIN selected_projects sp ON sp.id = r.project_id "
+            "JOIN projects p ON p.id = r.project_id "
+            "JOIN selected_projects sp ON sp.public_id = p.public_id "
             "WHERE pi.budget_account IS NOT NULL "
-            "GROUP BY r.project_id, pi.budget_account",
+            "GROUP BY p.public_id, pi.budget_account",
             run_ids,
         ).fetchall()
         scope_totals = {
@@ -1892,7 +1895,7 @@ class ControlRoom:
                     ("grant", row["provider_grant_id"], policy.account), 0
                 ),
                 "project": scope_totals.get(
-                    ("project", row["project_id"], policy.account), 0
+                    ("project", row["public_id"], policy.account), 0
                 ),
             }
             ceilings = {
@@ -2135,9 +2138,9 @@ class ControlRoom:
             "krab_identities": connection.execute(
                 "SELECT COUNT(*) FROM krab_identities"
             ).fetchone()[0],
-            "projects": connection.execute("SELECT COUNT(*) FROM projects").fetchone()[
-                0
-            ],
+            "projects": connection.execute(
+                "SELECT COUNT(*) FROM current_projects"
+            ).fetchone()[0],
             "profiles": connection.execute(
                 "SELECT COUNT(*) FROM agent_profiles"
             ).fetchone()[0],

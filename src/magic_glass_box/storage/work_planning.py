@@ -142,7 +142,8 @@ class WorkPlanningStorage:
                     connection, changed_by, role="work-planning authority operator"
                 )
                 project = connection.execute(
-                    "SELECT id, active FROM projects WHERE krab_project_key = ?",
+                    "SELECT id, active FROM current_projects "
+                    "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None or project["active"] != 1:
@@ -210,7 +211,7 @@ class WorkPlanningStorage:
                 "authority.can_disposition, authority.created_at, "
                 "project.krab_project_key AS project_key, user.handle AS user, "
                 "operator.handle AS changed_by "
-                "FROM projects project JOIN users user ON user.handle = ? "
+                "FROM current_projects project JOIN users user ON user.handle = ? "
                 "JOIN work_planning_authority_versions authority "
                 "ON authority.project_id = project.id "
                 "AND authority.user_id = user.id "
@@ -353,7 +354,8 @@ class WorkPlanningStorage:
                 project = connection.execute(
                     "SELECT project.id, project.active, project.krab_instance_id, "
                     "context.id AS context_version_id "
-                    "FROM projects project JOIN project_context_versions context "
+                    "FROM current_projects project "
+                    "JOIN project_context_versions context "
                     "ON context.project_id = project.id "
                     "WHERE project.krab_project_key = ? "
                     "ORDER BY context.version DESC LIMIT 1",
@@ -2452,7 +2454,7 @@ class WorkPlanningStorage:
             raise ValidationError("work-planning state is invalid")
         with self._read_snapshot() as connection:
             project = connection.execute(
-                "SELECT id FROM projects WHERE krab_project_key = ?",
+                "SELECT id FROM current_projects WHERE krab_project_key = ?",
                 (project_key,),
             ).fetchone()
             if project is None:

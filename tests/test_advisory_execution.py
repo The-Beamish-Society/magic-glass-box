@@ -1835,7 +1835,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         first = migrated.initialize()
         second = migrated.initialize()
 
-        self.assertEqual(SCHEMA_VERSION, 64)
+        self.assertEqual(SCHEMA_VERSION, 65)
         self.assertEqual(first, second)
         self.assertEqual(first["schema_version"], SCHEMA_VERSION)
         with closing(migrated.connect()) as connection, connection:

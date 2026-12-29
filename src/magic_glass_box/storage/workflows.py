@@ -349,7 +349,8 @@ class WorkflowStorage:
             "JOIN users creator ON creator.id = cv.created_by "
             "WHERE "
             "((? IS NOT NULL AND cv.id = ?) OR "
-            "(? IS NULL AND p.krab_project_key = ? AND c.name = ? "
+            "(? IS NULL AND p.archived_at IS NULL AND "
+            "p.krab_project_key = ? AND c.name = ? "
             "AND (? IS NULL OR cv.version = ?))) "
             "ORDER BY cv.version DESC LIMIT 1",
             (
@@ -733,7 +734,8 @@ class WorkflowStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 self._active_user(connection, created_by, role="workflow creator")
                 project = connection.execute(
-                    "SELECT id, active FROM projects WHERE krab_project_key = ?",
+                    "SELECT id, active FROM current_projects "
+                    "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None or project["active"] != 1:
@@ -874,13 +876,13 @@ class WorkflowStorage:
             if project_key is None:
                 rows = connection.execute(
                     "SELECT c.id, p.krab_project_key AS project_key, c.name "
-                    "FROM workflow_configurations c JOIN projects p "
+                    "FROM workflow_configurations c JOIN current_projects p "
                     "ON p.id = c.project_id ORDER BY p.krab_project_key, c.name"
                 ).fetchall()
             else:
                 rows = connection.execute(
                     "SELECT c.id, p.krab_project_key AS project_key, c.name "
-                    "FROM workflow_configurations c JOIN projects p "
+                    "FROM workflow_configurations c JOIN current_projects p "
                     "ON p.id = c.project_id WHERE p.krab_project_key = ? "
                     "ORDER BY c.name",
                     (project_key,),
@@ -1064,7 +1066,7 @@ class WorkflowStorage:
                 else:
                     project = connection.execute(
                         "SELECT p.id, p.active, c.id AS context_version_id "
-                        "FROM projects p JOIN project_context_versions c "
+                        "FROM current_projects p JOIN project_context_versions c "
                         "ON c.project_id = p.id WHERE p.krab_project_key = ? "
                         "ORDER BY c.version DESC LIMIT 1",
                         (project_key,),

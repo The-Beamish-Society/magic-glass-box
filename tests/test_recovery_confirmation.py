@@ -495,7 +495,7 @@ class ConfirmationTests(RecoveryFixture):
                 "DROP TABLE IF EXISTS project_recovery_confirmations; "
                 "PRAGMA user_version=63;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 64)
+        self.assertEqual(self.db.initialize()["schema_version"], 65)
         self.assertEqual(self.status(), original | {"settlement": {}})
         self.confirm(self.plan()["plan_sha256"])
 

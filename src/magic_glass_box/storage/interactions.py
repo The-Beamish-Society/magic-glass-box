@@ -1139,7 +1139,10 @@ class InteractionStorage:
                             "ELSE accounted_microusd END), 0) "
                             "FROM provider_invocations pi "
                             "JOIN runs r ON r.id = pi.run_id "
-                            "WHERE r.project_id = ? AND pi.budget_account = ?",
+                            "JOIN projects p ON p.id = r.project_id "
+                            "WHERE p.public_id = "
+                            "(SELECT public_id FROM projects WHERE id = ?) "
+                            "AND pi.budget_account = ?",
                             (authority["project_id"], budget.account),
                         ),
                     )

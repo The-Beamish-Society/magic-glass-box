@@ -18,6 +18,15 @@ from .recovery_freeze import current_event, record_event
 from .recovery_records import work_records
 
 
+def _current_context(connection: sqlite3.Connection, public_id: str) -> sqlite3.Row:
+    scope = connection.execute(
+        "SELECT id FROM current_projects WHERE public_id=?", (public_id,)
+    ).fetchone()
+    if scope is None:
+        raise ConflictError("project has no current scope")
+    return _project(connection, scope["id"])
+
+
 def _authority(
     connection: sqlite3.Connection, project_id: str, user_id: str
 ) -> dict[str, Any]:
@@ -83,7 +92,7 @@ class ProjectRecoveryStorage:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._check_schema_version(connection)
-            _project(connection, project_id)
+            _current_context(connection, project_id)
             self._active_user(connection, operator, role="authority operator")
             if enabled:
                 self._active_user(connection, user_id, role="recovery operator")
@@ -123,7 +132,7 @@ class ProjectRecoveryStorage:
         generation: int,
     ) -> tuple[sqlite3.Row, dict[str, Any]]:
         self._check_schema_version(connection)
-        context = _project(connection, project_id)
+        context = _current_context(connection, project_id)
         self._active_user(connection, user_id, role="recovery operator")
         grant = _authority(connection, project_id, user_id)
         if grant["generation"] != generation:
@@ -139,13 +148,15 @@ class ProjectRecoveryStorage:
         project_id = self.get_project(project_key)["id"]
         user_id = self.get_user(recorded_by)["id"]
         with self._read_snapshot() as connection:
-            self._recovery_access(connection, project_id, user_id, generation)
+            context, _ = self._recovery_access(
+                connection, project_id, user_id, generation
+            )
             event = current_event(connection, project_id, generation)
             if event["frozen"]:
                 if receipt := succession.confirmation(connection, event):
                     event["last_confirmation"] = receipt
                 try:
-                    records = work_records(connection, project_id)
+                    records = work_records(connection, context["project_id"])
                 except ConflictError:
                     # Growth past the review budget cannot hide the version
                     # needed to abandon the freeze. Null means unavailable.
@@ -308,7 +319,7 @@ class ProjectRecoveryStorage:
             } | comparison_inputs(
                 connection,
                 context,
-                project_id=project_id,
+                project_id=context["project_id"],
                 source_id=observer.source_id,
                 observation=observation,
             )
@@ -319,7 +330,7 @@ class ProjectRecoveryStorage:
                     succession.frozen_inputs(connection, event, snapshot, choices)
                 )
             if work_page is not None:
-                snapshot["records"] = work_records(connection, project_id)
+                snapshot["records"] = work_records(connection, context["project_id"])
             return snapshot
 
         with self._read_snapshot() as connection:

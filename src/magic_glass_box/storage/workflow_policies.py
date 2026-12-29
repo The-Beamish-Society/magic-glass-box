@@ -234,7 +234,8 @@ class WorkflowPolicyStorage:
                     connection, acknowledged_by, role="workflow activation owner"
                 )
                 project = connection.execute(
-                    "SELECT id, active FROM projects WHERE krab_project_key = ?",
+                    "SELECT id, active FROM current_projects "
+                    "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None:
@@ -433,7 +434,8 @@ class WorkflowPolicyStorage:
             "JOIN users owner ON owner.id = av.acknowledged_by "
             "JOIN users creator ON creator.id = policy.created_by "
             "WHERE project.krab_project_key = ? AND (? IS NULL OR av.version = ?) "
-            "AND (? IS NULL OR av.id = ?) "
+            # A pinned execution may still need its archived policy.
+            "AND ((? IS NULL AND project.archived_at IS NULL) OR av.id = ?) "
             "ORDER BY av.version DESC LIMIT 1",
             (project_key, version, version, version_id, version_id),
         ).fetchone()
@@ -605,7 +607,7 @@ class WorkflowPolicyStorage:
             rows = connection.execute(
                 "SELECT project.krab_project_key AS project_key "
                 "FROM workflow_activations activation "
-                "JOIN projects project ON project.id = activation.project_id "
+                "JOIN current_projects project ON project.id = activation.project_id "
                 "ORDER BY project.krab_project_key"
             ).fetchall()
             return [

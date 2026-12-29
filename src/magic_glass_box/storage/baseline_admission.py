@@ -19,7 +19,7 @@ from .recovery_freeze import require_unfrozen
 
 def _project(connection: sqlite3.Connection, project_id: str) -> sqlite3.Row:
     row = connection.execute(
-        "SELECT c.id, c.context_json FROM project_context_versions c "
+        "SELECT c.id, c.project_id, c.context_json FROM project_context_versions c "
         "JOIN projects p ON p.id = c.project_id "
         "WHERE p.id = ? AND p.active = 1 ORDER BY c.version DESC LIMIT 1",
         (project_id,),
@@ -122,7 +122,7 @@ def comparison_inputs(
 
 class BaselineAdmissionStorage:
     def baseline_authority(self, project_key: str, user_handle: str) -> dict[str, Any]:
-        project_id = self.get_project(project_key)["id"]
+        project_id = self.get_project(project_key)["scope_id"]
         user_id = self.get_user(user_handle)["id"]
         with self._read_snapshot() as connection:
             self._check_schema_version(connection)
@@ -141,7 +141,7 @@ class BaselineAdmissionStorage:
             raise ValidationError("expected version must be a nonnegative integer")
         if type(enabled) is not bool:
             raise ValidationError("enabled must be boolean")
-        project_id = self.get_project(project_key)["id"]
+        project_id = self.get_project(project_key)["scope_id"]
         user_id = self.get_user(user_handle)["id"]
         operator = self.get_user(changed_by)["id"]
         with self._connection() as connection:
@@ -173,7 +173,7 @@ class BaselineAdmissionStorage:
         return current
 
     def project_baseline(self, project_key: str) -> dict[str, Any]:
-        project_id = self.get_project(project_key)["id"]
+        project_id = self.get_project(project_key)["scope_id"]
         with self._read_snapshot() as connection:
             self._check_schema_version(connection)
             rows = connection.execute(
@@ -198,7 +198,7 @@ class BaselineAdmissionStorage:
     ) -> dict[str, Any]:
         if any(type(n) is not int or not 1 <= n < 2**63 for n in (sequence, page)):
             raise ValidationError("provide a positive decision sequence and page")
-        project_id = self.get_project(project_key)["id"]
+        project_id = self.get_project(project_key)["scope_id"]
         with self._read_snapshot() as connection:
             self._check_schema_version(connection)
             row = connection.execute(
@@ -255,7 +255,7 @@ class BaselineAdmissionStorage:
             ):
                 raise ValidationError("expected the exact preview SHA-256")
         keys = dict(
-            project_id=self.get_project(project_key)["id"],
+            project_id=self.get_project(project_key)["scope_id"],
             user_id=self.get_user(recorded_by)["id"],
             source_id=observer.source_id,
             observation=observation,

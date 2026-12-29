@@ -98,7 +98,7 @@ class RecoveryAuthorityTests(RecoveryFixture):
                 DROP TABLE IF EXISTS project_generations;
                 PRAGMA user_version = 61;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 64)
+        self.assertEqual(self.db.initialize()["schema_version"], 65)
         added = self.register("new", "3")
         self.db.initialize()
         for key in ("sample", "new", "other"):
