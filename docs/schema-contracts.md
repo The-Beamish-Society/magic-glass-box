@@ -533,6 +533,16 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v64 adds append-only `project_recovery_confirmations` for
+[successor plans](baseline-observations.md#review-and-confirm-a-successor-plan).
+Each row references an exact freeze and a generation-scoped authority version.
+Sequence numbers start at one per freeze. The previous sequence is part of
+the next plan. The row preserves the justification, preflight and complete
+review. SHA-256 of the canonical UTF-8 `evidence_json` equals `plan_sha256`.
+Its summary binds the preflight digest, computed over `preview_json` with
+`recovery_preview_sha256` omitted. Migration leaves existing freezes in place
+with no confirmations. A decision creates no generation, work or grant.
+
 Control-plane schema v63 adds append-only `project_recovery_events` for
 [recovery freezes and abandonment](baseline-observations.md#freeze-starts-and-publication).
 Events reference the exact operator grant, project and generation. A freeze

@@ -180,7 +180,12 @@ def _pages(records: list[Record]) -> list[list[Record]]:
 
 
 def review_page(
-    preflight_sha256: str, records: list[Record], evidence: Evidence, cursor: str
+    preflight_sha256: str,
+    records: list[Record],
+    evidence: Evidence,
+    cursor: str,
+    *,
+    capture: Record | None = None,
 ) -> Record:
     """Recompute the complete review before disclosing even the first page."""
     counts = {"confirmed": 0, "contradicted": 0, "unknown": 0}
@@ -214,9 +219,8 @@ def review_page(
             "and behavior before proposing repairs or continuing work."
         ),
     }
-    digest = content_sha256(
-        canonical_json({"reconciliation_v1": summary, "pages": pages})
-    )
+    reviewed = {"reconciliation_v1": summary, "pages": pages}
+    digest = content_sha256(canonical_json(reviewed))
 
     def token(number: int) -> str:
         return content_sha256(f"recovery-page-v1:{digest}:{number}")
@@ -239,4 +243,6 @@ def review_page(
     }
     if final:
         view["reconciliation_sha256"] = digest
+        if capture is not None:
+            capture.update(reviewed)
     return view

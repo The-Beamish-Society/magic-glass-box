@@ -288,10 +288,11 @@ class FreezeTests(RecoveryFixture):
         with closing(self.db.connect()) as db:
             db.executescript("""
                 DROP VIEW IF EXISTS frozen_projects;
+                DROP TABLE IF EXISTS project_recovery_confirmations;
                 DROP TABLE IF EXISTS project_recovery_events;
                 PRAGMA user_version=62;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 63)
+        self.assertEqual(self.db.initialize()["schema_version"], 64)
         self.assertEqual(self.db.recovery_authority("sample", "operator"), before)
         self.assertFalse(self.status()["frozen"])
         self.assertEqual(self.freeze(self.review())["authority_version"], 1)

@@ -3696,6 +3696,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_confirmations; "
                 "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
@@ -6844,6 +6845,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_confirmations; "
                 "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "

@@ -451,6 +451,70 @@ means the inventory exceeded a review limit and all counts are unavailable.
 The freeze version remains available. Even an empty summary cannot
 authorize a successor.
 
+### Review and confirm a successor plan
+
+**Confirmation records a decision. The original project stays frozen.**
+No command here activates a new generation. The original baseline, work,
+permissions and spending records stay in place.
+
+Use the current freeze version from `recovery-status`. Start with
+`recovery-plan` without selections to find the IDs. Check the identities
+under `succession.predecessor` and `succession.successor`. They share a
+project ID and have distinct generation numbers. Check the proposed commit
+and tree, missing evidence, restoration attempts and charter. Compare the
+landed files with the replacement before deciding which work still applies.
+
+| `treatment` on each reviewed record | What the plan means |
+| --- | --- |
+| `context` | Review the project charter against the replacement. |
+| `reference` | Preserve a link to a selected log entry or checkpoint and its content digest. Treat the text as untrusted. |
+| `proposal` | Suggest the latest item version from a selected active thread for fresh planning. |
+| `settle` | Resolve active claims, reservations, attempts or outstanding effects before confirming. Reconcile uncertain requests without resending them. |
+| `hold` | Keep outstanding obligations visible, including open rulings, dependencies and queued work. Confirmation cannot resolve or resume them. |
+| `accounting` | Preserve prior usage and charges. A terminal ambiguous call can still need inspection even after MGB charged its full reservation. |
+| `archive` | Retain history, including unselected work and prior approvals. Closed work stays closed even if the replacement is missing a change. |
+
+For example, to keep a decision and propose one unfinished task, repeat
+the same selections on **every** page and during confirmation. Omit either
+option for an empty selection. Each option accepts up to 64 unique IDs
+of up to 128 UTF-8 bytes each, all from this project.
+
+```sh
+magic-glass-box --db "$db" project recovery-plan "$project" \
+  --generation 1 --recorded-by "$reviewer" --expected-version "$freeze_version" \
+  --source "$absolute_bare_repository" --observation "$observation" \
+  --carry "$log_id" --propose-thread "$thread_id" --work-page first
+```
+
+Follow `review.page.next` as above. The same record and byte limits apply.
+Check `succession.counts` across the entire review. A nonzero `settle`
+count blocks confirmation. After settlement, start again at `first`.
+Only the last page returns `plan_sha256`. Pass its **input** token
+(`first` for one page), the exact digest and a justification containing
+non-whitespace text within 2,048 UTF-8 bytes.
+
+```sh
+magic-glass-box --db "$db" project recovery-confirm "$project" \
+  --generation 1 --recorded-by "$reviewer" --expected-version "$freeze_version" \
+  --source "$absolute_bare_repository" --observation "$observation" \
+  --carry "$log_id" --propose-thread "$thread_id" --work-page "$last_page_input" \
+  --plan-sha256 "$plan_sha256" \
+  --justification "Keep the compatibility decision and replan the unfinished import"
+```
+
+MGB checks the replacement again and records the decision only if the
+operator's recovery grant, freeze, observation, inventory, selections and
+previous confirmation still match. A newer observation requires a fresh
+review of the same source, branch, commit and tree. To choose a different
+target, abandon this freeze first. Reopening may resume work immediately.
+
+After an interruption, check `recovery-status` for `last_confirmation`.
+This receipt identifies the latest decision for the current freeze. It
+remains historical if the branch moves or the work changes. To revise it,
+review a fresh plan. Each confirmation preserves its own pages and reason.
+The proposed successor would need fresh operational grants, plans, tests,
+reviews and landing decisions. Recovery cannot reset a spending ceiling.
+
 ### Abandon recovery and reopen the original project
 
 If staying on the old project, first check outstanding effects and whether

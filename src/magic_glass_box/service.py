@@ -2249,6 +2249,28 @@ class ControlPlane:
             restoration_attempts=restoration_attempts,
         )
 
+    def plan_project_recovery(
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        **inputs: Any,
+    ) -> dict[str, Any]:
+        return self.database.plan_project_recovery(
+            project_key, observer=GitBaselineObserver(source), **inputs
+        )
+
+    def confirm_project_recovery(
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        **inputs: Any,
+    ) -> dict[str, Any]:
+        return self.database.confirm_project_recovery(
+            project_key, observer=GitBaselineObserver(source), **inputs
+        )
+
     def preview_baseline(
         self,
         project_key: str,
