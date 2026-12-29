@@ -365,13 +365,15 @@ class BaselineTests(BaselineFixture):
         with closing(self.db.connect()) as conn:
             conn.executescript(
                 "DROP TRIGGER project_first_generation; "
+                "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE IF EXISTS project_observations; PRAGMA user_version = 59;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 62)
+        self.assertEqual(self.db.initialize()["schema_version"], 63)
         self.assertEqual(self.db.get_project("sample"), self.project)
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()
@@ -382,6 +384,8 @@ class BaselineTests(BaselineFixture):
         with closing(self.db.connect()) as conn:
             conn.executescript(
                 "DROP TRIGGER project_first_generation; "
+                "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "

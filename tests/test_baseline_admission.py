@@ -266,13 +266,15 @@ class AdmissionTests(BaselineFixture):
         with closing(self.db.connect()) as connection:
             connection.executescript("""
                 DROP TRIGGER IF EXISTS project_first_generation;
+                DROP VIEW IF EXISTS frozen_projects;
+                DROP TABLE IF EXISTS project_recovery_events;
                 DROP TABLE IF EXISTS recovery_authority_versions;
                 DROP TABLE IF EXISTS project_generations;
                 DROP TABLE IF EXISTS baseline_decisions;
                 DROP TABLE IF EXISTS baseline_authority_versions;
                 PRAGMA user_version = 60;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 62)
+        self.assertEqual(self.db.initialize()["schema_version"], 63)
         self.assertEqual(self.db.list_project_observations("sample"), [observed])
         self.assertEqual(self.state(), {"admitted": None, "decisions": []})
         self.assertFalse(self.db.baseline_authority("sample", "operator")["enabled"])

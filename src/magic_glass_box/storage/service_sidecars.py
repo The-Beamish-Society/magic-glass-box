@@ -30,6 +30,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 from .workflow_plans import require_candidate_plan, require_workflow_plan
 
 MIN_SERVICE_OPERATION_LEASE_SECONDS = 5
@@ -796,6 +797,7 @@ class ServiceSidecarStorage:
                 or not binding["project_active"]
             ):
                 raise ConflictError("project capability is unavailable")
+            require_unfrozen(connection, binding["project_id"])
             binding_authorizes = (
                 binding["service_sidecar_id"] == sidecar_row["id"]
                 and binding["sidecar_content_sha256"] == sidecar_spec.digest
@@ -1071,7 +1073,8 @@ class ServiceSidecarStorage:
                     "s.content_sha256 AS sidecar_content_sha256, "
                     "operation_binding.project_capability_binding_id, "
                     "capability_binding.state AS capability_binding_state, "
-                    "project.active AS capability_project_active "
+                    "project.active AS capability_project_active, "
+                    "project.id AS project_id "
                     "FROM service_operations o "
                     "JOIN service_sidecars s ON s.id = o.service_sidecar_id "
                     "LEFT JOIN service_operation_capability_bindings "
@@ -1101,6 +1104,8 @@ class ServiceSidecarStorage:
                         or not row["capability_project_active"]
                     ):
                         raise ConflictError("project capability is unavailable")
+                    if row["project_capability_binding_id"] is not None:
+                        require_unfrozen(connection, row["project_id"])
                     if row["state"] not in {"pending", "retryable", "throttled"}:
                         raise ConflictError(
                             f"service operation cannot be invoked from {row['state']}"

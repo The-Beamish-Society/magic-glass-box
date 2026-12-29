@@ -26,6 +26,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 from .workflow_plans import (
     require_bound_run_plan,
     require_workflow_plan,
@@ -876,6 +877,7 @@ class RunStorage:
                 provider_grants = self._available_provider_grants(
                     connection, profile_spec
                 )
+                require_unfrozen(connection, project["id"])
                 connection.execute(
                     "INSERT INTO runs "
                     "(id, project_id, context_version_id, profile_version_id, "
@@ -1287,6 +1289,7 @@ class RunStorage:
             raise ConflictError(f"pinned provider grant is unavailable: {unavailable}")
 
         replacement_run_id = self.new_id("run")
+        require_unfrozen(connection, source["project_id"])
         connection.execute(
             "INSERT INTO runs "
             "(id, project_id, context_version_id, profile_version_id, "
@@ -1813,6 +1816,7 @@ class RunStorage:
                             "reviewer identity must differ from the producer identity"
                         )
 
+                require_unfrozen(connection, source["project_id"])
                 connection.execute(
                     "INSERT INTO runs "
                     "(id, project_id, context_version_id, profile_version_id, "
@@ -2215,7 +2219,7 @@ class RunStorage:
             try:
                 connection.execute("BEGIN IMMEDIATE")
                 row = connection.execute(
-                    "SELECT state, version, source_revision, started_at "
+                    "SELECT state, version, source_revision, started_at, project_id "
                     "FROM runs WHERE id = ?",
                     (run_id,),
                 ).fetchone()
@@ -2241,6 +2245,7 @@ class RunStorage:
                         "paused runs are controlled by provider recovery"
                     )
                 if target in {RunState.QUEUED, RunState.PREPARING, RunState.RUNNING}:
+                    require_unfrozen(connection, row["project_id"])
                     require_workflow_run_plan(connection, run_id, source_revision)
                 open_interactions = connection.execute(
                     "SELECT id, version FROM interactions "

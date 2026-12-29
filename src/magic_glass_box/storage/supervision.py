@@ -48,6 +48,7 @@ class SupervisionStorage:
                     "AND ra.state IN ('preparing', 'running')) AND NOT EXISTS ("
                     "SELECT 1 FROM interactions i WHERE i.run_id = pr.run_id "
                     "AND i.state = 'open') "
+                    "AND r.project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY pr.eligible_at, pr.created_at, pr.id LIMIT ?",
                     (now, stream_limit),
                 ).fetchall()
@@ -101,6 +102,7 @@ class SupervisionStorage:
                     "AND NOT EXISTS (SELECT 1 FROM supervisor_actions sa "
                     "WHERE sa.kind = 'run.execute' AND sa.subject_id = runs.id "
                     "AND sa.subject_version = runs.version) "
+                    "AND project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY created_at, id LIMIT ?",
                     (stream_limit,),
                 ).fetchall()
@@ -188,6 +190,7 @@ class SupervisionStorage:
                     "WHERE sa.kind = 'workflow.advance' "
                     "AND sa.subject_id = e.id "
                     "AND sa.subject_version = e.version) "
+                    "AND e.project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY e.created_at, e.id LIMIT ?",
                     (stream_limit,),
                 ).fetchall()
@@ -214,6 +217,7 @@ class SupervisionStorage:
                     "WHERE sa.kind = 'discovery.advance' "
                     "AND sa.subject_id = discovery_executions.id "
                     "AND sa.subject_version = discovery_executions.version) "
+                    "AND project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY created_at, id LIMIT ?",
                     (stream_limit,),
                 ).fetchall()
@@ -240,6 +244,7 @@ class SupervisionStorage:
                     "WHERE sa.kind = 'advisory.advance' "
                     "AND sa.subject_id = advisory_executions.id "
                     "AND sa.subject_version = advisory_executions.version) "
+                    "AND project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY created_at, id LIMIT ?",
                     (stream_limit,),
                 ).fetchall()
@@ -269,6 +274,7 @@ class SupervisionStorage:
                     "WHERE sa.kind = 'planning.advance' "
                     "AND sa.subject_id = work_planning_selections.id "
                     "AND sa.subject_version = work_planning_selections.version) "
+                    "AND project_id NOT IN (SELECT project_id FROM frozen_projects) "
                     "ORDER BY updated_at, id LIMIT ?",
                     (stream_limit,),
                 ).fetchall()
@@ -358,11 +364,22 @@ class SupervisionStorage:
                     (now, now, now),
                 )
                 row = connection.execute(
-                    "SELECT id, version FROM supervisor_actions WHERE "
-                    "(state = 'pending' AND available_at <= ? "
-                    "AND attempt_count < max_attempts) OR "
-                    "(state = 'claimed' AND lease_expires_at <= ? "
-                    "AND attempt_count < max_attempts) "
+                    "SELECT a.id, a.version FROM supervisor_actions a WHERE "
+                    "((a.state = 'pending' AND a.available_at <= ?) OR "
+                    "(a.state = 'claimed' AND a.lease_expires_at <= ?)) "
+                    "AND a.attempt_count < a.max_attempts "
+                    "AND (a.kind IN ('run.reconcile', 'attempt.reconcile') OR "
+                    "NOT EXISTS (SELECT 1 FROM frozen_projects f "
+                    "WHERE f.project_id IN ("
+                    "(SELECT project_id FROM runs WHERE id=a.run_id),"
+                    "(SELECT project_id FROM workflow_executions "
+                    "WHERE id=a.workflow_execution_id),"
+                    "(SELECT project_id FROM discovery_executions "
+                    "WHERE id=a.discovery_execution_id),"
+                    "(SELECT project_id FROM advisory_executions "
+                    "WHERE id=a.advisory_execution_id),"
+                    "(SELECT project_id FROM work_planning_selections "
+                    "WHERE id=a.planning_selection_id)))) "
                     "ORDER BY available_at, created_at, id LIMIT 1",
                     (now, now),
                 ).fetchone()
@@ -1054,6 +1071,8 @@ class SupervisionStorage:
                 )
                 row = connection.execute(
                     "SELECT id, version FROM supervisor_escalations WHERE "
+                    "run_id NOT IN (SELECT id FROM runs WHERE project_id IN "
+                    "(SELECT project_id FROM frozen_projects)) AND "
                     "channel = 'krab_reminder' AND ((state = 'pending' "
                     "AND available_at <= ? AND attempt_count < max_attempts) OR "
                     "(state = 'claimed' AND lease_expires_at <= ? "

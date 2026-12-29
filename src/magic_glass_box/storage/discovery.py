@@ -30,6 +30,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 MAX_DISCOVERY_ASK_RULINGS = 8
@@ -280,6 +281,7 @@ class DiscoveryStorage:
                             "on the project instance"
                         )
                     decision_owner = decision_owners[0]
+                    require_unfrozen(connection, project["id"])
                     connection.execute(
                         "INSERT INTO discovery_executions "
                         "(id, project_id, template_definition_id, "

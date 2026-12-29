@@ -653,26 +653,50 @@ def build_parser() -> argparse.ArgumentParser:
     recovery_authority.add_argument(
         "--generation", type=int, help="required for grant or revoke"
     )
-    recovery.add_argument("--generation", type=int, required=True)
-    recovery.add_argument(
-        "--work-page",
-        help="review work against replacement (first or next page token)",
+    freeze = project_commands.add_parser(
+        "recovery-freeze",
+        help="freeze starts and publication after reviewing the final work page",
     )
-    recovery.add_argument(
-        "--reason", required=True, help="why recovery is under consideration"
+    status = project_commands.add_parser(
+        "recovery-status", help="inspect the current recovery freeze without Git"
     )
-    recovery.add_argument(
-        "--restoration-attempts",
+    abandon = project_commands.add_parser(
+        "recovery-abandon",
+        help="release a freeze and allow the original project to resume",
+    )
+    for action in (status, abandon):
+        action.add_argument("project_key")
+        action.add_argument("--recorded-by", required=True, help="local user handle")
+    for action in (recovery, freeze, status, abandon):
+        action.add_argument("--generation", type=int, required=True)
+    abandon.add_argument("--expected-version", type=int, required=True)
+    abandon.add_argument(
+        "--reason",
         required=True,
-        help="what was tried to restore the prior commit",
+        help="why to abandon recovery and reopen the original project",
     )
+    freeze.add_argument("--reconciliation-sha256", required=True)
+    for action in (recovery, freeze):
+        action.add_argument(
+            "--work-page",
+            required=action is freeze,
+            help="first or next page token. For freeze reuse the last page's input.",
+        )
+        action.add_argument(
+            "--reason", required=True, help="why recovery is under consideration"
+        )
+        action.add_argument(
+            "--restoration-attempts",
+            required=True,
+            help="what was tried to restore the prior commit",
+        )
     for action in (preview, decide):
         action.add_argument(
             "--page",
             help="first or the previous page's next token. Reuse the final "
             "page's input when confirming.",
         )
-    for action in (preview, decide, recovery):
+    for action in (preview, decide, recovery, freeze):
         action.add_argument("project_key")
         action.add_argument(
             "--source",
@@ -2231,9 +2255,22 @@ def _dispatch(
                     )
                 return control.database.recovery_authority(args.project_key, args.user)
             return control.database.baseline_authority(args.project_key, args.user)
-        if args.project_command == "recovery-preview":
-            return control.preview_project_recovery(
+        if args.project_command == "recovery-status":
+            return control.database.recovery_status(
                 args.project_key,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+            )
+        if args.project_command == "recovery-abandon":
+            return control.database.abandon_project_recovery(
+                args.project_key,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                expected_version=args.expected_version,
+                reason=args.reason,
+            )
+        if args.project_command in ("recovery-preview", "recovery-freeze"):
+            inputs = dict(
                 work_page=args.work_page,
                 source=args.source,
                 observation=args.observation,
@@ -2242,6 +2279,13 @@ def _dispatch(
                 reason=args.reason,
                 restoration_attempts=args.restoration_attempts,
             )
+            if args.project_command == "recovery-freeze":
+                return control.freeze_project_recovery(
+                    args.project_key,
+                    reconciliation_sha256=args.reconciliation_sha256,
+                    **inputs,
+                )
+            return control.preview_project_recovery(args.project_key, **inputs)
         if args.project_command == "baseline-preview":
             return control.preview_baseline(
                 args.project_key,

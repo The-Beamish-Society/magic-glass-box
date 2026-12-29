@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from typing import Any
 
@@ -9,9 +10,10 @@ from ..baseline import GitBaselineObserver, Revision
 from ..baseline_delta import recovery_evidence
 from ..baseline_pages import validate_cursor
 from ..domain import ValidationError, canonical_json, content_sha256, require_string
-from ..recovery_review import review_page
+from ..recovery_review import review_page, settlement_counts
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
+from .recovery_freeze import current_event, record_event
 from .recovery_records import work_records
 
 
@@ -112,10 +114,112 @@ class ProjectRecoveryStorage:
             connection.commit()
         return current
 
-    def preview_project_recovery(
+    def _recovery_access(
+        self,
+        connection: sqlite3.Connection,
+        project_id: str,
+        user_id: str,
+        generation: int,
+    ) -> tuple[sqlite3.Row, dict[str, Any]]:
+        self._check_schema_version(connection)
+        context = _project(connection, project_id)
+        self._active_user(connection, user_id, role="recovery operator")
+        grant = _authority(connection, project_id, user_id)
+        if grant["generation"] != generation:
+            raise ConcurrentUpdateError("project generation changed")
+        if not grant["enabled"]:
+            raise ConflictError("user lacks project recovery authority")
+        return context, grant
+
+    def recovery_status(
+        self, project_key: str, *, generation: int, recorded_by: str
+    ) -> dict[str, Any]:
+        _check_generation(generation)
+        project_id = self.get_project(project_key)["id"]
+        user_id = self.get_user(recorded_by)["id"]
+        with self._read_snapshot() as connection:
+            self._recovery_access(connection, project_id, user_id, generation)
+            event = current_event(connection, project_id, generation)
+            if event["frozen"]:
+                try:
+                    records = work_records(connection, project_id)
+                except ConflictError:
+                    # Growth past the review budget cannot hide the version
+                    # needed to abandon the freeze. Null means unavailable.
+                    event["settlement"] = None
+                else:
+                    event["settlement"] = settlement_counts(records)
+            return event
+
+    def abandon_project_recovery(
         self,
         project_key: str,
         *,
+        generation: int,
+        recorded_by: str,
+        expected_version: int,
+        reason: str,
+    ) -> dict[str, Any]:
+        _check_generation(generation)
+        if type(expected_version) is not int or not 1 <= expected_version < 2**63:
+            raise ValidationError("expected version must be a positive SQLite integer")
+        if not require_string(reason, field="reason", max_bytes=2048).strip():
+            raise ValidationError("reason must contain non-whitespace text")
+        project_id = self.get_project(project_key)["id"]
+        user_id = self.get_user(recorded_by)["id"]
+        with self._connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            _, grant = self._recovery_access(
+                connection, project_id, user_id, generation
+            )
+            event = current_event(connection, project_id, generation)
+            if event["version"] != expected_version:
+                raise ConcurrentUpdateError("recovery freeze changed")
+            if not event["frozen"]:
+                raise ConflictError("project is not frozen")
+            result = record_event(
+                connection,
+                grant,
+                version=expected_version + 1,
+                at=self.now(),
+                reason=reason,
+            )
+            connection.commit()
+            return result
+
+    def preview_project_recovery(
+        self, project_key: str, **inputs: Any
+    ) -> dict[str, Any]:
+        return self._evaluate_project_recovery(
+            project_key, freeze_digest=None, **inputs
+        )
+
+    def freeze_project_recovery(
+        self,
+        project_key: str,
+        *,
+        reconciliation_sha256: str,
+        work_page: str,
+        **inputs: Any,
+    ) -> dict[str, Any]:
+        if not isinstance(reconciliation_sha256, str) or not re.fullmatch(
+            "[0-9a-f]{64}", reconciliation_sha256
+        ):
+            raise ValidationError("expected the exact work reconciliation SHA-256")
+        if work_page is None:
+            raise ValidationError("the final work page is required")
+        return self._evaluate_project_recovery(
+            project_key,
+            freeze_digest=reconciliation_sha256,
+            work_page=work_page,
+            **inputs,
+        )
+
+    def _evaluate_project_recovery(
+        self,
+        project_key: str,
+        *,
+        freeze_digest: str | None,
         observer: GitBaselineObserver,
         observation: int,
         generation: int,
@@ -135,32 +239,32 @@ class ProjectRecoveryStorage:
         project_id = self.get_project(project_key)["id"]
         user_id = self.get_user(recorded_by)["id"]
 
-        def inputs() -> dict[str, Any]:
-            with self._read_snapshot() as connection:
-                self._check_schema_version(connection)
-                context = _project(connection, project_id)
-                self._active_user(connection, user_id, role="recovery operator")
-                grant = _authority(connection, project_id, user_id)
-                if grant["generation"] != generation:
-                    raise ConcurrentUpdateError("project generation changed")
-                if not grant["enabled"]:
-                    raise ConflictError("user lacks project recovery authority")
-                snapshot = {"authority": grant} | comparison_inputs(
-                    connection,
-                    context,
-                    project_id=project_id,
-                    source_id=observer.source_id,
-                    observation=observation,
-                )
-                if snapshot["prior"] is None:
-                    raise ConflictError(
-                        "use ordinary first admission for a new project"
-                    )
-                if work_page is not None:
-                    snapshot["records"] = work_records(connection, project_id)
-                return snapshot
+        def inputs(connection: sqlite3.Connection) -> dict[str, Any]:
+            context, grant = self._recovery_access(
+                connection, project_id, user_id, generation
+            )
+            event = current_event(connection, project_id, generation)
+            snapshot = {
+                "authority": grant,
+                "freeze_version": event["version"],
+                "frozen": event["frozen"],
+            } | comparison_inputs(
+                connection,
+                context,
+                project_id=project_id,
+                source_id=observer.source_id,
+                observation=observation,
+            )
+            if snapshot["prior"] is None:
+                raise ConflictError("use ordinary first admission for a new project")
+            if work_page is not None:
+                snapshot["records"] = work_records(connection, project_id)
+            return snapshot
 
-        before = inputs()
+        with self._read_snapshot() as connection:
+            before = inputs(connection)
+        if freeze_digest is not None and before["frozen"]:
+            raise ConflictError("project is already frozen")
         observed = before["observation"]
         evidence = recovery_evidence(
             observer,
@@ -173,12 +277,11 @@ class ProjectRecoveryStorage:
                 if r["kind"] == "landed_path"
             },
         )
-        if inputs() != before:
-            raise ConcurrentUpdateError("recovery preview inputs changed, review again")
-        records = before.pop("records", [])
+        preflight = before.copy()
+        records = preflight.pop("records", [])
         replacements = evidence.pop("replacement_paths", {})
         preview = (
-            before
+            preflight
             | notes
             | evidence
             | {
@@ -194,7 +297,44 @@ class ProjectRecoveryStorage:
         )
         preview["recovery_preview_sha256"] = content_sha256(canonical_json(preview))
         if work_page is not None:
-            preview["review"] = review_page(
+            review = review_page(
                 preview["recovery_preview_sha256"], records, replacements, work_page
             )
-        return preview
+            if freeze_digest is None:
+                preview["review"] = review
+            elif review["page"]["next"] is not None:
+                raise ConflictError("finish reviewing all work pages first")
+            elif review["reconciliation_sha256"] != freeze_digest:
+                raise ConcurrentUpdateError("recovery review changed, restart at first")
+
+        if freeze_digest is not None:
+            # Rendering can be slow. Recheck the branch and evidence gap again
+            # before acquiring the writer lock, without rereading work blobs.
+            recovery_evidence(
+                observer,
+                ref=observed["ref"],
+                previous=Revision(**before["prior"]["revision"]),
+                proposed=Revision(**observed["remote"]),
+            )
+
+        # No Git commands inside the write transaction. Serialize the complete
+        # authority and inventory recheck with all starts and dispatch decisions.
+        with self._connection() as connection:
+            connection.execute("BEGIN" if freeze_digest is None else "BEGIN IMMEDIATE")
+            if inputs(connection) != before:
+                raise ConcurrentUpdateError(
+                    "recovery preview inputs changed, review again"
+                )
+            if freeze_digest is None:
+                return preview
+            result = record_event(
+                connection,
+                before["authority"],
+                version=before["freeze_version"] + 1,
+                at=self.now(),
+                reason=reason,
+                preview=preview,
+                digest=freeze_digest,
+            )
+            connection.commit()
+            return result

@@ -138,6 +138,25 @@ def _attention(record: Record) -> str | None:
     return None
 
 
+def settlement_counts(records: list[Record]) -> dict[str, int]:
+    """Summarize outstanding records, never infer permission to activate."""
+    counts: Counter[str] = Counter()
+    for record in records:
+        # A status check has no Git evidence. File applicability is only
+        # assessed in a full recovery preview.
+        if record["kind"] == "landed_path":
+            continue
+        if record["kind"] == "assignment" and record["state"] == "claimed":
+            counts["claimed_assignments"] += 1
+        if category := _attention(record):
+            counts[category] += 1
+        if record["kind"] == "attempt" and record["state"] in ("preparing", "running"):
+            counts["active_attempts"] += 1
+        if record["kind"] == "supervisor_action" and record["state"] == "claimed":
+            counts["claimed_actions"] += 1
+    return dict(counts)
+
+
 def _pages(records: list[Record]) -> list[list[Record]]:
     pages: list[list[Record]] = [[]]
     total = used = 2  # JSON array delimiters

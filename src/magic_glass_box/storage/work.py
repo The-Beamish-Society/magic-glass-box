@@ -22,6 +22,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 from .schema import (
     MAX_VISIBLE_ASSIGNMENT_EVENTS,
     MAX_WORK_ASSIGNMENTS_PER_THREAD,
@@ -44,7 +45,8 @@ class WorkStorage:
     @staticmethod
     def _work_author(connection: sqlite3.Connection, run_id: str) -> sqlite3.Row:
         row = connection.execute(
-            "SELECT r.work_thread_id, r.profile_version_id, r.state AS run_state, "
+            "SELECT r.project_id, r.work_thread_id, r.profile_version_id, "
+            "r.state AS run_state, "
             "wt.state AS thread_state, ra.id AS attempt_id, "
             "ra.runtime_adapter, ap.name AS profile_name, "
             "av.version AS profile_version "
@@ -776,6 +778,7 @@ class WorkStorage:
                         )
                     stored_id = existing["id"]
                 else:
+                    require_unfrozen(connection, author["project_id"])
                     target = connection.execute(
                         "SELECT av.id, av.version, ki.krab_instance_id "
                         "FROM agent_profiles ap JOIN agent_profile_versions av "
@@ -940,6 +943,7 @@ class WorkStorage:
                     raise ConflictError(
                         f"work assignment cannot be claimed: {current['state']}"
                     )
+                require_unfrozen(connection, author["project_id"])
                 reclaimed = current["state"] == "claimed"
                 changed = connection.execute(
                     "UPDATE work_assignments SET state = 'claimed', "

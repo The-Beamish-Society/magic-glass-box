@@ -37,6 +37,7 @@ from ..service_sidecar import (
 )
 from ..workflow_policy import WorkflowActivationSpec
 from .errors import ConcurrentUpdateError, ConflictError, NotFoundError, StorageError
+from .recovery_freeze import require_unfrozen
 from .workflow_plans import require_candidate_plan, require_workflow_plan
 
 MIN_INTEGRATION_LEASE_SECONDS = 1
@@ -505,6 +506,7 @@ class IntegrationStorage:
                     connection.commit()
                     assert row is not None
                     return self._queue_record(connection, row)
+                require_unfrozen(connection, policy.project_id)
                 require_candidate_plan(connection, policy.candidate_id)
                 state = (
                     "queued"
@@ -1121,6 +1123,7 @@ class IntegrationStorage:
                     )
                 if row["version"] != expected_version:
                     raise ConcurrentUpdateError("integration queue version changed")
+                require_unfrozen(connection, row["project_id"])
                 self._expire_ref_claims(connection, row["integration_ref_id"], now=now)
                 row = self._queue_row(connection, queue_item_id)
                 assert row is not None
@@ -1687,6 +1690,7 @@ class IntegrationStorage:
                     )
                 if queue["version"] != expected_version:
                     raise ConcurrentUpdateError("integration queue version changed")
+                require_unfrozen(connection, queue["project_id"])
                 workflow_binding = connection.execute(
                     "SELECT execution_id FROM workflow_landing_bindings "
                     "WHERE queue_item_id = ?",
@@ -1868,6 +1872,7 @@ class IntegrationStorage:
                     raise ConflictError("landing plan is already resolved")
                 queue = self._queue_row(connection, plan_row["queue_item_id"])
                 assert queue is not None
+                require_unfrozen(connection, queue["project_id"])
                 require_candidate_plan(connection, queue["candidate_id"])
                 nonce_rows = self._plan_nonce_rows(connection, plan_id)
                 if not nonce_rows:
@@ -2078,6 +2083,7 @@ class IntegrationStorage:
                     )
                 if queue["version"] != expected_version:
                     raise ConcurrentUpdateError("integration queue version changed")
+                require_unfrozen(connection, queue["project_id"])
                 workflow_binding = connection.execute(
                     "SELECT execution_id FROM workflow_landing_bindings "
                     "WHERE queue_item_id = ?",

@@ -255,7 +255,7 @@ project owner. There is no reset or override.
 
 ### Check what recovery would need
 
-**The current project stays active.** A recovery preview lets a maintainer
+**A preview leaves the project as it is.** A recovery preview lets a maintainer
 inspect the gap in the evidence. It leaves the last admission, work, budget
 and permissions alone. It cannot archive a project, start a successor,
 approve a replacement or start work. It does not freeze other activity.
@@ -385,6 +385,80 @@ and 8 MiB total in path order, reusing identical blobs. A failed read,
 malformed listing or oversized inventory stops the work review. Check
 the mirror or escalate the limit to the owner. A successful preflight
 alone cannot substitute for the missing evidence.
+
+### Freeze starts and publication
+
+A recovery freeze gives a maintainer time to settle work on the current
+project. Use it only when prepared to pause automatic work. A preview alone
+changes nothing. The freeze uses the same recovery permission, generation,
+reviewer, observation, source and notes as the completed review. Pass the
+**input** to its last page (`first` for one page) and that page's
+`review.reconciliation_sha256`.
+
+```sh
+magic-glass-box --db "$db" project recovery-freeze "$project" \
+  --generation 1 --recorded-by "$reviewer" --source "$absolute_bare_repository" \
+  --observation "$observation" --reason "$reason" \
+  --restoration-attempts "$attempts" --work-page "$last_page_input" \
+  --reconciliation-sha256 "$reviewed_digest"
+
+magic-glass-box --db "$db" project recovery-status "$project" \
+  --generation 1 --recorded-by "$reviewer"
+```
+
+MGB rebuilds the comparison, rechecks the Git tip and evidence gap, then
+serializes its final permission and work check with starts and dispatches.
+If anything reviewed has changed, restart the review at `first`. Git can
+change independently of SQLite. The freeze records the verified proposal
+and grants no permission to adopt it. The event's nested `preview` preserves
+what the operator inspected **before** the freeze. The top-level `frozen`
+and `version` describe the decision. If the command was interrupted, check
+status before retrying.
+
+| While frozen | What to do |
+| --- | --- |
+| New runs, retries, prepared launches, planning, workflow, discovery and advisory starts, new assignments and claims wait. | Let running workers finish on their original pins, or cancel them explicitly. Expired ownership can still be reconciled. |
+| Automatic launches, advancement, quota wake-ups and new reminder claims wait. | Keep the supervisor available for cleanup. Inspect open questions and pending actions. Other projects can run. |
+| New integration queue entries, claims, manual landing plans, nonce replacements, provider landings, project-bound service requests and invocations are blocked. | Record receipts from earlier operations. For uncertain effects use reconciliation only. Never send a replacement to discover whether the first request succeeded. |
+| The admitted baseline cannot change. | Keep observing and reviewing. An ordinary baseline decision requires reopening the project first. |
+
+An already authorized worker or network request can still start physically
+after the recorded decision. Treat it as in flight. A freeze cannot retract
+a command already given to a human, stop independent Git activity, or
+control a service operation with no project binding. Existing workers
+retain their inference grants and budget limits. Recording results,
+answering questions, updating the work log and reconciling earlier requests
+can change the work inventory. Repeat the work review before any later
+decision.
+
+While frozen, `recovery-status` reads `settlement` from the current database
+without contacting Git, a worker or a provider. It counts records in the
+work review's attention categories, plus active attempts, claimed assignments
+and claimed supervisor actions. One operation can have several records.
+Omitted categories have zero records. A null summary means the inventory
+exceeded a review limit. The freeze version remains available. Use the
+paged review for individual records and fresh file comparisons. Even an
+empty summary cannot authorize a successor.
+
+### Abandon recovery and reopen the original project
+
+If staying on the old project, first check outstanding effects and whether
+queued work can safely resume. A currently authorized recovery operator can
+release the exact freeze with a reason, even if the source is offline.
+Use the top-level event version returned by `recovery-status`.
+
+```sh
+magic-glass-box --db "$db" project recovery-abandon "$project" \
+  --generation 1 --recorded-by "$reviewer" --expected-version "$freeze_version" \
+  --reason "The prior history has been restored and queued work can resume"
+```
+
+This reopens the original generation. Its existing policies can resume
+eligible work immediately. The command itself sends no requests and
+does not resolve any uncertain effects. Revoking a grant or restarting
+the controller never releases a freeze. An earlier review cannot be reused
+after a freeze and release. No command here archives the project, transfers
+work, resets spending or activates a successor.
 
 ## Interpret the comparison
 

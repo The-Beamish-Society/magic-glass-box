@@ -14,6 +14,7 @@ from ..domain import ValidationError, canonical_json, content_sha256
 from ..git_refs import normalize_branch_ref
 from .baseline import _record as observation_record
 from .errors import ConcurrentUpdateError, ConflictError
+from .recovery_freeze import require_unfrozen
 
 
 def _project(connection: sqlite3.Connection, project_id: str) -> sqlite3.Row:
@@ -301,6 +302,7 @@ class BaselineAdmissionStorage:
             connection.execute("BEGIN IMMEDIATE")
             if self._baseline_inputs(connection, **keys) != inputs:
                 raise ConcurrentUpdateError("baseline decision inputs changed")
+            require_unfrozen(connection, keys["project_id"])
             row = connection.execute(
                 "INSERT INTO baseline_decisions "
                 "(project_id, observation_sequence, recorded_by, authority_version, "

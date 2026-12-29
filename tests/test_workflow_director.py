@@ -3695,6 +3695,8 @@ class WorkflowDirectorTests(unittest.TestCase):
             self.assertEqual(content_sha256(proof), digest)
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
+                "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
@@ -6841,6 +6843,8 @@ class WorkflowDirectorTests(unittest.TestCase):
         with closing(self.database.connect()) as connection, connection:
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
+                "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "

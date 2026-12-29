@@ -100,6 +100,11 @@ def build_schema_57_planning_database(
     with (
         mock.patch.object(storage_core, "SCHEMA_VERSION", 57),
         mock.patch.object(storage_core, "SCHEMA", SCHEMA_V57),
+        # Only while manufacturing historical rows. The v57 writers had no
+        # project recovery ledger. Use the real guards after migration.
+        mock.patch("magic_glass_box.storage.work_planning.require_unfrozen"),
+        mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
+        mock.patch("magic_glass_box.storage.attempts.require_unfrozen"),
     ):
         legacy = Database(path)
         # Build the historical schema without running today's status queries
