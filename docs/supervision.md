@@ -118,6 +118,14 @@ returns responsibility to its owner and the control room retains the exhausted
 action. Classified failures still become `exhausted` after their final attempt.
 There is no unbounded or catch-all retry loop.
 
+During a [recovery freeze](baseline-observations.md#freeze-starts-and-publication),
+only `run.reconcile` and `attempt.reconcile` can claim work on that project.
+Other pending actions and expired claims with retries left wait for release.
+If a freeze blocks a start after the supervisor has claimed it,
+`RecoveryFrozenError` is an explicit exception to the conflict rule. The
+supervisor defers the current action and restores the attempt it just
+claimed. An obsolete action can still settle.
+
 Answered interactions queue their run only when the previous attempt is gone.
 An opted-in queued run is then discovered by the same normal action path; no
 special in-memory resume signal is required.

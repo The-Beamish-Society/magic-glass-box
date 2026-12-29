@@ -53,11 +53,18 @@ class FreezeTests(RecoveryFixture):
         return self.db.abandon_project_recovery("sample", **(args | kwargs))
 
     def test_freeze_and_explicit_abandon_survive_restart_without_reusing_a_review(self):
-        self.assertFalse(self.status()["frozen"])
-        self.assertEqual(self.status()["version"], 0)
+        self.assertEqual(
+            self.status(),
+            {
+                "project_id": self.project["id"],
+                "generation": 1,
+                "version": 0,
+                "frozen": False,
+            },
+        )
         digest = self.review()
         result = self.freeze(digest)
-        self.assertTrue(result["frozen"])
+        self.assertIs(result["frozen"], True)
         self.assertEqual(result["project_id"], self.project["id"])
         self.assertEqual(result["generation"], 1)
         self.assertEqual(result["version"], 1)
@@ -72,14 +79,17 @@ class FreezeTests(RecoveryFixture):
         self.assertTrue(result["recorded_at"])
         self.assertEqual(self.status(), result | {"settlement": {}})
         self.assertEqual(self.db.project_baseline("sample")["admitted"], self.admitted)
+        reviewed = self.review()
         with self.assertRaisesRegex(ConflictError, "already frozen"):
-            self.freeze(self.review())
+            self.freeze(reviewed)
+        with self.assertRaises(ConcurrentUpdateError):
+            self.abandon(expected_version=2**63 - 1)
         with self.assertRaises(ConcurrentUpdateError):
             self.abandon(expected_version=2)
         self.assertEqual(self.status(), result | {"settlement": {}})
         released = self.abandon()
         self.assertEqual(released, self.status())
-        self.assertFalse(released["frozen"])
+        self.assertIs(released["frozen"], False)
         self.assertEqual(released["version"], 2)
         self.assertEqual(released["reason"], "History restored")
         with self.assertRaises(ConcurrentUpdateError):
@@ -108,11 +118,51 @@ class FreezeTests(RecoveryFixture):
                     db.execute(stmt)
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
 
+    def test_only_confirmation_holds_writer_during_final_authority_check(self):
+        access = self.db._recovery_access
+        locked = []
+
+        def check(*args, **kwargs):
+            grant = access(*args, **kwargs)
+            with closing(self.db.connect()) as rival:
+                rival.execute("PRAGMA busy_timeout = 0")
+                try:
+                    rival.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as exc:
+                    self.assertEqual(exc.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+                    locked.append(True)
+                else:
+                    rival.rollback()
+                    locked.append(False)
+            return grant
+
+        with patch.object(self.db, "_recovery_access", side_effect=check):
+            digest = self.review()
+            self.assertEqual(locked, [False, False])
+            locked.clear()
+            self.freeze(digest)
+            self.assertEqual(locked, [False, True])
+
+    def test_settlement_counts_each_record_and_skips_path_comparison(self):
+        from magic_glass_box.recovery_review import settlement_counts
+
+        records = [
+            {"kind": "landed_path", "path": "changed.txt"},
+            {"kind": "supervisor_action", "state": "pending"},
+        ]
+        for i in (1, 2):
+            for kind in ("assignment", "supervisor_action"):
+                records.append({"id": i, "kind": kind, "state": "claimed"})
+        self.assertEqual(
+            settlement_counts(records),
+            {"claimed_assignments": 2, "claimed_actions": 2, "scheduled_work": 3},
+        )
+
     def test_cannot_substitute_inspection_for_complete_work_or_change_proposal(self):
         view = self.preview()
         digest = self.review()
         before = dump(self.db)
-        for value in (None, True, " ", "z" * 64, "c" * 63):
+        for value in (None, True, " ", "z" * 64, "c" * 63, "d" * 65, digest + "\n"):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 self.freeze(value)
         for value, overrides in (
@@ -219,20 +269,19 @@ class FreezeTests(RecoveryFixture):
             self.review(),
         )
         self.source.rename(self.root / "offline")
-        self.assertTrue(result["frozen"])
-        self.assertEqual(
-            result | {"settlement": {}}, self.command("recovery-status", *identity)
+        self.assertIs(result["frozen"], True)
+        status = self.command("recovery-status", *identity)
+        self.assertIs(status["frozen"], True)
+        self.assertEqual(result | {"settlement": {}}, status)
+        released = self.command(
+            "recovery-abandon",
+            *identity,
+            "--expected-version",
+            "1",
+            "--reason",
+            "Unable to recover",
         )
-        self.assertFalse(
-            self.command(
-                "recovery-abandon",
-                *identity,
-                "--expected-version",
-                "1",
-                "--reason",
-                "Unable to recover",
-            )["frozen"]
-        )
+        self.assertIs(released["frozen"], False)
 
     def test_migration_of_real_v62_preserves_grant_and_starts_unfrozen(self):
         before = self.db.recovery_authority("sample", "operator")
@@ -307,7 +356,7 @@ class FreezeWorkTests(RecoveryFixture):
         t.setUp()
         return t
 
-    def pause(self, t, project):
+    def freeze_request(self, t, project):
         self.db = t.database
         self.service = ControlPlane(self.db)
         self.grant(project=project)
@@ -342,9 +391,11 @@ class FreezeWorkTests(RecoveryFixture):
             if not review["page"]["next"]:
                 break
             args["work_page"] = review["page"]["next"]
-        self.service.freeze_project_recovery(
-            project, **args, reconciliation_sha256=review["reconciliation_sha256"]
-        )
+        return args | {"reconciliation_sha256": review["reconciliation_sha256"]}
+
+    def pause(self, t, project):
+        request = self.freeze_request(t, project)
+        self.service.freeze_project_recovery(project, **request)
         self.db = Database(self.db.path)
         self.key = project
 
@@ -364,6 +415,91 @@ class FreezeWorkTests(RecoveryFixture):
 
     def blocked(self):
         return self.assertRaisesRegex(ConflictError, "frozen for recovery")
+
+    def test_in_flight_heartbeats_preserve_review_and_worker_ownership(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        reminder, due = t.create_claimed_escalation()
+        attempt = db.get_run(reminder["run_id"])["attempts"][-1]
+        with patch.object(
+            db, "now", return_value=due.isoformat(timespec="microseconds")
+        ):
+            t.create_run(t.automatic_policy())
+            db.enqueue_supervisor_actions()
+            action = db.claim_supervisor_action(owner_id="runner")
+            request = self.freeze_request(t, "box-project")
+            renewed = db.renew_run_attempt_lease(
+                attempt["id"], owner_id="live-owner", lease_seconds=3600
+            )
+            self.assertNotEqual(
+                renewed["lease_expires_at"], attempt["lease_expires_at"]
+            )
+            for claim, renew, owner in (
+                (action, db.renew_supervisor_action_lease, "runner"),
+                (reminder, db.renew_supervisor_escalation_lease, "supervisor-one"),
+            ):
+                update = renew(
+                    claim["id"],
+                    owner_id=owner,
+                    expected_version=claim["version"],
+                    lease_seconds=120,
+                )
+                self.assertNotEqual(
+                    update["lease_expires_at"], claim["lease_expires_at"]
+                )
+            result = self.service.freeze_project_recovery("box-project", **request)
+            self.assertIs(result["frozen"], True)
+            self.assertEqual(
+                result["reconciliation_sha256"], request["reconciliation_sha256"]
+            )
+            with self.assertRaises(ConflictError):
+                db.claim_expired_run_attempt(attempt["id"], owner_id="other")
+
+    def test_claim_by_a_different_owner_invalidates_review(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        run = t.create_run()
+        attempt = db.begin_run_attempt(
+            run["id"],
+            runtime_adapter="command",
+            owner_id="first",
+            expected_run_version=run["version"],
+        )
+        request = self.freeze_request(t, "box-project")
+        with patch.object(db, "now", return_value=attempt["lease_expires_at"]):
+            db.claim_expired_run_attempt(attempt["id"], owner_id="second")
+        with self.assertRaises(ConcurrentUpdateError):
+            self.service.freeze_project_recovery("box-project", **request)
+        self.assertIs(
+            db.recovery_status("box-project", generation=1, recorded_by="operator")[
+                "frozen"
+            ],
+            False,
+        )
+
+    def test_dispatch_renewal_preserves_review_but_release_invalidates_it(self):
+        from tests.test_provider_service import ProviderServiceTests
+
+        t = self.fixture(ProviderServiceTests)
+        db = t.database
+        run = t.create_run()
+        slot = db.reserve_provider_dispatch(
+            run["id"], "example-main", expected_grant_id=t.grant["id"], lease_seconds=60
+        )
+        request = self.freeze_request(t, "box-project")
+        renewed = db.renew_provider_dispatch(slot["id"], lease_seconds=120)
+        self.assertNotEqual(renewed["expires_at"], slot["expires_at"])
+        args = request.copy()
+        digest = args.pop("reconciliation_sha256")
+        review = self.service.preview_project_recovery("box-project", **args)["review"]
+        self.assertEqual(review["reconciliation_sha256"], digest)
+        self.assertTrue(db.release_provider_dispatch(slot["id"]))
+        with self.assertRaises(ConcurrentUpdateError):
+            self.service.freeze_project_recovery("box-project", **request)
 
     def test_live_worker_keeps_pin_and_can_finish_but_prepared_launch_cannot_start(
         self,
@@ -480,6 +616,7 @@ class FreezeWorkTests(RecoveryFixture):
             [a["kind"] for a in self.db.enqueue_supervisor_actions()], ["run.reconcile"]
         )
         action = self.db.claim_supervisor_action(owner_id="runner")
+        self.assertIsNotNone(action)
         self.assertEqual(action["kind"], "run.reconcile")
         self.assertEqual(self.settlement()["claimed_actions"], 1)
         self.assertIsNone(self.db.claim_supervisor_action(owner_id="runner"))
@@ -488,6 +625,67 @@ class FreezeWorkTests(RecoveryFixture):
         self.assertEqual(
             self.db.claim_supervisor_action(owner_id="runner")["id"], scheduled["id"]
         )
+
+    def test_supervisor_holds_advancement_before_and_after_enqueue(self):
+        from tests.test_advisory_execution import AdvisoryExecutionStorageTests
+        from tests.test_discovery_execution import DiscoveryExecutionStorageTests
+        from tests.test_workflow_plan_admission import WorkflowPlanAdmissionTests
+
+        for fixture, project, kind in (
+            (WorkflowPlanAdmissionTests, "planning-execution", "planning.advance"),
+            (WorkflowPlanAdmissionTests, "planning-execution", "workflow.advance"),
+            (DiscoveryExecutionStorageTests, "discovery-project", "discovery.advance"),
+            (AdvisoryExecutionStorageTests, "advisory-execution", "advisory.advance"),
+        ):
+            for queued in (False, True):
+                with self.subTest(kind=kind, queued=queued):
+                    # Each review needs its own original and replacement Git history.
+                    case = self.fixture(FreezeWorkTests)
+                    t = case.fixture(fixture)
+                    if kind == "workflow.advance":
+                        t.approved()
+                    if kind == "planning.advance":
+                        t.select()
+                    else:
+                        t.start()
+                    db = t.database
+                    if queued:
+                        (action,) = db.enqueue_supervisor_actions()
+                        self.assertEqual(action["kind"], kind)
+                    case.pause(t, project)
+                    self.assertEqual(db.enqueue_supervisor_actions(), [])
+                    self.assertIsNone(db.claim_supervisor_action(owner_id="runner"))
+                    if queued:
+                        self.assertEqual(db.get_supervisor_action(action["id"]), action)
+                    case.release()
+                    if not queued:
+                        (action,) = db.enqueue_supervisor_actions()
+                    claim = db.claim_supervisor_action(owner_id="runner")
+                    self.assertEqual(claim["kind"], kind)
+                    self.assertEqual(claim["id"], action["id"])
+                    self.assertEqual(claim["attempt_count"], 1)
+
+    def test_frozen_project_allows_claiming_expired_attempt_cleanup(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        run = t.create_run()
+        attempt = db.begin_run_attempt(
+            run["id"],
+            runtime_adapter="command",
+            owner_id="old-owner",
+            expected_run_version=run["version"],
+            lease_seconds=60,
+        )
+        self.pause(t, "box-project")
+        with patch.object(db, "now", return_value=attempt["lease_expires_at"]):
+            (cleanup,) = db.enqueue_supervisor_actions()
+            self.assertEqual(cleanup["kind"], "attempt.reconcile")
+            self.assertEqual(cleanup["subject_id"], attempt["id"])
+            claim = db.claim_supervisor_action(owner_id="runner")
+            self.assertIsNotNone(claim)
+            self.assertEqual(claim["id"], cleanup["id"])
 
     def test_new_project_dispatch_and_retries_stop_but_uncertain_calls_can_reconcile(
         self,
@@ -798,6 +996,44 @@ class FreezeWorkTests(RecoveryFixture):
             self.release()
             db.enqueue_supervisor_actions()
             self.assertEqual(db.get_run(run["id"])["state"], "queued")
+
+    def test_preclaimed_launch_keeps_retry_when_coordinator_wraps_refusal(self):
+        from magic_glass_box.orchestration import RunCoordinator
+        from magic_glass_box.supervision import Supervisor
+        from tests.test_supervision import (
+            FakeEscalationTransport,
+            SupervisionDatabaseTests,
+        )
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        run = t.create_run(t.automatic_policy())
+        db.enqueue_supervisor_actions()
+        action = db.claim_supervisor_action(owner_id="runner")
+        self.assertEqual(action["kind"], "run.execute")
+        self.pause(t, "box-project")
+        coordinator = RunCoordinator(db, object(), object(), None, object())
+        supervisor = Supervisor(
+            db,
+            coordinator,
+            FakeEscalationTransport(),
+            supervisor_id="runner",
+            max_workers=1,
+        )
+        self.addCleanup(supervisor.close)
+        with self.assertLogs("magic_glass_box.supervision", level="WARNING"):
+            supervisor._run_action(action)
+        held = db.get_supervisor_action(action["id"])
+        self.assertEqual(held["state"], "pending")
+        self.assertEqual(held["attempt_count"], 0)
+        self.assertIsNone(held["last_error_code"])
+        self.assertEqual(db.get_run(run["id"])["attempts"], [])
+        with patch.object(db, "now", return_value=held["available_at"]):
+            self.assertIsNone(db.claim_supervisor_action(owner_id="runner"))
+            self.release()
+            claimed = db.claim_supervisor_action(owner_id="runner")
+            self.assertEqual(claimed["id"], action["id"])
+            self.assertEqual(claimed["attempt_count"], 1)
 
     def test_preclaimed_planner_is_deferred_without_failing_its_selection(self):
         from magic_glass_box.planning_director import PlanningDirector

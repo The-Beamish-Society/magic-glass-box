@@ -363,6 +363,8 @@ class SupervisionStorage:
                     "AND lease_expires_at <= ? AND attempt_count >= max_attempts",
                     (now, now, now),
                 )
+                # Reconcile existing workers even during recovery. All other
+                # project actions wait, including claims whose lease expired.
                 row = connection.execute(
                     "SELECT a.id, a.version FROM supervisor_actions a WHERE "
                     "((a.state = 'pending' AND a.available_at <= ?) OR "

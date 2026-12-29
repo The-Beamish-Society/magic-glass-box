@@ -374,6 +374,13 @@ someone read the pages. Each request rebuilds the inventory. Changes to
 the preflight or reviewed evidence invalidate the continuation. Restart
 with `first` if a change occurs, even on a page you already read.
 
+A routine heartbeat can extend a lease while you read. The review omits
+renewable deadlines for worker attempts, supervisor actions, reminders
+and provider dispatch reservations. Renewal alone leaves the review
+valid. A new owner, a changed claim version or a released reservation
+requires a fresh review. Use the live ownership records for expiry
+decisions. A review cannot tell you that a worker has stopped.
+
 Each records array fits 64 records and 128 KiB. All arrays together
 fit 4,096 records and 4 MiB. These limits count UTF-8 bytes of compact
 canonical JSON including commas and brackets. CLI indentation, the
@@ -432,13 +439,17 @@ can change the work inventory. Repeat the work review before any later
 decision.
 
 While frozen, `recovery-status` reads `settlement` from the current database
-without contacting Git, a worker or a provider. It counts records in the
-work review's attention categories, plus active attempts, claimed assignments
-and claimed supervisor actions. One operation can have several records.
-Omitted categories have zero records. A null summary means the inventory
-exceeded a review limit. The freeze version remains available. Use the
-paged review for individual records and fresh file comparisons. Even an
-empty summary cannot authorize a successor.
+without contacting Git, a worker or a provider. It counts outstanding work
+in the review's database categories, plus active attempts, claimed
+assignments and claimed supervisor actions. One operation can have several
+records. For these counts, a missing category means zero.
+
+**File comparisons are unavailable offline.** Status always omits
+`inspect_paths`, even when landed files contradict the proposed tree.
+Repeat the paged work review to inspect those files. A null `settlement`
+means the inventory exceeded a review limit and all counts are unavailable.
+The freeze version remains available. Even an empty summary cannot
+authorize a successor.
 
 ### Abandon recovery and reopen the original project
 

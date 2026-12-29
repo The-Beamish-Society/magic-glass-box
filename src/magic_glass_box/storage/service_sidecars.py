@@ -1104,6 +1104,8 @@ class ServiceSidecarStorage:
                         or not row["capability_project_active"]
                     ):
                         raise ConflictError("project capability is unavailable")
+                    # An unbound administrative call has no project to freeze.
+                    # Keep reconciliation of earlier calls available below.
                     if row["project_capability_binding_id"] is not None:
                         require_unfrozen(connection, row["project_id"])
                     if row["state"] not in {"pending", "retryable", "throttled"}:
