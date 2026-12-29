@@ -4485,21 +4485,33 @@ historical spend and budget obligations intact. Require fresh operational
 grants, plans, validation, reviews and landing decisions. Route late results
 back to their original generation. Keep the message carrier unchanged.
 
-**Work on the shared Krab project.** Bind MGB's use of each claim,
-submission, review and delivery to its original project generation and
-exact Krab identifiers. At freeze, inventory open operations. Recheck at
-activation. Settle in-flight effects or block activation if their outcome
-is uncertain. Leave known open claims with the archive. Never close or
-reassign another participant's work automatically. Require a fresh binding
-for successor work, even when the project and work reference match.
-If a reply cannot be correlated, hold it for reconciliation.
+#### Work on the shared Krab project
 
-**Proof.** Interrupt activation before and after commit. Restart and retry
+Bind MGB's use of each claim, submission, review and delivery to its
+original project generation and exact Krab identifiers. At freeze,
+inventory open operations. For a freeze recorded before MGB tracked
+Krab operations, build and review that inventory before activation.
+Missing local records cannot establish that Krab has no outstanding work.
+Block activation until the inventory is complete.
+
+Recheck at activation. Settle in-flight effects or block activation if
+their outcome is uncertain. Leave confirmed prior claims with the archive.
+If a legacy claim has no binding and its origin cannot be established,
+block activation for reconciliation. Never close or reassign another
+participant's work automatically. Require a fresh binding for successor
+work, even when the project and work reference match. Hold uncorrelated
+replies for reconciliation.
+
+#### Activation proof
+
+Interrupt activation before and after commit. Restart and retry
 the same request, then race two operators against one freeze. Verify one
 successor, one archive and one generation able to act. Change the tip,
 withdraw the grant or record a later decision before activation and verify
 the old request cannot take effect. Deliver an old result after cutover.
-On the same Krab project, replay a prior claim review and a delayed reply.
+Rehearse a legacy freeze with an unbound claim and verify the block.
+After reconciliation and cutover on the same Krab project, replay a prior
+claim review and a delayed reply.
 Only the archive can record them. Verify they cannot release a hold, answer
 a question or authorize work on the successor.
 Show the original record, the replacement's blocked actions and the same
@@ -5260,7 +5272,10 @@ quarantined content, and a replacement receives only approved inputs. Trace
 one prior delivery through a dependent decision, release one reviewed artifact
 and show that unrelated seats can continue.
 
-### Research before extending messaging
+## Research before extending messaging
+
+**Proposed and unscheduled.** Any integration of latent communication
+needs a separate decision after the research is available.
 
 Use the same authenticated sender and message with and without an independent
 grant. Verify that the recipient can identify the sender in both cases and

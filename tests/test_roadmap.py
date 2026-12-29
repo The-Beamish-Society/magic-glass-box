@@ -23,6 +23,13 @@ class RoadmapTests(unittest.TestCase):
         self.assertTrue(path.is_file(), f"missing docs/{name}")
         return path.read_text(encoding="utf-8")
 
+    def check_decisions(self, name: str, *decisions: str) -> None:
+        # Guard short, reviewed commitments while allowing paragraph reflow.
+        text = " ".join(self.guide(name).split())
+        for decision in decisions:
+            with self.subTest(guide=name, decision=decision):
+                self.assertTrue(decision in text, f"check decision in {name}")
+
     def test_delivery_snapshot(self) -> None:
         # Advance this record alongside the table when a slice lands.
         # This checks the recorded snapshot, never live GitHub state.
@@ -61,25 +68,63 @@ class RoadmapTests(unittest.TestCase):
 
     def test_messaging_sequence(self) -> None:
         roadmap = self.guide("roadmap.md")
+        summary = roadmap.partition("## Post-M18 proof order")[2].split("\n## ")[0]
+        order = ["21", "22", "23", "24", "25", "26+"]
+        self.assertEqual(re.findall(r"^\| M(2[1-6]\+?) \|", summary, re.M), order)
         self.assertEqual(
-            re.findall(r"^## Milestone (2[1-6]\+?):", roadmap, re.M),
-            ["21", "22", "23", "24", "25", "26+"],
+            re.findall(r"^## Milestone (2[1-6]\+?):", roadmap, re.M), order
         )
-        self.assertTrue(
-            "Krab carries project messages through M24." in roadmap,
-            "check Krab compatibility window",
-        )
-        self.assertTrue(
-            "**Planned after M24.**" in roadmap, "check M25 delivery status"
+        self.check_decisions(
+            "roadmap.md",
+            "| M25 | Native coordination messaging |",
+            "| M26+ | Provider breadth by demonstrated need |",
+            "Krab carries project messages through M24.",
+            "**Planned after M24.**",
         )
         self.assertEqual(
             re.findall(r"^\| (M25[A-Z]) \|", roadmap, re.M),
             ["M25A", "M25B", "M25C", "M25D"],
         )
-        self.assertIn(
-            "**Planned for [M25]", self.guide("native-coordination-messaging.md")
+        self.check_decisions(
+            "native-coordination-messaging.md",
+            "**Planned for [M25]",
+            "Krab carries messages through M24",
+            "remain unscheduled.",
         )
-        self.assertIn("[M26+ conformance candidate]", self.guide("jira-provider.md"))
+        self.check_decisions("product-thesis.md", "[Native messaging in M25]")
+        self.check_decisions("architecture.md", "[M25 design]")
+        self.check_decisions("jira-provider.md", "[M26+ conformance candidate]")
+
+    def test_unscheduled_proposals(self) -> None:
+        self.assertEqual(
+            re.findall(
+                r"^## (.+)\n\n\*\*Proposed and unscheduled\.\*\*",
+                self.guide("roadmap.md"),
+                re.M,
+            ),
+            [
+                "Candidate milestone: independent human approval",
+                "Candidate milestone: delegated authority and provenance",
+                "Horizon: seat quarantine and clean replacement",
+                "Research before extending messaging",
+            ],
+        )
+
+    def test_recovery_and_transport_boundaries(self) -> None:
+        self.check_decisions(
+            "roadmap.md",
+            "A running worker keeps its pins",
+            "Route late results back to their original generation.",
+            "Require a fresh binding for successor work",
+            "Block activation until the inventory is complete.",
+            "replay a prior claim review and a delayed reply",
+        )
+        self.check_decisions(
+            "native-coordination-messaging.md",
+            "the archived and successor project generations",
+            "A matching project or role alone never grants successor access.",
+            "If activation won, reject the cancellation.",
+        )
 
     def test_links_within_docs(self) -> None:
         # The mutation workspace includes docs/ but omits repository-level

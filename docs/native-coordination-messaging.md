@@ -43,9 +43,10 @@ A **project generation** identifies the active project and its work history.
 A **transport generation** identifies the single authoritative carrier for
 one route. Replacing a worker changes neither. [Project recovery](roadmap.md#m21b2e-recovery-cutover)
 does not migrate mail. Switching carriers does not transfer work or activate
-a project. The same Krab project can span both generations. MGB must
-correlate claims, verdicts and deliveries to the generation that started
-them. A matching project or role alone never grants successor access.
+a project. The [same Krab project](roadmap.md#work-on-the-shared-krab-project)
+can span the archived and successor project generations. MGB must correlate
+claims, verdicts and deliveries to the generation that started them.
+A matching project or role alone never grants successor access.
 
 ## What a message can establish
 
