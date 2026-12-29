@@ -606,6 +606,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_confirmations; "
                 "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
@@ -633,6 +634,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
+                "DROP TABLE project_recovery_confirmations; "
                 "DROP TABLE project_recovery_events; "
                 "DROP TABLE recovery_authority_versions; "
                 "DROP TABLE project_generations; "
@@ -668,7 +670,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.database = Database(self.database_path)
         first = self.database.initialize()
         self.assertEqual(first, self.database.initialize())
-        self.assertEqual(first["schema_version"], 63)
+        self.assertEqual(first["schema_version"], 64)
         with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(

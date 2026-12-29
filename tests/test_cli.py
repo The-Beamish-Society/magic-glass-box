@@ -920,6 +920,11 @@ class CLITests(unittest.TestCase):
                         "freeze starts and publication after reviewing the final "
                         "work page",
                     ),
+                    ("recovery-plan", "review a frozen project's successor plan"),
+                    (
+                        "recovery-confirm",
+                        "record an exact successor plan without activation",
+                    ),
                     (
                         "recovery-status",
                         "inspect the current recovery freeze without Git",
@@ -1491,6 +1496,24 @@ class CLITests(unittest.TestCase):
                     "--work-page",
                     "--reason",
                     "--restoration-attempts",
+                    "--source",
+                    "--observation",
+                    "--recorded-by",
+                ),
+                ("project", "recovery-plan"): (
+                    "--generation",
+                    "--expected-version",
+                    "--work-page",
+                    "--source",
+                    "--observation",
+                    "--recorded-by",
+                ),
+                ("project", "recovery-confirm"): (
+                    "--generation",
+                    "--expected-version",
+                    "--work-page",
+                    "--plan-sha256",
+                    "--justification",
                     "--source",
                     "--observation",
                     "--recorded-by",
@@ -3365,6 +3388,8 @@ class CLITests(unittest.TestCase):
                 "recovery-freeze": (
                     "freeze starts and publication after reviewing the final work page"
                 ),
+                "recovery-plan": "review a frozen project's successor plan",
+                "recovery-confirm": "record an exact successor plan without activation",
                 "recovery-status": "inspect the current recovery freeze without Git",
                 "recovery-abandon": (
                     "release a freeze and allow the original project to resume"

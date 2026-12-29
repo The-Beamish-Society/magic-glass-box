@@ -657,6 +657,12 @@ def build_parser() -> argparse.ArgumentParser:
         "recovery-freeze",
         help="freeze starts and publication after reviewing the final work page",
     )
+    plan = project_commands.add_parser(
+        "recovery-plan", help="review a frozen project's successor plan"
+    )
+    confirm = project_commands.add_parser(
+        "recovery-confirm", help="record an exact successor plan without activation"
+    )
     status = project_commands.add_parser(
         "recovery-status", help="inspect the current recovery freeze without Git"
     )
@@ -667,13 +673,47 @@ def build_parser() -> argparse.ArgumentParser:
     for action in (status, abandon):
         action.add_argument("project_key")
         action.add_argument("--recorded-by", required=True, help="local user handle")
-    for action in (recovery, freeze, status, abandon):
+    for action in (recovery, freeze, plan, confirm, status, abandon):
         action.add_argument("--generation", type=int, required=True)
     abandon.add_argument("--expected-version", type=int, required=True)
     abandon.add_argument(
         "--reason",
         required=True,
         help="why to abandon recovery and reopen the original project",
+    )
+    for action in (plan, confirm):
+        action.add_argument(
+            "--expected-version",
+            type=int,
+            required=True,
+            help="current recovery freeze version",
+        )
+        action.add_argument(
+            "--work-page",
+            required=True,
+            help="first or next page token. Reuse the final input to confirm.",
+        )
+        action.add_argument(
+            "--carry",
+            action="append",
+            default=[],
+            metavar="ID",
+            help="link a log entry or checkpoint as reference only (repeatable)",
+        )
+        action.add_argument(
+            "--propose-thread",
+            action="append",
+            default=[],
+            metavar="ID",
+            help="propose an active thread for fresh planning (repeatable)",
+        )
+    confirm.add_argument(
+        "--plan-sha256", required=True, help="exact digest from the last plan page"
+    )
+    confirm.add_argument(
+        "--justification",
+        required=True,
+        help="why the reviewed successor plan is acceptable",
     )
     freeze.add_argument("--reconciliation-sha256", required=True)
     for action in (recovery, freeze):
@@ -696,7 +736,7 @@ def build_parser() -> argparse.ArgumentParser:
             help="first or the previous page's next token. Reuse the final "
             "page's input when confirming.",
         )
-    for action in (preview, decide, recovery, freeze):
+    for action in (preview, decide, recovery, freeze, plan, confirm):
         action.add_argument("project_key")
         action.add_argument(
             "--source",
@@ -2269,6 +2309,25 @@ def _dispatch(
                 expected_version=args.expected_version,
                 reason=args.reason,
             )
+        if args.project_command in ("recovery-plan", "recovery-confirm"):
+            inputs = dict(
+                source=args.source,
+                observation=args.observation,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                expected_version=args.expected_version,
+                work_page=args.work_page,
+                carry=args.carry,
+                propose_threads=args.propose_thread,
+            )
+            if args.project_command == "recovery-confirm":
+                return control.confirm_project_recovery(
+                    args.project_key,
+                    plan_sha256=args.plan_sha256,
+                    justification=args.justification,
+                    **inputs,
+                )
+            return control.plan_project_recovery(args.project_key, **inputs)
         if args.project_command in ("recovery-preview", "recovery-freeze"):
             inputs = dict(
                 work_page=args.work_page,

@@ -16,6 +16,9 @@ This repository currently contains the first executable vertical slice:
   with read-only Git comparisons, explicit project authority and durable history;
 - a [project recovery freeze](docs/baseline-observations.md#freeze-starts-and-publication)
   that pauses new starts and publication while existing work settles;
+- a [successor plan](docs/baseline-observations.md#review-and-confirm-a-successor-plan)
+  that records which knowledge and open work a maintainer wants to keep,
+  while leaving the original project frozen;
 - a strict, provider-neutral work-item import contract with atomic create,
   update, unchanged, and stale-revision behavior plus explicit imports from
   project-bound work reads;

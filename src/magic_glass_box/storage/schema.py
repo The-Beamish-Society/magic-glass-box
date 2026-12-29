@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 63
+SCHEMA_VERSION = 64
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8210,7 +8210,40 @@ CREATE VIEW frozen_projects AS
       AND e.version = (SELECT MAX(version) FROM project_recovery_events
                        WHERE project_id = e.project_id AND generation = e.generation);
 """
-SCHEMA = SCHEMA_V62 + RECOVERY_FREEZE_SCHEMA
+SCHEMA_V63 = SCHEMA_V62 + RECOVERY_FREEZE_SCHEMA
+
+RECOVERY_CONFIRMATION_SCHEMA = """
+CREATE TABLE project_recovery_confirmations (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    freeze_version INTEGER NOT NULL,
+    sequence INTEGER NOT NULL CHECK (sequence > 0),
+    recorded_by TEXT NOT NULL,
+    authority_version INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    plan_sha256 TEXT NOT NULL CHECK (length(plan_sha256) = 64),
+    justification TEXT NOT NULL,
+    preview_json TEXT NOT NULL,
+    evidence_json TEXT NOT NULL,
+    PRIMARY KEY (project_id, generation, freeze_version, sequence),
+    FOREIGN KEY (project_id, generation, freeze_version)
+        REFERENCES project_recovery_events(project_id, generation, version),
+    FOREIGN KEY (project_id, generation, recorded_by, authority_version)
+        REFERENCES recovery_authority_versions(
+            project_id, generation, user_id, version)
+) STRICT;
+CREATE TRIGGER recovery_confirmation_immutable_update
+BEFORE UPDATE ON project_recovery_confirmations
+BEGIN
+    SELECT RAISE(ABORT, 'recovery confirmation is immutable');
+END;
+CREATE TRIGGER recovery_confirmation_immutable_delete
+BEFORE DELETE ON project_recovery_confirmations
+BEGIN
+    SELECT RAISE(ABORT, 'recovery confirmation is immutable');
+END;
+"""
+SCHEMA = SCHEMA_V63 + RECOVERY_CONFIRMATION_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8274,4 +8307,5 @@ MIGRATIONS = {
     60: BASELINE_ADMISSION_SCHEMA,
     61: PROJECT_RECOVERY_SCHEMA,
     62: RECOVERY_FREEZE_SCHEMA,
+    63: RECOVERY_CONFIRMATION_SCHEMA,
 }

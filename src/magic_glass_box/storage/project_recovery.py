@@ -11,6 +11,7 @@ from ..baseline_delta import recovery_evidence
 from ..baseline_pages import validate_cursor
 from ..domain import ValidationError, canonical_json, content_sha256, require_string
 from ..recovery_review import review_page, settlement_counts
+from . import recovery_confirmation as succession
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
 from .recovery_freeze import current_event, record_event
@@ -141,6 +142,8 @@ class ProjectRecoveryStorage:
             self._recovery_access(connection, project_id, user_id, generation)
             event = current_event(connection, project_id, generation)
             if event["frozen"]:
+                if receipt := succession.confirmation(connection, event):
+                    event["last_confirmation"] = receipt
                 try:
                     records = work_records(connection, project_id)
                 except ConflictError:
@@ -191,7 +194,7 @@ class ProjectRecoveryStorage:
         self, project_key: str, **inputs: Any
     ) -> dict[str, Any]:
         return self._evaluate_project_recovery(
-            project_key, freeze_digest=None, **inputs
+            project_key, decision_digest=None, choices=None, **inputs
         )
 
     def freeze_project_recovery(
@@ -210,8 +213,56 @@ class ProjectRecoveryStorage:
             raise ValidationError("the final work page is required")
         return self._evaluate_project_recovery(
             project_key,
-            freeze_digest=reconciliation_sha256,
+            decision_digest=reconciliation_sha256,
+            choices=None,
             work_page=work_page,
+            **inputs,
+        )
+
+    def plan_project_recovery(
+        self,
+        project_key: str,
+        *,
+        expected_version: int,
+        carry: tuple[str, ...] | list[str] = (),
+        propose_threads: tuple[str, ...] | list[str] = (),
+        **inputs: Any,
+    ) -> dict[str, Any]:
+        return self._evaluate_project_recovery(
+            project_key,
+            choices=succession.Choices.parse(expected_version, carry, propose_threads),
+            decision_digest=None,
+            reason=None,
+            restoration_attempts=None,
+            **inputs,
+        )
+
+    def confirm_project_recovery(
+        self,
+        project_key: str,
+        *,
+        expected_version: int,
+        plan_sha256: str,
+        justification: str,
+        carry: tuple[str, ...] | list[str] = (),
+        propose_threads: tuple[str, ...] | list[str] = (),
+        **inputs: Any,
+    ) -> dict[str, Any]:
+        if not isinstance(plan_sha256, str) or not re.fullmatch(
+            "[0-9a-f]{64}", plan_sha256
+        ):
+            raise ValidationError("expected the exact successor plan SHA-256")
+        if not require_string(
+            justification, field="justification", max_bytes=2048
+        ).strip():
+            raise ValidationError("justification must contain non-whitespace text")
+        return self._evaluate_project_recovery(
+            project_key,
+            choices=succession.Choices.parse(expected_version, carry, propose_threads),
+            decision_digest=plan_sha256,
+            justification=justification,
+            reason=None,
+            restoration_attempts=None,
             **inputs,
         )
 
@@ -219,20 +270,26 @@ class ProjectRecoveryStorage:
         self,
         project_key: str,
         *,
-        freeze_digest: str | None,
+        decision_digest: str | None,
+        choices: succession.Choices | None,
+        justification: str | None = None,
         observer: GitBaselineObserver,
         observation: int,
         generation: int,
         recorded_by: str,
-        reason: str,
-        restoration_attempts: str,
+        reason: str | None,
+        restoration_attempts: str | None,
         work_page: str | None = None,
     ) -> dict[str, Any]:
         validate_cursor(work_page)
         _check_generation(generation)
         if type(observation) is not int or not 1 <= observation < 2**63:
             raise ValidationError("observation must be a positive SQLite sequence")
-        notes = {"reason": reason, "restoration_attempts": restoration_attempts}
+        notes = {}
+        if choices is None:
+            notes = {"reason": reason, "restoration_attempts": restoration_attempts}
+        elif work_page is None:
+            raise ValidationError("a successor plan requires a work page")
         for field, text in notes.items():
             if not require_string(text, field=field, max_bytes=2048).strip():
                 raise ValidationError(f"{field} must contain non-whitespace text")
@@ -257,13 +314,17 @@ class ProjectRecoveryStorage:
             )
             if snapshot["prior"] is None:
                 raise ConflictError("use ordinary first admission for a new project")
+            if choices is not None:
+                snapshot.update(
+                    succession.frozen_inputs(connection, event, snapshot, choices)
+                )
             if work_page is not None:
                 snapshot["records"] = work_records(connection, project_id)
             return snapshot
 
         with self._read_snapshot() as connection:
             before = inputs(connection)
-        if freeze_digest is not None and before["frozen"]:
+        if choices is None and decision_digest is not None and before["frozen"]:
             raise ConflictError("project is already frozen")
         observed = before["observation"]
         evidence = recovery_evidence(
@@ -295,19 +356,38 @@ class ProjectRecoveryStorage:
                 },
             }
         )
+        if choices is not None:
+            records = succession.prepare(preview, records, choices)
         preview["recovery_preview_sha256"] = content_sha256(canonical_json(preview))
+        reviewed: dict[str, Any] = {}
         if work_page is not None:
             review = review_page(
-                preview["recovery_preview_sha256"], records, replacements, work_page
+                preview["recovery_preview_sha256"],
+                records,
+                replacements,
+                work_page,
+                capture=reviewed
+                if choices is not None and decision_digest is not None
+                else None,
             )
-            if freeze_digest is None:
+            if decision_digest is None:
                 preview["review"] = review
+                if choices is not None and review["page"]["next"] is None:
+                    preview["plan_sha256"] = review.pop("reconciliation_sha256")
             elif review["page"]["next"] is not None:
                 raise ConflictError("finish reviewing all work pages first")
-            elif review["reconciliation_sha256"] != freeze_digest:
+            elif review["reconciliation_sha256"] != decision_digest:
                 raise ConcurrentUpdateError("recovery review changed, restart at first")
 
-        if freeze_digest is not None:
+        if decision_digest is not None:
+            if choices is not None:
+                if preview["succession"]["counts"].get("settle"):
+                    raise ConflictError(
+                        "settle active work and outstanding effects before confirmation"
+                    )
+                # Serialize the bounded evidence outside the writer transaction.
+                preview_json = canonical_json(preview)
+                evidence_json = canonical_json(reviewed)
             # Rendering can be slow. Recheck the branch and evidence gap again
             # before acquiring the writer lock, without rereading work blobs.
             recovery_evidence(
@@ -320,13 +400,27 @@ class ProjectRecoveryStorage:
         # No Git commands inside the write transaction. Serialize the complete
         # authority and inventory recheck with all starts and dispatch decisions.
         with self._connection() as connection:
-            connection.execute("BEGIN" if freeze_digest is None else "BEGIN IMMEDIATE")
+            connection.execute(
+                "BEGIN" if decision_digest is None else "BEGIN IMMEDIATE"
+            )
             if inputs(connection) != before:
                 raise ConcurrentUpdateError(
                     "recovery preview inputs changed, review again"
                 )
-            if freeze_digest is None:
+            if decision_digest is None:
                 return preview
+            if choices is not None:
+                result = succession.record_confirmation(
+                    connection,
+                    preview,
+                    plan_sha256=decision_digest,
+                    justification=justification,
+                    at=self.now(),
+                    preview_json=preview_json,
+                    evidence_json=evidence_json,
+                )
+                connection.commit()
+                return result
             result = record_event(
                 connection,
                 before["authority"],
@@ -334,7 +428,7 @@ class ProjectRecoveryStorage:
                 at=self.now(),
                 reason=reason,
                 preview=preview,
-                digest=freeze_digest,
+                digest=decision_digest,
             )
             connection.commit()
             return result
