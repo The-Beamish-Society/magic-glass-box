@@ -481,6 +481,115 @@ class FreezeWorkTests(RecoveryFixture):
             False,
         )
 
+    def assert_replacement_requires_review(self, request, kind, expected):
+        with self.assertRaises(ConcurrentUpdateError):
+            self.service.freeze_project_recovery("box-project", **request)
+        status = self.db.recovery_status(
+            "box-project", generation=1, recorded_by="operator"
+        )
+        self.assertIs(status["frozen"], False)
+        self.assertEqual(status["version"], 0)
+
+        args = request.copy()
+        previous = args.pop("reconciliation_sha256")
+        args["work_page"] = "first"
+        records = []
+        while True:
+            review = self.service.preview_project_recovery("box-project", **args)[
+                "review"
+            ]
+            records.extend(row for row in review["records"] if row["kind"] == kind)
+            if not review["page"]["next"]:
+                break
+            args["work_page"] = review["page"]["next"]
+        (record,) = records
+        self.assertEqual({key: record[key] for key in expected}, expected)
+        digest = review["reconciliation_sha256"]
+        self.assertNotEqual(digest, previous)
+        confirmed = self.service.freeze_project_recovery(
+            "box-project", **args, reconciliation_sha256=digest
+        )
+        self.assertIs(confirmed["frozen"], True)
+        self.assertEqual(confirmed["version"], 1)
+
+    def test_supervisor_action_takeover_invalidates_review(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        t.create_run(t.automatic_policy())
+        db.enqueue_supervisor_actions()
+        first = db.claim_supervisor_action(owner_id="first")
+        request = self.freeze_request(t, "box-project")
+        with patch.object(db, "now", return_value=first["lease_expires_at"]):
+            second = db.claim_supervisor_action(owner_id="second")
+            self.assertEqual(second["owner_id"], "second")
+            self.assertEqual(second["id"], first["id"])
+            self.assertEqual(second["state"], first["state"])
+            self.assertEqual(second["version"], first["version"] + 1)
+            self.assert_replacement_requires_review(
+                request,
+                "supervisor_action",
+                {"id": first["id"], "state": "claimed", "version": second["version"]},
+            )
+
+    def test_reminder_takeover_invalidates_review(self):
+        from tests.test_supervision import SupervisionDatabaseTests
+
+        t = self.fixture(SupervisionDatabaseTests)
+        db = t.database
+        first, _ = t.create_claimed_escalation()
+        request = self.freeze_request(t, "box-project")
+        with patch.object(db, "now", return_value=first["lease_expires_at"]):
+            second = db.claim_supervisor_escalation(owner_id="second")
+            self.assertEqual(second["owner_id"], "second")
+            self.assertEqual(second["id"], first["id"])
+            self.assertEqual(second["state"], first["state"])
+            self.assertEqual(second["version"], first["version"] + 1)
+            self.assertEqual(second["attempt_count"], first["attempt_count"] + 1)
+            self.assert_replacement_requires_review(
+                request,
+                "escalation",
+                {
+                    "id": first["id"],
+                    "state": "claimed",
+                    "version": second["version"],
+                    "attempt_count": second["attempt_count"],
+                },
+            )
+
+    def test_dispatch_replacement_on_same_attempt_invalidates_review(self):
+        from tests.test_provider_service import ProviderServiceTests
+
+        t = self.fixture(ProviderServiceTests)
+        db = t.database
+        run = t.create_run()
+
+        def reserve():
+            return db.reserve_provider_dispatch(
+                run["id"],
+                "example-main",
+                expected_grant_id=t.grant["id"],
+                lease_seconds=60,
+            )
+
+        first = reserve()
+        request = self.freeze_request(t, "box-project")
+        with patch.object(db, "now", return_value=first["expires_at"]):
+            second = reserve()
+            self.assertEqual(second["attempt_id"], first["attempt_id"])
+            self.assertEqual(second["run_id"], first["run_id"])
+            self.assertNotEqual(second["id"], first["id"])
+            self.assert_replacement_requires_review(
+                request,
+                "provider_reservation",
+                {
+                    "id": second["id"],
+                    "run_id": run["id"],
+                    "attempt_id": first["attempt_id"],
+                },
+            )
+
     def test_dispatch_renewal_preserves_review_but_release_invalidates_it(self):
         from tests.test_provider_service import ProviderServiceTests
 
