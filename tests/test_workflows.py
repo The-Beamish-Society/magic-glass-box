@@ -48,7 +48,10 @@ from magic_glass_box.workflows import (
     WorkflowConfigurationSpec,
     WorkflowTemplateDefinition,
 )
-from tests.schema_helpers import downgrade_workflow_policy_activation
+from tests.schema_helpers import (
+    LegacyProjectWriter,
+    downgrade_workflow_policy_activation,
+)
 from tests.workflow_plan_helpers import approve_implementation
 
 
@@ -1709,7 +1712,7 @@ class WorkflowStorageTests(unittest.TestCase):
             connection.executescript(SCHEMA[: SCHEMA.index(WORKFLOW_DIRECTOR_SCHEMA)])
             connection.execute("PRAGMA user_version = 28")
         path.chmod(0o600)
-        historical = Database(path)
+        historical = LegacyProjectWriter(path)
         user = historical.create_user("legacy-operator", "Legacy Operator")
         instance = {"id": "ksi_" + "0" * 32}
         with closing(historical.connect()) as connection:
