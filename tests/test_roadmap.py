@@ -69,17 +69,26 @@ class RoadmapTests(unittest.TestCase):
     def test_messaging_sequence(self) -> None:
         roadmap = self.guide("roadmap.md")
         summary = roadmap.partition("## Post-M18 proof order")[2].split("\n## ")[0]
-        # The summary uses shorter labels than the detailed headings.
+        # Pair each summary row with its reason for coming at this point.
+        # A row number on its own cannot detect swapped prerequisites.
         schedule = [
-            ("21", "Project baseline drift awareness"),
-            ("22", "Read-only project workspace"),
-            ("23", "Human developer actions"),
-            ("24", "Agent parity and shared dogfood"),
-            ("25", "Native coordination messaging"),
-            ("26+", "Provider breadth by demonstrated need"),
+            "M21 | Project baseline drift awareness | Makes external repository "
+            "movement an explicit fact that can stale plans and candidates before "
+            "the workspace renders them.",
+            "M22 | Read-only project workspace | Proves one truthful human view "
+            "of the existing ledger before adding browser mutations.",
+            "M23 | Human developer actions | Adds identity-bound, versioned "
+            "actions only after the read model is coherent.",
+            "M24 | Agent parity and shared dogfood | Proves humans and agents "
+            "use the same meanings and authority after both surfaces exist.",
+            "M25 | Native coordination messaging | Prove bounded delivery, a human "
+            "inbox and explicit migration of one route while another project "
+            "keeps using Krab.",
+            "M26+ | Provider breadth by demonstrated need | Add a provider when "
+            "an actual workflow needs a capability the existing set cannot supply.",
         ]
         self.assertEqual(
-            re.findall(r"^\| M(2[1-6]\+?) \| ([^|]+) \|", summary, re.M), schedule
+            re.findall(r"^\| (M2[1-6]\+? \| .+) \|$", summary, re.M), schedule
         )
         self.assertEqual(
             re.findall(r"^## Milestone (2[1-6]\+?): (.+)$", roadmap, re.M),
@@ -100,6 +109,16 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(
             re.findall(r"^\| (M25[A-Z]) \|", roadmap, re.M),
             ["M25A", "M25B", "M25C", "M25D"],
+        )
+        self.assertEqual(
+            re.findall(r"^\| M25D \| (.+) \|$", roadmap, re.M),
+            [
+                "Krab bridge and explicit route cutover | [Abandon a stalled drain]"
+                "(native-coordination-messaging.md#move-one-route-from-krab) "
+                "before fencing and resume on Krab. Then complete a cutover, "
+                "reject a late abort and return to Krab under a fresh transport "
+                "generation. Keep a second project live on Krab."
+            ],
         )
         self.check_decisions(
             "native-coordination-messaging.md",
@@ -140,22 +159,36 @@ class RoadmapTests(unittest.TestCase):
         )
 
     def test_recovery_and_transport_boundaries(self) -> None:
+        # Compare the whole reviewed rule. A contradictory instruction can
+        # leave every individually checked sentence intact.
+        section = self.guide("roadmap.md").partition(
+            "#### Work on the shared Krab project\n"
+        )[2]
+        rule, separator, _ = section.partition("\n#### Activation proof\n")
+        self.assertTrue(separator, "missing Krab recovery rule or activation proof")
+        self.assertEqual(
+            " ".join(rule.split()),
+            "Bind MGB's use of each claim, submission, review and delivery to its "
+            "original project generation and exact Krab identifiers. At freeze, "
+            "inventory open operations. For a freeze recorded before MGB tracked "
+            "Krab operations, build and review that inventory before activation. "
+            "Missing local records cannot establish that Krab has no outstanding "
+            "work. Block activation until the inventory is complete. "
+            "Recheck at activation. Settle in-flight effects or block activation if "
+            "their outcome is uncertain. Leave confirmed prior claims with the "
+            "archive. If a legacy claim has no binding and its origin cannot be "
+            "established, block activation for reconciliation. Never close or "
+            "reassign another participant's work automatically. Require a fresh "
+            "binding for successor work, even when the project and work reference "
+            "match. Hold uncorrelated replies for reconciliation.",
+        )
         self.check_decisions(
             "roadmap.md",
             "A running worker keeps its pins",
+            "Recheck the operator's current recovery grant, the generation and "
+            "freeze, the replacement source, branch, commit and tree, the evidence "
+            "gap and the reviewed inventory.",
             "Route late results back to their original generation.",
-            "For a freeze recorded before MGB tracked Krab operations, build and "
-            "review that inventory before activation.",
-            "Missing local records cannot establish that Krab has no outstanding work.",
-            "Block activation until the inventory is complete.",
-            "Settle in-flight effects or block activation if their outcome "
-            "is uncertain.",
-            "Leave confirmed prior claims with the archive.",
-            "If a legacy claim has no binding and its origin cannot be established, "
-            "block activation for reconciliation.",
-            "Never close or reassign another participant's work automatically.",
-            "Require a fresh binding for successor work",
-            "Hold uncorrelated replies for reconciliation.",
             "Rehearse a legacy freeze with an unbound claim and verify the block.",
             "replay a prior claim review and a delayed reply",
         )
