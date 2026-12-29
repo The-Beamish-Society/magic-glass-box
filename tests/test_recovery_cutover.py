@@ -165,36 +165,57 @@ class CutoverTests(RecoveryFixture):
                 scope,
             )
 
-    def test_project_spending_survives_two_changes_of_scope(self):
+    def test_project_spending_across_successive_generations(self):
+        for initial_charge in (1, 2):
+            with self.subTest(first_charged_generation=initial_charge):
+                self.check_spending(initial_charge)
+
+    def check_spending(self, initial_charge):
         t = self.fixture(inference.InferenceDispatchServiceTests)
-        first = t.create_budgeted_run(run_microusd=100_000, project_microusd=10_020)
+        if initial_charge == 2:
+            # A lookup accidentally keyed to the original scope must not
+            # appear to total the project when only successors spent money.
+            self.successor_fixture(t.database, "box-project")
+            t.work_item = self.fresh_item(t)
+        first = t.create_budgeted_run(run_microusd=100_000, project_microusd=10_050)
         accepted = t.control.invoke_provider(
             first["id"], grant_name="budget-main", request={"input": "first"}
         )
         self.assertEqual(accepted.estimated_microusd, 28)
-        for _ in range(2):
+
+        def new_run(version, marker, revision):
             self.successor_fixture(t.database, "box-project")
-        t.work_item = self.fresh_item(t)
-        t._create_budgeted_profile(
-            grant_name="budget-main-v2",
-            profile_name="Budget Worker v2",
-            run_microusd=100_000,
-            project_microusd=10_020,
-            grant_microusd=100_000,
-            revision="2026-10-18",
+            t.work_item = self.fresh_item(t)
+            name = f"Budget Worker v{version}"
+            t._create_budgeted_profile(
+                grant_name=f"budget-main-v{version}",
+                profile_name=name,
+                run_microusd=100_000,
+                project_microusd=10_050,
+                grant_microusd=100_000,
+                revision=revision,
+            )
+            return t._start_run_for_profile(name, marker=marker)
+
+        second = new_run(2, "e", "2026-10-18")
+        accepted = t.control.invoke_provider(
+            second["id"], grant_name="budget-main-v2", request={"input": "second"}
         )
-        second = t._start_run_for_profile("Budget Worker v2", marker="e")
+        self.assertEqual(accepted.estimated_microusd, 28)
+        # Either generation alone leaves enough for a 10,000 reservation.
+        # Both together must block it, even under a fresh grant.
+        third = new_run(3, "f", "2026-10-19")
         with self.assertRaises(inference.ProviderBudgetError):
             t.control.invoke_provider(
-                second["id"], grant_name="budget-main-v2", request={"input": "second"}
+                third["id"], grant_name="budget-main-v3", request={"input": "third"}
             )
-        self.assertEqual(len(t.client.calls), 1)
+        self.assertEqual(len(t.client.calls), 2)
         budgets = ControlRoom(t.database).snapshot()["provider_budgets"]
-        budget = next(row for row in budgets if row["run_id"] == second["id"])
+        budget = next(row for row in budgets if row["run_id"] == third["id"])
         self.assertEqual(
-            budget["scope_consumed_microusd"], {"run": 0, "grant": 0, "project": 28}
+            budget["scope_consumed_microusd"], {"run": 0, "grant": 0, "project": 56}
         )
-        self.assertEqual(budget["remaining_microusd"]["project"], 9992)
+        self.assertEqual(budget["remaining_microusd"]["project"], 9994)
 
     def test_previously_enqueued_work_stays_on_hold_even_by_id(self):
         _, queued = self.prepare_frozen(enqueue=True)
