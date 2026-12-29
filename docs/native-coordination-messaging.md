@@ -43,8 +43,9 @@ A **project generation** identifies the active project and its work history.
 A **transport generation** identifies the single authoritative carrier for
 one route. Replacing a worker changes neither. [Project recovery](roadmap.md#m21b2e-recovery-cutover)
 does not migrate mail. Switching carriers does not transfer work or activate
-a project. A route on an archived generation cannot confer access on its
-successor.
+a project. The same Krab project can span both generations. MGB must
+correlate claims, verdicts and deliveries to the generation that started
+them. A matching project or role alone never grants successor access.
 
 ## What a message can establish
 
@@ -63,6 +64,21 @@ embedded commands. Never treat a timeout as a decision.
 Inside MGB's private state, use the existing transaction, backup and
 recovery discipline. Make durable changes and their audit records agree on
 restart. Validate anything that crosses the boundary again.
+
+## Restore an older snapshot
+
+An MGB [backup](state-backup.md#restore-contract) captures one point in
+time. A carrier or recipient may have moved on. In M25A, restore a snapshot
+taken before a delivery, a route change and a body expiry. Start with
+affected routes paused and bodies unavailable. Recheck access, retention
+and deletion records before displaying any restored text.
+
+Reconcile the authoritative generation, sequence, cursors and send receipts
+against surviving evidence outside the snapshot. Preserve deduplication
+across the gap. Never replay a send to find out whether it succeeded.
+If the evidence is missing, keep the affected work paused, keep uncertain
+bodies hidden and show the operator what still needs resolution. Prove
+both outcomes with fixtures and repeat against the bridge in M25D.
 
 ## Envelope and private content
 
@@ -132,17 +148,30 @@ required. Different projects may use different carriers concurrently.
 For the route selected by an authorized operator, verify its current
 transport generation and record the requested change.
 
-1. Pause new sends to the old generation. Keep the route visibly paused
-   through restart.
+1. Pause new sends to the old generation. Record a drain deadline and
+   keep the route visibly paused through restart.
 2. Drain accepted deliveries and resolve outstanding interactions explicitly
-   through their own authorized operations. If an outcome is unknown, stop.
+   through their own authorized operations. If an outcome is unknown or the
+   deadline passes, stop the cutover and alert the operator. Keep unresolved
+   sends pending. A timeout never authorizes a retry or switch.
 3. Record the final Krab cursor, outstanding-item dispositions and generation
    checkpoint. Retain bounded object references. Leave private history in Krab.
 4. Fence the old generation and atomically make the new carrier authoritative
    at the next generation. Require the same expected generation at commit.
-5. Reopen sends only after durable activation. A restart must resolve to
-   either the prior paused route or the single new route. Show the recorded
-   outcome before offering another action.
+5. Open the new route only after durable activation. On restart, read the
+   recorded outcome before offering another action.
+
+**Abandon before fencing.** An authorized operator may cancel a paused
+cutover, including a stalled drain. Check the exact operation, current
+authority, expected generation and unfenced state in the same transaction
+that records cancellation and reopens Krab. Preserve every outstanding
+receipt, original send identity and unresolved outcome. Resume unrelated
+sends only. A stale cutover cannot commit after cancellation.
+
+Race cancellation against activation and restart after each outcome. Recover
+the paused original, the reopened original or the single new route from the
+durable record. If activation won, reject the cancellation. If the outcome
+cannot be established, keep sends paused until reconciliation.
 
 Never dual-write, silently fall back or bulk-copy private bodies. A return
 to Krab requires a fresh explicit generation after the same drain and

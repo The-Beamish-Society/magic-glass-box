@@ -113,7 +113,8 @@ Record any disagreement even when enforcement succeeds.
 
 ## Optional independent comparison
 
-After M21D, give both teams just the opening scenario through the question.
+After M21D, give the MGB maintainers and a team from another project
+just the opening scenario through the question.
 Each team independently draws its sequence of participants and decisions,
 then identifies the first place a mistake would be caught. Compare assumptions
 about freshness, who can commit the decision and what survives a lost reply.

@@ -2226,10 +2226,10 @@ R19 landed both approved candidates after lost-receipt recovery, then honestly
 held both targets when post-landing proof exposed terminal-newline
 canonicalization missing from the verifier; the RED-first correction is fully
 validated, the owner cancelled both landed-but-unproved executions and lifted
-only the two false-positive holds, and R19 is closed terminal-incomplete; the
-final fidelity disposition is `NOT YET`, so one fresh proof remains; the blind
-implementation/security review is technically nonblocking but scanner coverage
-prevented a certified automated security gate**
+only the two false-positive holds, and R19 is closed terminal-incomplete.**
+R19 received a fidelity disposition of `NOT YET`. The blind technical review
+found no implementation blocker. Scanner coverage prevented a certified
+automated security gate. See the [outstanding M18 record](#post-m18-proof-order).
 
 Implement only M17's smallest accepted reuse slice. Preserve the prohibition
 on arbitrary graphs, provider-native mechanics, prompt-defined authority, and
@@ -3262,8 +3262,15 @@ coordinator fidelity disposition, and independent technical approval.
 
 ## Post-M18 proof order
 
-This table records the order of work after M18's two-project proof.
-The milestone sections below record delivery and outstanding checks.
+**Outstanding M18 record.** The original plan required a retained
+two-project proof and both technical and coordinator dispositions before
+M19. This roadmap records R19's `NOT YET` and mentions the frozen R20
+run, but lacks a final disposition for R20. M19–M21 proceeded. Keep the
+M18 closeout open in this record until the retained evidence and
+dispositions are reconciled. Later milestones cannot establish that proof.
+
+The table shows the order of work. Each section records what shipped
+and which checks remain.
 
 | Order | Slice | Why it comes here |
 | --- | --- | --- |
@@ -3497,10 +3504,11 @@ exact-tag live, coverage, and mutation evidence.
 
 ### Compatibility through M24
 
-Keep using the [Krab coordinator hooks](krab-coordinator.md) and the
-verified wire contract through the shared-project proof. Krab is in
-maintenance mode. MGB can build [native coordination](native-coordination-messaging.md)
-without requiring new orchestration features in Krab. Existing routes stay
+**Krab carries project messages through M24.** Use the existing
+[Krab coordinator hooks](krab-coordinator.md) and verified wire contract
+for the shared-project proof. Krab is in maintenance mode. MGB can build
+[native coordination](native-coordination-messaging.md) without requiring
+new orchestration features in Krab. Existing routes stay
 on their selected carrier until an operator explicitly moves them.
 
 ## Milestone 19: enforced execution substrate
@@ -4430,14 +4438,14 @@ with another project. No milestone depends on outside participation.
 | M22 | Can a newcomer tell what happened and what is still allowed? | Reconstruct both histories from the authorized read view after restart. |
 | M23 | Does the action match the decision the person understood? | Compare the person's prediction before confirming or declining with the recorded outcome. Repeat from a stale page. |
 | M24 | Can a replacement finish the right work with its own authority? | Compare the original and replacement seats' understanding with what the controller permits after a prerequisite changes. |
-| Each new Ribbon | Can an operator distinguish permission, attempt and outcome? | Pair a permitted effect with a refusal and a lost response. Reconcile before considering another attempt. |
+| Each new capability provider | Can an operator distinguish permission, attempt and outcome? | Pair a permitted effect with a refusal and a lost response. Reconcile before considering another attempt. |
 
 ## Milestone 21: project baseline drift awareness
 
-**Recovery cutover (M21B.2e) follows successor confirmation (M21B.2d).**
-Complete recovery before routing drift through planning and dispatch.
-The [operator guide](baseline-observations.md) describes the commands
-available in this revision.
+**Delivery snapshot after PR #22 (29 December 2026).** Read the rows in
+delivery order. Confirmation leaves a project frozen. Only a separate
+activation can start its successor. The [operator guide](baseline-observations.md)
+describes the commands available in this revision.
 
 | Slice | Delivery | What the decision establishes |
 | --- | --- | --- |
@@ -4449,8 +4457,8 @@ available in this revision.
 | M21B.2c | [PR #22](https://github.com/The-Beamish-Society/magic-glass-box/pull/22) merged | [Freeze starts and publication](baseline-observations.md#freeze-starts-and-publication), settle active work or explicitly reopen the original generation. |
 | M21B.2d | [PR #23](https://github.com/The-Beamish-Society/magic-glass-box/pull/23) in review | [Confirm the exact successor plan](https://github.com/The-Beamish-Society/magic-glass-box/blob/4d21507bb6eab30c7fe597d3a5c53744a4c1db43/docs/baseline-observations.md#review-and-confirm-a-successor-plan) with justification. The project stays frozen. |
 | M21B.2e | Next after M21B.2d | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
-| M21C | Planned | Route admitted changes through planning and dispatch. An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
-| M21D | Planned | Invalidate affected review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof. |
+| M21C | Planned after M21B.2e | Route admitted changes through planning and dispatch. An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
+| M21D | Planned after M21C | Invalidate affected review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof. |
 
 ### M21B.2e recovery cutover
 
@@ -4477,11 +4485,23 @@ historical spend and budget obligations intact. Require fresh operational
 grants, plans, validation, reviews and landing decisions. Route late results
 back to their original generation. Keep the message carrier unchanged.
 
+**Work on the shared Krab project.** Bind MGB's use of each claim,
+submission, review and delivery to its original project generation and
+exact Krab identifiers. At freeze, inventory open operations. Recheck at
+activation. Settle in-flight effects or block activation if their outcome
+is uncertain. Leave known open claims with the archive. Never close or
+reassign another participant's work automatically. Require a fresh binding
+for successor work, even when the project and work reference match.
+If a reply cannot be correlated, hold it for reconciliation.
+
 **Proof.** Interrupt activation before and after commit. Restart and retry
 the same request, then race two operators against one freeze. Verify one
 successor, one archive and one generation able to act. Change the tip,
 withdraw the grant or record a later decision before activation and verify
 the old request cannot take effect. Deliver an old result after cutover.
+On the same Krab project, replay a prior claim review and a delayed reply.
+Only the archive can record them. Verify they cannot release a hold, answer
+a question or authorize work on the successor.
 Show the original record, the replacement's blocked actions and the same
 spending ceiling. A separate replay after abandonment must leave the
 original generation active.
@@ -4803,10 +4823,10 @@ Review each checkpoint independently.
 
 | Checkpoint | What to build | Evidence required before moving on |
 | --- | --- | --- |
-| M25A | Principals, bounded text, routes and durable message history | Prove sender and recipient scope, retention, stable IDs, replay and one carrier per route generation. A replacement must acquire fresh authority. |
+| M25A | Principals, bounded text, routes and durable message history | Prove sender and recipient scope, retention, stable IDs, replay and one carrier per route generation. A replacement must acquire fresh authority. [Restore an older snapshot](native-coordination-messaging.md#restore-an-older-snapshot) without replaying deliveries or exposing expired bodies. |
 | M25B | Mailbox operations, worker gateway and supervisor | Lose a send response, restart, reconcile and resume from a cursor. Fill a route, surface backpressure, close handled items under explicit policy and escalate an unanswered request. |
 | M25C | Authorized human inbox | Render untrusted text safely. Check revoked access and cross-project isolation. Show that a message saying “approved” leaves a typed decision pending. |
-| M25D | Krab bridge and explicit route cutover | Drain or resolve outstanding deliveries, fence the old route and switch one project. Keep a second project live on Krab. Demonstrate a deliberate return to Krab under a fresh transport generation. |
+| M25D | Krab bridge and explicit route cutover | [Abandon a stalled drain](native-coordination-messaging.md#move-one-route-from-krab) before fencing and resume on Krab. Then complete a cutover, reject a late abort and return to Krab under a fresh transport generation. Keep a second project live on Krab. |
 
 **Exit proof.** Use one authorized human and two agents in separate roles
 across at least two runtime adapters. Exchange a message and reply, resolve
@@ -4825,8 +4845,8 @@ communication remain separate research questions.
 ## Milestone 26+: provider breadth by demonstrated need
 
 **Candidate queue.** Select the next capability from a demonstrated need.
-A Ribbon is a [capability provider](capability-providers.md) behind a
-bounded operation. Existing command and configuration names stay in place.
+Use the [capability provider contract](capability-providers.md) to expose
+bounded operations. Existing command and configuration names stay in place.
 
 The owner has provisioned repositories on GitHub, GitLab.com, Bitbucket
 Cloud and Azure DevOps Repos. Verify access and the exact revision before
@@ -4863,12 +4883,12 @@ conformance proof.
 - Provider breadth does not weaken the rule that no binding means no
   capability. MGB never guesses a controller or exposes a provider-native
   escape hatch to an agent.
-- For each new Ribbon, demonstrate one permitted
+- For each new provider, demonstrate one permitted
   operation and refusal of the same operation on another target or after
   expiry. Keep credentials inside the provider boundary. Record the authority and
   outcome for the exact operation, including an unresolved outcome when
   the provider cannot confirm whether an effect occurred. Demonstrate what
-  the Ribbon can read back after a lost response. Permission to inspect
+  the provider can read back after a lost response. Permission to inspect
   the outcome does not authorize a repeat of the operation.
 
 ### Eventual work-system conformance targets
