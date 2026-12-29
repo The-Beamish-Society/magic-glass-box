@@ -533,6 +533,14 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v62 adds append-only `project_generations` and
+`recovery_authority_versions` for [recovery inspection](baseline-observations.md#check-what-recovery-would-need).
+Existing and newly registered projects start in generation 1 with their
+original creation time and no recovery grants. Grant versions belong to
+one project, generation and user. Migration leaves ordinary permissions,
+admissions, work and spending records in place. A preview creates no rows.
+No operation activates another generation in this version.
+
 Control-plane schema v61 adds append-only `baseline_authority_versions`
 and `baseline_decisions` for [baseline admission](baseline-observations.md#decide-on-a-baseline).
 Migration preserves existing observations and starts with no grants or

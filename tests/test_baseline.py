@@ -165,6 +165,22 @@ class BaselineTests(BaselineFixture):
         self.assertEqual(recovered["classification"], "remote_ahead")
         self.assertEqual(recovered["previous_remote"], rewrite["remote"])
 
+    def test_corrupt_previous_tip_cannot_be_counted_as_pruned(self):
+        self.point(self.next)
+        prior = self.observe()
+        self.point(self.fork)
+        obj = self.source / "objects" / self.next[:2] / self.next[2:]
+        saved = obj.rename(self.root / "saved-tip")
+        obj.touch()
+        damaged = self.observe()
+        self.assertEqual(damaged["classification"], "unknown")
+        self.assertEqual(damaged["unavailable"], "history")
+        self.assertEqual(damaged["previous_remote"], prior["remote"])
+        saved.replace(obj)
+        restored = self.observe()
+        self.assertEqual(restored["classification"], "rewritten")
+        self.assertEqual(restored["previous_remote"], prior["remote"])
+
     def test_an_incomplete_new_history_cannot_prove_a_rewrite(self):
         self.point(self.next)
         prior = self.observe()
@@ -348,11 +364,14 @@ class BaselineTests(BaselineFixture):
     def test_upgrade_from_59_preserves_context_without_guessing_a_baseline(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE IF EXISTS project_observations; PRAGMA user_version = 59;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 61)
+        self.assertEqual(self.db.initialize()["schema_version"], 62)
         self.assertEqual(self.db.get_project("sample"), self.project)
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()
@@ -362,6 +381,9 @@ class BaselineTests(BaselineFixture):
     def test_unmigrated_commands_name_the_old_schema_before_git_io(self):
         with closing(self.db.connect()) as conn:
             conn.executescript(
+                "DROP TRIGGER project_first_generation; "
+                "DROP TABLE recovery_authority_versions; "
+                "DROP TABLE project_generations; "
                 "DROP TABLE baseline_decisions; "
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE project_observations; PRAGMA user_version = 59;"
@@ -707,6 +729,38 @@ class GitObservationBoundaryTests(unittest.TestCase):
                     self.read()
             runner.assert_not_called()
 
+    def test_noncanonical_previous_pair_never_enters_git_history_queries(self):
+        from magic_glass_box.baseline import Revision
+        from magic_glass_box.workspace import GitSnapshotter
+
+        for previous in (
+            Revision("A" * 40, "b" * 40),
+            Revision("a" * 40, "Z" * 40),
+            Revision("a" * 40, "b" * 64),
+            Revision("X" * 64, "b" * 64),
+            Revision("a" * 12, "b" * 12),
+            Revision(None, "b" * 40),
+        ):
+            with (
+                self.subTest(previous=previous),
+                patch.object(GitSnapshotter, "_run", side_effect=self.outputs) as git,
+            ):
+                self.previous = previous
+                result = self.read()
+                self.assertEqual(result.classification, "unknown")
+                self.assertEqual(result.unavailable, "history")
+                self.assertEqual(result.remote, Revision(self.head, self.tree))
+                self.assertEqual(git.call_count, len(self.outputs) - 1)
+                self.assertEqual(
+                    git.call_args.args[0][3:],
+                    [
+                        "rev-list",
+                        "--left-right",
+                        "--count",
+                        self.base + "..." + self.head,
+                    ],
+                )
+
     def test_mixed_object_formats_cannot_prove_a_rewrite(self):
         from magic_glass_box.baseline import Revision
         from magic_glass_box.workspace import GitSnapshotter
@@ -734,14 +788,44 @@ class GitObservationBoundaryTests(unittest.TestCase):
         self.assertEqual(result.baseline_tree, "b" * 40)
         self.assertEqual(result.remote, Revision(self.head, self.tree))
 
-    def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
-        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+    def test_silent_status_one_only_signals_absence_for_the_existence_check(self):
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
 
-        outputs = self.outputs[:-1] + [WorkspaceError("missing"), b"0\n", b"250000\n"]
+        def fail(command, **kwargs):
+            return subprocess.CompletedProcess(command, 1, b"", b"")
+
+        reader = GitSnapshotter(binary=Path("/usr/bin/git"), runner=fail)
+        for command, expected in (
+            (["cat-file", "-e", self.head], GitObjectMissing),
+            (["cat-file", "-t", self.head], WorkspaceError),
+            (["show-ref", "--verify", self.ref], WorkspaceError),
+        ):
+            with self.subTest(command=command):
+                with self.assertRaises(WorkspaceError) as exc:
+                    reader._run(command, environment={}, operation="probe", limit=256)
+                self.assertIs(type(exc.exception), expected)
+
+    def test_pruned_tip_proof_uses_constant_output_even_for_large_histories(self):
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
+
+        outputs = self.outputs[:-1] + [
+            WorkspaceError("comparison failed"),
+            b"0\n",
+            GitObjectMissing("absent"),
+            b"250000\n",
+        ]
         with patch.object(GitSnapshotter, "_run", side_effect=outputs) as git:
             event = self.read()
         self.assertEqual(event.classification, "rewritten")
-        probe, walk = git.call_args_list[-2:]
+        probe, existence, walk = git.call_args_list[-3:]
         self.assertEqual(
             probe.args[0][3:],
             [
@@ -753,26 +837,34 @@ class GitObservationBoundaryTests(unittest.TestCase):
                 "--",
             ],
         )
+        self.assertEqual(existence.args[0][3:], ["cat-file", "-e", self.previous.head])
         self.assertEqual(walk.args[0][3:], ["rev-list", "--count", self.head, "--"])
-        for call in (probe, walk):
+        for call in (probe, existence, walk):
             self.assertEqual(call.kwargs["limit"], 256)
             self.assertEqual(
                 call.kwargs["deadline"], git.call_args_list[0].kwargs["deadline"]
             )
 
     def test_prior_lookup_failure_alone_cannot_establish_a_rewrite(self):
-        from magic_glass_box.workspace import GitSnapshotter, WorkspaceError
+        from magic_glass_box.workspace import (
+            GitObjectMissing,
+            GitSnapshotter,
+            WorkspaceError,
+        )
 
+        missing = GitObjectMissing("absent")
         for proof in (
             [b"1\n"],
             [b"invalid\n"],
             [b""],
-            [b"0\n", b"0\n"],
-            [b"0\n", b"-1\n"],
-            [b"0\n", b"00\n"],
-            [b"0\n", b"1x\n"],
             [b"0\n", b""],
-            [b"0\n", WorkspaceError("incomplete walk")],
+            [b"0\n", WorkspaceError("ambiguous")],
+            [b"0\n", missing, b"0\n"],
+            [b"0\n", missing, b"-1\n"],
+            [b"0\n", missing, b"00\n"],
+            [b"0\n", missing, b"1x\n"],
+            [b"0\n", missing, b""],
+            [b"0\n", missing, WorkspaceError("incomplete walk")],
         ):
             outputs = self.outputs[:-1] + [WorkspaceError("comparison failed"), *proof]
             with (

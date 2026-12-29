@@ -30,6 +30,57 @@ class DeltaTests(BaselineFixture):
             proposed=new,
         )
 
+    def test_recovery_requires_an_exact_prior_pair_before_selecting_a_format(self):
+        from magic_glass_box import baseline_delta
+
+        for previous in (
+            Revision("x" * 40, self.tree),
+            Revision("A" * 64, "b" * 64),
+            Revision(self.base[:12], self.tree[:12]),
+            Revision(self.base, "g" * 40),
+            Revision("a" * 64, self.tree),
+            Revision(None, self.tree),
+            Revision(self.base, None),
+        ):
+            with (
+                self.subTest(previous=previous),
+                patch.object(
+                    baseline_delta, "_reader", wraps=baseline_delta._reader
+                ) as reader,
+            ):
+                with self.assertRaisesRegex(ConflictError, "prior admission"):
+                    baseline_delta.recovery_evidence(
+                        GitBaselineObserver(self.source),
+                        ref="refs/heads/main",
+                        previous=previous,
+                        proposed=Revision(self.base, self.tree),
+                    )
+                reader.assert_not_called()
+
+    def test_normal_review_rejects_noncanonical_ids_even_if_git_resolves_them(self):
+        from magic_glass_box.baseline_delta import describe_baseline
+
+        old = self.revision({"a": b"before"})
+        new = self.revision({"a": b"after"}, old.head)
+        self.point(new.head)
+        self.assertEqual(self.git("cat-file", "-t", old.head.upper()), "commit")
+        for before, after, reason in (
+            (Revision(old.head.upper(), old.tree), new, "prior admission"),
+            (old, Revision(new.head.upper(), new.tree), "proposed revision"),
+            (Revision(old.head, old.tree.upper()), new, "prior admission"),
+            (old, Revision(new.head, new.tree.upper()), "proposed revision"),
+        ):
+            with (
+                self.subTest(before=before, after=after),
+                self.assertRaisesRegex(ConflictError, reason),
+            ):
+                describe_baseline(
+                    GitBaselineObserver(self.source),
+                    ref="refs/heads/main",
+                    previous=before,
+                    proposed=after,
+                )
+
     def test_exact_raw_metadata_and_static_facts_without_execution(self):
         def files(version):
             return {

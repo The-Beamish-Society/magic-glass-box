@@ -628,26 +628,52 @@ def build_parser() -> argparse.ArgumentParser:
     authority = project_commands.add_parser(
         "baseline-authority", help="inspect or change a user's baseline authority"
     )
-    authority.add_argument("project_key")
-    authority.add_argument("--user", required=True)
-    change = authority.add_mutually_exclusive_group()
-    change.add_argument("--grant", action="store_true")
-    change.add_argument("--revoke", action="store_true")
-    authority.add_argument("--expected-version", type=int)
-    authority.add_argument("--changed-by")
     preview = project_commands.add_parser(
         "baseline-preview", help="compare an observation with the admitted baseline"
     )
     decide = project_commands.add_parser(
         "baseline-decide", help="admit or decline an exact baseline preview"
     )
+    recovery_authority = project_commands.add_parser(
+        "recovery-authority",
+        help="inspect or change project recovery authority",
+    )
+    recovery = project_commands.add_parser(
+        "recovery-preview",
+        help="check recovery evidence without changing state",
+    )
+    for permission in (authority, recovery_authority):
+        permission.add_argument("project_key")
+        permission.add_argument("--user", required=True)
+        change = permission.add_mutually_exclusive_group()
+        change.add_argument("--grant", action="store_true")
+        change.add_argument("--revoke", action="store_true")
+        permission.add_argument("--expected-version", type=int)
+        permission.add_argument("--changed-by")
+    recovery_authority.add_argument(
+        "--generation", type=int, help="required for grant or revoke"
+    )
+    recovery.add_argument("--generation", type=int, required=True)
+    recovery.add_argument(
+        "--work-page",
+        help="review work against replacement (first or next page token)",
+    )
+    recovery.add_argument(
+        "--reason", required=True, help="why recovery is under consideration"
+    )
+    recovery.add_argument(
+        "--restoration-attempts",
+        required=True,
+        help="what was tried to restore the prior commit",
+    )
     for action in (preview, decide):
-        action.add_argument("project_key")
         action.add_argument(
             "--page",
             help="first or the previous page's next token. Reuse the final "
             "page's input when confirming.",
         )
+    for action in (preview, decide, recovery):
+        action.add_argument("project_key")
         action.add_argument(
             "--source",
             required=True,
@@ -2174,22 +2200,48 @@ def _dispatch(
                     args.project_key, args.decision_sequence, args.page
                 )
             return control.database.project_baseline(args.project_key)
-        if args.project_command == "baseline-authority":
+        if args.project_command in ("baseline-authority", "recovery-authority"):
+            recovery = args.project_command == "recovery-authority"
             if args.grant or args.revoke:
                 if args.expected_version is None or args.changed_by is None:
                     raise ValidationError(
                         "changes require --changed-by and --expected-version"
                     )
-                return control.database.set_baseline_authority(
-                    args.project_key,
+                change = dict(
                     user_handle=args.user,
                     enabled=args.grant,
                     expected_version=args.expected_version,
                     changed_by=args.changed_by,
                 )
+                if recovery:
+                    if args.generation is None:
+                        raise ValidationError("recovery changes require --generation")
+                    return control.database.set_recovery_authority(
+                        args.project_key, generation=args.generation, **change
+                    )
+                return control.database.set_baseline_authority(
+                    args.project_key, **change
+                )
             if args.expected_version is not None or args.changed_by is not None:
                 raise ValidationError("choose --grant or --revoke to change authority")
+            if recovery:
+                if args.generation is not None:
+                    raise ValidationError(
+                        "choose --grant or --revoke with --generation"
+                    )
+                return control.database.recovery_authority(args.project_key, args.user)
             return control.database.baseline_authority(args.project_key, args.user)
+        if args.project_command == "recovery-preview":
+            return control.preview_project_recovery(
+                args.project_key,
+                work_page=args.work_page,
+                source=args.source,
+                observation=args.observation,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                reason=args.reason,
+                restoration_attempts=args.restoration_attempts,
+            )
         if args.project_command == "baseline-preview":
             return control.preview_baseline(
                 args.project_key,

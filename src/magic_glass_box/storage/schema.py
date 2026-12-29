@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 61
+SCHEMA_VERSION = 62
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8122,7 +8122,56 @@ BEGIN
     SELECT RAISE(ABORT, 'baseline decision is immutable');
 END;
 """
-SCHEMA = SCHEMA_V60 + BASELINE_ADMISSION_SCHEMA
+SCHEMA_V61 = SCHEMA_V60 + BASELINE_ADMISSION_SCHEMA
+
+PROJECT_RECOVERY_SCHEMA = """
+CREATE TABLE project_generations (
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    generation INTEGER NOT NULL CHECK (generation >= 1),
+    started_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, generation)
+) STRICT;
+
+INSERT INTO project_generations (project_id, generation, started_at)
+    SELECT id, 1, created_at FROM projects;
+CREATE TRIGGER project_first_generation AFTER INSERT ON projects
+BEGIN
+    INSERT INTO project_generations (project_id, generation, started_at)
+        VALUES (NEW.id, 1, NEW.created_at);
+END;
+CREATE TRIGGER project_generation_immutable_update BEFORE UPDATE ON project_generations
+BEGIN
+    SELECT RAISE(ABORT, 'project generation is immutable');
+END;
+CREATE TRIGGER project_generation_immutable_delete BEFORE DELETE ON project_generations
+BEGIN
+    SELECT RAISE(ABORT, 'project generation is immutable');
+END;
+
+CREATE TABLE recovery_authority_versions (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    user_id TEXT NOT NULL REFERENCES users(id),
+    version INTEGER NOT NULL CHECK (version > 0),
+    enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+    changed_by TEXT NOT NULL REFERENCES users(id),
+    changed_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, generation, user_id, version),
+    FOREIGN KEY (project_id, generation)
+        REFERENCES project_generations(project_id, generation)
+) STRICT;
+CREATE TRIGGER recovery_authority_immutable_update
+BEFORE UPDATE ON recovery_authority_versions
+BEGIN
+    SELECT RAISE(ABORT, 'recovery authority is immutable');
+END;
+CREATE TRIGGER recovery_authority_immutable_delete
+BEFORE DELETE ON recovery_authority_versions
+BEGIN
+    SELECT RAISE(ABORT, 'recovery authority is immutable');
+END;
+"""
+SCHEMA = SCHEMA_V61 + PROJECT_RECOVERY_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8184,4 +8233,5 @@ MIGRATIONS = {
     58: WORKFLOW_PLAN_BINDING_SCHEMA,
     59: PROJECT_OBSERVATION_SCHEMA,
     60: BASELINE_ADMISSION_SCHEMA,
+    61: PROJECT_RECOVERY_SCHEMA,
 }

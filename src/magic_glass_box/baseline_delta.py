@@ -11,7 +11,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from .baseline import GitBaselineObserver, Revision
+from .baseline import (
+    GitBaselineObserver,
+    Revision,
+    confirm_object_absent,
+    revision_width,
+)
 from .baseline_pages import (
     MAX_CHANGED_PATHS,
     MAX_DIFF_BYTES,
@@ -20,6 +25,7 @@ from .baseline_pages import (
     partition,
 )
 from .git_refs import normalize_branch_ref
+from .recovery_review import replacement_paths
 from .storage.errors import ConflictError
 from .workspace import (
     COMMIT_RE,
@@ -287,6 +293,102 @@ def measure_trees(
         return pins | {"basis": "incomplete", "status": "unavailable"}
 
 
+def _object_width(read: _Read) -> int:
+    # Recheck the repository on every visit, including after observation.
+    info = read(
+        "rev-parse",
+        "--is-bare-repository",
+        "--is-shallow-repository",
+        "--show-object-format",
+    )
+    return {b"true\nfalse\nsha1\n": 40, b"true\nfalse\nsha256\n": 64}[info]
+
+
+def _verify_revision(read: _Read, pair: Revision, width: int) -> None:
+    if (
+        revision_width(pair) != width
+        or read("cat-file", "-t", pair.head) != b"commit\n"
+        or read("rev-parse", "--verify", f"{pair.head}^{{tree}}")
+        != (pair.tree + "\n").encode()
+    ):
+        raise WorkspaceError("unverified revision")
+
+
+def _confirm_tip(read: _Read, ref: str, head: str) -> None:
+    if read("show-ref", "--verify", "--hash", ref) != (head + "\n").encode():
+        raise ConflictError("branch changed, observe again")
+
+
+def recovery_evidence(
+    observer: GitBaselineObserver,
+    *,
+    ref: str,
+    previous: Revision,
+    proposed: Revision,
+    work_paths: set[str] | None = None,
+) -> dict[str, Any]:
+    """Only report a specific gap at this source, never infer global loss."""
+    ref = normalize_branch_ref(ref, field="ref")
+    reason = "cannot verify prior admission identifiers"
+    try:
+        previous_width = revision_width(previous)
+        reason = "recovery source unavailable, check the complete bare repository"
+        git = GitSnapshotter()
+        deadline = time.monotonic() + git.timeout
+        validate_git_source(observer.source, deadline=deadline)
+        with tempfile.TemporaryDirectory(prefix="mgb-recovery-") as scratch:
+            read = _reader(git, observer.source, scratch, deadline)
+            width = _object_width(read)
+            reason = "cannot verify proposed commit, tree or metadata"
+            _verify_revision(read, proposed, width)
+            metadata = _metadata(read, proposed.tree)
+            reason = (
+                "cannot verify prior admission. Check Git diagnostics and "
+                "temporary directory access before source repair"
+            )
+            if previous_width != width:
+                gap = "object_format_changed"
+            else:
+                # A failed diff might mean a timeout, a size limit or a broken
+                # source. Require the same explicit absence signal as M21A.
+                present = read(
+                    "rev-list",
+                    "--ignore-missing",
+                    "--no-walk",
+                    "--count",
+                    previous.head,
+                    "--",
+                )
+                if present == b"1\n":
+                    raise ConflictError(
+                        "prior commit present, use ordinary review or repair the source"
+                    )
+                if present != b"0\n":
+                    raise WorkspaceError("invalid prior commit count")
+                confirm_object_absent(read, previous.head)
+                gap = "admitted_commit_unavailable"
+            evidence = {"evidence_gap": gap, "proposed_metadata": metadata}
+            if work_paths:
+                reason = (
+                    "cannot verify replacement work paths, check the source "
+                    "and tree limits. Retry only transient failures"
+                )
+                try:
+                    evidence["replacement_paths"] = replacement_paths(
+                        read, proposed.tree, work_paths
+                    )
+                except GitOutputLimitError:
+                    raise ConflictError(
+                        "replacement work paths exceeded a Git output limit, "
+                        "check the mirror and escalate to the project owner"
+                    ) from None
+            reason = "branch unavailable, check the ref and observe again"
+            _confirm_tip(read, ref, proposed.head)
+            return evidence
+    except (WorkspaceError, OSError, KeyError, ValueError):
+        raise ConflictError(reason) from None
+
+
 def describe_baseline(
     observer: GitBaselineObserver,
     *,
@@ -306,15 +408,7 @@ def describe_baseline(
         validate_git_source(observer.source, deadline=deadline)
         with tempfile.TemporaryDirectory(prefix="mgb-delta-") as scratch:
             read = _reader(git, observer.source, scratch, deadline)
-            # The source path can have been replaced since observation. A
-            # checkout or shallow clone cannot stand in for the bare source.
-            info = read(
-                "rev-parse",
-                "--is-bare-repository",
-                "--is-shallow-repository",
-                "--show-object-format",
-            )
-            width = {b"true\nfalse\nsha1\n": 40, b"true\nfalse\nsha256\n": 64}[info]
+            width = _object_width(read)
             for pair, failure in (
                 (
                     previous,
@@ -328,16 +422,7 @@ def describe_baseline(
                 if pair is None:
                     continue
                 reason = failure
-                if (
-                    len(pair.head) != width
-                    or not COMMIT_RE.fullmatch(pair.head)
-                    or len(pair.tree) != width
-                    or not COMMIT_RE.fullmatch(pair.tree)
-                    or read("cat-file", "-t", pair.head) != b"commit\n"
-                    or read("rev-parse", "--verify", f"{pair.head}^{{tree}}")
-                    != (pair.tree + "\n").encode()
-                ):
-                    raise WorkspaceError("unverified revision")
+                _verify_revision(read, pair, width)
             comparison: dict[str, Any] = {"paths": None}
             before = None
             if previous is not None:
@@ -353,11 +438,7 @@ def describe_baseline(
             after = _metadata(read, proposed.tree)
             # This is a local freshness check, not a lease on the remote branch.
             reason = "branch unavailable, check the ref and observe again"
-            if (
-                read("show-ref", "--verify", "--hash", ref)
-                != (proposed.head + "\n").encode()
-            ):
-                raise ConflictError("branch changed, observe again")
+            _confirm_tip(read, ref, proposed.head)
             return {
                 "before": before,
                 "after": after,

@@ -25,6 +25,7 @@ from .storage.integration import (
     IntegrationStorage,
 )
 from .storage.interactions import InteractionStorage
+from .storage.project_recovery import ProjectRecoveryStorage
 from .storage.queries import QueryStorage
 from .storage.recovery import RecoveryStorage
 from .storage.runs import RunStorage
@@ -218,6 +219,7 @@ __all__ = [
 class Database(
     BaselineStorage,
     BaselineAdmissionStorage,
+    ProjectRecoveryStorage,
     WorkerStorage,
     WorkPlanningStorage,
     AdvisoryStorage,

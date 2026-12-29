@@ -2201,6 +2201,29 @@ class ControlPlane:
             "admitted": self.database.baseline_anchor(project_id),
         }
 
+    def preview_project_recovery(
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        observation: int,
+        generation: int,
+        recorded_by: str,
+        reason: str,
+        restoration_attempts: str,
+        work_page: str | None = None,
+    ) -> dict[str, Any]:
+        return self.database.preview_project_recovery(
+            project_key,
+            work_page=work_page,
+            observer=GitBaselineObserver(source),
+            observation=observation,
+            generation=generation,
+            recorded_by=recorded_by,
+            reason=reason,
+            restoration_attempts=restoration_attempts,
+        )
+
     def preview_baseline(
         self,
         project_key: str,
