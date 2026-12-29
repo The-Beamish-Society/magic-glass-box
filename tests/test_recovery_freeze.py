@@ -906,3 +906,39 @@ class FreezeWorkTests(RecoveryFixture):
             self.assertEqual(
                 db.claim_supervisor_escalation(owner_id="runner")["id"], reminder["id"]
             )
+
+    def test_workflow_retry_cannot_consume_the_ruling_while_frozen(self):
+        from tests.test_workflow_director import WorkflowDirectorTests
+
+        t = self.fixture(WorkflowDirectorTests)
+        db = t.database
+        execution = t.execution
+        t.director().advance(execution["id"], expected_version=execution["version"])
+        producer = db.find_workflow_run(execution["id"], 0, "producer")
+        t.finish_run(
+            producer,
+            source_revision=producer["source_revision"],
+            before="base\n",
+            after="partial\n",
+            exit_code=17,
+        )
+        t.director().advance(execution["id"], expected_version=execution["version"])
+        (ruling,) = db.get_workflow_execution(execution["id"])["rulings"]
+
+        def retry():
+            return t.control.resolve_workflow_ruling(
+                ruling["id"],
+                expected_version=ruling["version"],
+                decision="continue",
+                resolved_by_handle="operator",
+            )
+
+        self.pause(t, "workflow-project")
+        before = dump(db)
+        with self.blocked():
+            retry()
+        self.assertEqual(dump(db), before)
+        self.release()
+        self.assertEqual(retry()["state"], "resolved")
+        replacement = db.find_workflow_run(execution["id"], 0, "producer")
+        self.assertEqual(replacement["predecessor_run_id"], producer["id"])
