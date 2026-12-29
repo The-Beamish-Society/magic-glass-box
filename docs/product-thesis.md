@@ -66,10 +66,15 @@ credentials, refresh, and outbound transport. Protocol v2 reserves allowance
 before dispatch and returns only normalized usage counters for reconciliation.
 It is not a raw proxy and does not give a worker a provider client.
 
-Imitation Krab owns identities, project roles, private message content,
-sessions, work claims, delivery, and message status. Magic Glass Box may retain
-stable Krab object IDs and trusted lifecycle metadata, but not duplicate bodies
-or transcripts.
+Imitation Krab owns its identities, project roles, private message content,
+sessions, work claims, delivery and message status. Magic Glass Box retains
+stable Krab object IDs and trusted lifecycle metadata. Private Krab bodies
+and transcripts stay in Krab.
+
+[Native messaging in M25](native-coordination-messaging.md) will let an
+operator move a work route to MGB after draining it. Both carriers follow
+the same rule. A message can explain a decision. Only the authorized
+workflow operation can record it.
 
 The worker owns only its current attempt. It is not the authority for durable
 state and cannot grant itself additional access.
@@ -97,7 +102,7 @@ The product thesis is proven when one local demonstration can:
 
 Magic Glass Box is not:
 
-- a general chat service or replacement for Imitation Krab;
+- a general chat service or a replacement for standalone Krab deployments;
 - an agent reasoning framework, prompt framework, or model router;
 - a general-purpose DAG or business-workflow engine;
 - a built-in GitHub or GitLab client or credential store;

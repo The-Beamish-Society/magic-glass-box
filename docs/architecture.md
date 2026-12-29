@@ -9,10 +9,15 @@ interactions, trusted candidate identity, and integration semantics. The target
 boundary does not require the core process to possess an upstream AI-provider
 credential.
 
-Imitation Krab is the communications authority. It owns Krab users, tokens,
+Imitation Krab is the current communications authority. It owns Krab users, tokens,
 project membership and roles, sessions, items, work claims, and message
 delivery. Magic Glass Box refers to those objects by stable IDs and does not
 duplicate private message bodies or transcripts.
+
+The [M25 design](native-coordination-messaging.md) adds an optional native
+carrier after the shared workspace proof. Each route keeps one authoritative
+carrier until an explicit cutover. Krab keeps its private history. Workflow
+decisions stay in MGB regardless of which carrier delivers a notification.
 
 Docker workers are disposable and untrusted. A worker receives one
 tracked-files-only snapshot, one pinned context version, one pinned profile

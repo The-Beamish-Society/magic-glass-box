@@ -4,6 +4,12 @@ This roadmap is ordered by proof, not by calendar. Each milestone should leave
 one demonstrable vertical slice and preserve the product contract in
 [product-thesis.md](product-thesis.md).
 
+Start with [M21 recovery and drift](#milestone-21-project-baseline-drift-awareness).
+The [decision walkthrough](workflow-decisions.md) follows one branch change
+through the workspace milestones. [Native messaging](#milestone-25-native-coordination-messaging)
+follows M24. [Additional providers](#milestone-26-provider-breadth-by-demonstrated-need)
+remain candidates for M26 and later.
+
 ## Foundation: reproducible sandboxed runs
 
 **Status: complete**
@@ -3256,9 +3262,8 @@ coordinator fidelity disposition, and independent technical approval.
 
 ## Post-M18 proof order
 
-M18 must complete its retained two-project live proof and receive the required
-technical and coordinator dispositions before implementation begins on the next
-milestone. The future sequence is deliberately dependency-shaped:
+This table records the order of work after M18's two-project proof.
+The milestone sections below record delivery and outstanding checks.
 
 | Order | Slice | Why it comes here |
 | --- | --- | --- |
@@ -3271,7 +3276,8 @@ milestone. The future sequence is deliberately dependency-shaped:
 | M22 | Read-only project workspace | Proves one truthful human view of the existing ledger before adding browser mutations. |
 | M23 | Human developer actions | Adds identity-bound, versioned actions only after the read model is coherent. |
 | M24 | Agent parity and shared dogfood | Proves humans and agents use the same meanings and authority after both surfaces exist. |
-| M25+ | Provider breadth by demonstrated need | Adds vendors only in response to a real semantic gap, not to collect logos. |
+| M25 | Native coordination messaging | Prove bounded delivery, a human inbox and explicit migration of one route while another project keeps using Krab. |
+| M26+ | Provider breadth by demonstrated need | Add a provider when an actual workflow needs a capability the existing set cannot supply. |
 
 The Anthropic Console connector remains an optional provider track, eligible
 only after M18 exits and never a hidden prerequisite for M19-M24. The Furies
@@ -3488,6 +3494,14 @@ validation before transport, event-sequence lower bounds, independent receipt
 status/version checks, and required-null reply binding. The checkpoint is
 therefore closed with unit, migration, CLI, service-gating, cross-version,
 exact-tag live, coverage, and mutation evidence.
+
+### Compatibility through M24
+
+Keep using the [Krab coordinator hooks](krab-coordinator.md) and the
+verified wire contract through the shared-project proof. Krab is in
+maintenance mode. MGB can build [native coordination](native-coordination-messaging.md)
+without requiring new orchestration features in Krab. Existing routes stay
+on their selected carrier until an operator explicitly moves them.
 
 ## Milestone 19: enforced execution substrate
 
@@ -4353,59 +4367,160 @@ zizmor pass, and the live repository policy requires the exact aggregate
 context it documents. Record dependency/security lanes and their outage
 semantics separately from that deterministic merge verdict.
 
+## Least privilege and informed decisions
+
+Apply this rule to each consequential action by a human, agent or service.
+
+> Give each participant the information needed to decide, the least authority
+> needed to act, and access only for as long as the responsibility lasts.
+> Preserve outstanding obligations and accountability across replacement.
+
+For each action, distinguish who is acting, what the owner requested and
+what current policy permits. A capability alone cannot establish intent.
+Keep assignment separate from delegation. A coordinator can request an
+independent review without holding the reviewer's vote. Project policy
+authorizes the reviewer and the assignment identifies the exact candidate.
+
+This guidance draws on Carl Ellison's [Ceremony Design and Analysis](https://eprint.iacr.org/2007/399)
+for the information each participant needs, Ellison and colleagues'
+[SPKI Certificate Theory, §§6.1–6.3](https://www.rfc-editor.org/rfc/rfc2693.html#section-6.1)
+for limits on delegation, and Saltzer and Schroeder's
+[least privilege principle](https://web.mit.edu/Saltzer/www/publications/protection/Basic.html).
+
+### Human-agent protocol analysis
+
+Use Carl Ellison's [ceremony design method](https://eprint.iacr.org/2007/399)
+when designing a workflow or changing a decision or handoff. Model the
+observable part each human, AI agent, program and external service plays in
+one protocol. A person and the client acting for them are separate
+participants. Screens, clicks, CLI prompts, acknowledgements and timeouts
+belong in the same sequence as gateway calls and provider receipts.
+
+Start with the activated `implementation-v1` workflow from work selection
+through closeout. For each participant, record what it knows, what it can
+verify and what state survives replacement. Record the state before and
+after each consequential message. These six questions are MGB's application
+of Ellison's method.
+
+1. Who sent it, and how does the receiver know?
+2. What can the receiver verify independently?
+3. Does the receiver have the information needed to decide?
+4. Who else could have influenced the content?
+5. If the receiver makes the wrong decision, what catches it next?
+6. What authority or obligation does the receiver think the message creates?
+   Does that match the sender's intent and the effect MGB actually permits?
+
+Walk through one mistaken decision at a time, including a missing or late
+message. Trace it to the first independent check or the resulting effect.
+Where a decision depends on unavailable facts, change the evidence shown,
+add an independent check or remove the unnecessary decision. Measure human
+and agent behavior separately from controller enforcement. For example, a
+plan approval, a request to start work and permission to publish have
+different effects even if a participant describes all three as “approved”.
+
+Use the [worked baseline decision](workflow-decisions.md) as the first case.
+Each milestone extends the same example in its existing exit proof. After
+M21D, the synthetic case is also suitable for an optional
+[independent comparison](workflow-decisions.md#optional-independent-comparison)
+with another project. No milestone depends on outside participation.
+
+| When | Question to answer | Evidence |
+| --- | --- | --- |
+| M21B–D | Which change did we accept and which decisions still hold? | Replay one branch advance with and without admission. Trace the effect on a plan, a running worker and a review. |
+| M22 | Can a newcomer tell what happened and what is still allowed? | Reconstruct both histories from the authorized read view after restart. |
+| M23 | Does the action match the decision the person understood? | Compare the person's prediction before confirming or declining with the recorded outcome. Repeat from a stale page. |
+| M24 | Can a replacement finish the right work with its own authority? | Compare the original and replacement seats' understanding with what the controller permits after a prerequisite changes. |
+| Each new Ribbon | Can an operator distinguish permission, attempt and outcome? | Pair a permitted effect with a refusal and a lost response. Reconcile before considering another attempt. |
+
 ## Milestone 21: project baseline drift awareness
 
-**M21A merged in [PR #17](https://github.com/The-Beamish-Society/magic-glass-box/pull/17).
-M21B merged in [PR #19](https://github.com/The-Beamish-Society/magic-glass-box/pull/19).**
+**Recovery cutover (M21B.2e) follows successor confirmation (M21B.2d).**
+Complete recovery before routing drift through planning and dispatch.
+The [operator guide](baseline-observations.md) describes the commands
+available in this revision.
 
-Two steps precede M21C.
+| Slice | Delivery | What the decision establishes |
+| --- | --- | --- |
+| M21A | [PR #17](https://github.com/The-Beamish-Society/magic-glass-box/pull/17) merged | [Observe a branch](baseline-observations.md#compare-two-revisions) and preserve its history, including failed reads. Observation alone leaves the admitted baseline unchanged. |
+| M21B | [PR #19](https://github.com/The-Beamish-Society/magic-glass-box/pull/19) merged | [Admit or decline](baseline-observations.md#decide-on-a-baseline) the exact reviewed comparison. Refuse a stale request. |
+| M21B.1 | [PR #20](https://github.com/The-Beamish-Society/magic-glass-box/pull/20) merged | [Estimate and measure comparison size](baseline-observations.md#plan-for-a-large-comparison). Require a complete paged review when necessary. |
+| M21B.2a | [PR #21](https://github.com/The-Beamish-Society/magic-glass-box/pull/21) merged | [Inspect the evidence gap](baseline-observations.md#check-what-recovery-would-need) with separate recovery authority. Verify the proposed source, commit and tree. |
+| M21B.2b | [PR #21](https://github.com/The-Beamish-Society/magic-glass-box/pull/21) merged | [Compare the replacement with the work record](baseline-observations.md#compare-replacement-code-with-the-work-record). Preserve uncertainty and closed work. |
+| M21B.2c | [PR #22](https://github.com/The-Beamish-Society/magic-glass-box/pull/22) merged | [Freeze starts and publication](baseline-observations.md#freeze-starts-and-publication), settle active work or explicitly reopen the original generation. |
+| M21B.2d | [PR #23](https://github.com/The-Beamish-Society/magic-glass-box/pull/23) in review | [Confirm the exact successor plan](https://github.com/The-Beamish-Society/magic-glass-box/blob/4d21507bb6eab30c7fe597d3a5c53744a4c1db43/docs/baseline-observations.md#review-and-confirm-a-successor-plan) with justification. The project stays frozen. |
+| M21B.2e | Next after M21B.2d | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
+| M21C | Planned | Route admitted changes through planning and dispatch. An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
+| M21D | Planned | Invalidate affected review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof. |
 
-- **M21B.1 in review.** [Comparison capacity and paged review](baseline-observations.md#plan-for-a-large-comparison).
-  Estimate before assignment and measure net changes against the admitted
-  tree as candidates are produced, combined and prepared for landing. Require
-  a complete, fresh comparison before recording a decision.
-- **M21B.2 planned.** Give disaster recovery a separate project permission.
-  One maintainer may hold both grants. Verify a replacement baseline, record
-  both identities, missing evidence and a reason, then reconcile the new code
-  with the work record. Settle live work and outstanding effects before explicit
-  activation. Archive the original generation and link a fresh successor to
-  reviewed knowledge and outstanding obligations. Preserve budget history.
-  Prior operational grants and approvals do not carry over. Prove replay
-  activates one successor and late results stay with the original generation.
+### M21B.2e recovery cutover
 
-[Normal admission](baseline-observations.md#when-the-comparison-cannot-be-made)
-stays blocked when evidence is missing. A new comparison pin cannot reset a project.
+First try to restore the missing evidence. If a comparison is too large,
+use [ordinary comparison guidance](baseline-observations.md#when-the-comparison-cannot-be-made).
+Capacity pressure alone never authorizes recovery. An operator can abandon
+a freeze and reopen the original project. A confirmation by itself leaves
+both the baseline and the active generation unchanged.
 
-| Slice | Scope and proof |
-| --- | --- |
-| M21A | [Read-only branch observation](baseline-observations.md) and append-only history. Prove all six classifications, restart, scoped history, missing evidence and stale writer rejection with real Git. |
-| M21B | Record explicit baseline admission and bounded deltas. Separate declared dependencies, resolved versions and the actual execution environment. |
-| M21C | Route drift through planning and dispatch. Prove an accepted change stales an approved plan and a running worker keeps its original pins until acknowledgement and disposition. |
-| M21D | Invalidate review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof below. |
+For irretrievable history, require a distinct authorized activation of the
+latest confirmed plan. Recheck the operator's current recovery grant, the
+generation and freeze, the replacement source, branch, commit and tree,
+the evidence gap and the reviewed inventory. If any of those facts changed
+or a new effect needs settlement, stop and show what needs review. Reconcile
+uncertain external operations before proceeding. Never repeat a request to
+discover whether it succeeded.
+
+Archive the original generation and activate one successor in a single
+durable transition. Keep the public project identity stable and its old
+history readable. Start from the verified replacement with the reviewed
+charter and selected knowledge references. Recreate selected open work as
+linked proposals. Keep closed work closed, unresolved holds visible and
+historical spend and budget obligations intact. Require fresh operational
+grants, plans, validation, reviews and landing decisions. Route late results
+back to their original generation. Keep the message carrier unchanged.
+
+**Proof.** Interrupt activation before and after commit. Restart and retry
+the same request, then race two operators against one freeze. Verify one
+successor, one archive and one generation able to act. Change the tip,
+withdraw the grant or record a later decision before activation and verify
+the old request cannot take effect. Deliver an old result after cutover.
+Show the original record, the replacement's blocked actions and the same
+spending ceiling. A separate replay after abandonment must leave the
+original generation active.
+
+### Baseline identity and the M21C–D proof
 
 MGB may operate beside human developers and other automation that advance the
-authoritative repository independently. Add a provider-neutral, read-only
-baseline observer so MGB can detect and route those changes without silently
-pulling code into a running workspace. This milestone does not expand M18-M20;
-it consumes their exact base, environment, plan, and invalidation facts before
-the human workspace depends on them.
+authoritative repository independently. Build on M21A's read-only observer
+to route those changes without silently pulling code into a running workspace.
+Reuse the exact base, environment, plan and invalidation facts from M18–M20.
 
-Track three identities independently:
+Track three identities independently.
 
-- the latest authoritative remote head and tree;
+- the head and tree last observed at the selected source, with the time and
+  outcome of the latest read;
 - the project baseline MGB has admitted; and
 - the exact base, dependency resolution, toolchain, and image pinned to each
   execution.
 
-Classify each observation as `in_sync`, `remote_ahead`, `local_ahead`,
-`diverged`, `rewritten`, or `unknown`. A changed remote creates an append-only
-drift event with old and new identities, bounded path/diff metadata, manifest
-and lockfile changes, declared and resolved dependency-version changes, and
-toolchain or image changes. Remote content remains untrusted at ingestion: do
-not execute hooks, package-manager scripts, or changed code merely to describe
-the delta.
+M21A records `in_sync`, `remote_ahead`, `local_ahead`, `diverged`, `rewritten`
+or `unknown` in append-only history. Its operator-supplied comparison pin
+confers no authority. A mirror can only establish what reached that mirror.
 
-Reactions depend on execution state:
+**M21B admission.** Show the authorized decision maker the project, context
+revision, source, branch, observation and exact proposed head and tree.
+Compare with the currently admitted pair, explicitly showing when none exists.
+Include bounded path and diff metadata, manifest and lockfile changes,
+declared and resolved versions, toolchain and image changes, and any gaps.
+Keep measured execution facts separate. Never run hooks, package managers
+or changed code to describe a delta.
+
+Bind the decision to the facts shown and the prior admission. If a newer
+observation changes the target or the evidence becomes unavailable, require
+a fresh review. Never silently substitute the new tip. Record who decided,
+under what authority and what changed. A declined or stale proposal leaves
+the previous admission intact. Observation alone cannot advance it.
+
+**M21C–D consequences.** These reactions are planned. They depend on
+execution state after admission.
 
 - work not yet started uses the latest accepted baseline and context;
 - an approved plan whose pinned baseline changes becomes visibly stale and
@@ -4438,13 +4553,35 @@ Git commands. Credentials remain in the controller/sidecar boundary. The
 feature never auto-pulls, rebases, edits documentation, changes an agent's
 workspace, or grants provider authority.
 
-**Exit proof:** exercise remote advance before dispatch, after plan approval,
+**M21 exit proof.** Exercise remote advance before dispatch, after plan approval,
 during execution, and before landing; divergence and history rewrite; a
 human-landed breaking dependency update; declared-versus-resolved version
 mismatch; durable notification and acknowledgement; accepted and rejected
 context amendments; and unavailable observation without guessed fallback.
 The approved-plan, control-room read projection, review, and landing records
 must all agree on the exact stale or current baseline identity.
+
+For M21B–D, replay the same branch advance twice. In one run observe it
+only. In the other, admit the changed baseline and show why the original
+plan approval stays in history but can no longer authorize a new start.
+Acknowledging a drift notice cannot approve the change or clear an
+outstanding ruling. Repeat after restart with the observation unavailable.
+Preserve the last known facts and label the gap. A check requiring fresh
+evidence must wait.
+
+Use the M21B delta work to support a separate comparison of the candidate
+with its exact base. In M21D, show a reviewer what changed, including
+removed content, through a bounded read-only diff. Distinguish changes in
+the candidate from drift on the target branch. Mark incomplete comparisons
+and give the reviewer a way to request missing evidence before deciding.
+
+Identify changed tests and validation configuration in that comparison.
+Distinguish results from the candidate's own checks from independent
+evidence. In the M21D validation fixture, change an expectation and run
+compatible checks from the pinned base against the candidate in the existing
+isolated validation environment. Keep execution out of the observer and
+admission path. Report incompatibility or missing coverage explicitly so a
+maintainer can judge an intentional change in behavior.
 
 ## Collaborative project workspace program
 
@@ -4484,6 +4621,21 @@ transcripts.
   provenance. Visible untrusted titles and labels remain escaped. Private
   prompts, responses, work-log bodies, handoffs, provider payloads, credential
   references, and transcripts remain excluded.
+- Explain why the next action is available, blocked or awaiting a decision.
+  Link the responsible role, controlling policy or approval, exact target
+  and any expiry or invalidating event. Identify missing evidence explicitly.
+  A newcomer should be able to distinguish a past approval from one that
+  still permits action without reading private history.
+- Put the exact [plan under review](work-planning.md#review-a-proposal)
+  beside the work brief, charter revision and changes since the last proposal.
+  Show its revision, digest, baseline and unresolved feedback together.
+  Use the same authorized detail as the CLI, escape untrusted text and label
+  omissions. Where the viewer's authority cannot be established, keep the
+  redacted overview and direct them to the authorized detail surface.
+- Give the authorized maintainer a read-only view of the exact candidate
+  diff, changed tests, bounded review rationale, validation results and
+  unresolved exceptions. Show evidence provenance and any omissions. Keep
+  private transcripts and raw logs out of the view.
 - Preserve the existing redacted fleet overview as the fast operational view.
   The project workspace is an authorized detail surface, not a reason to make
   the global control-room projection less conservative.
@@ -4496,9 +4648,10 @@ transcripts.
 **Exit proof:** a human can open one project and accurately identify
 what is running, who or what owns it, what has already happened, why it is
 blocked, and the single next authorized action. Restarting the web process
-reconstructs the same view solely from durable state. Cross-project records,
-private content, and stale terminal history outside the declared bound do not
-leak into it.
+reconstructs the same view solely from durable state. Replay the M21 histories
+and have the reader explain why the same historical approval has different
+consequences in each. Cross-project records, private content and stale
+terminal history outside the declared bound stay out of the view.
 
 ## Milestone 23: human developer action surface
 
@@ -4519,6 +4672,25 @@ leak into it.
   and likely next state. A stale page, inactive user, wrong project, wrong
   role, wrong candidate head, or already-consumed action fails closed and
   returns the refreshed durable state rather than guessing.
+- Keep the reviewed content visible at confirmation. Carry its exact
+  identifiers from the M22 view so a developer can decide without copying
+  a digest between terminals. Distinguish leaving a preview, requesting
+  changes, approving a plan and starting its implementation. After a lost
+  response, show the durable decision or an unresolved outcome before
+  offering to repeat the action.
+- Test the preview with a developer unfamiliar with MGB. Before confirming,
+  ask them to identify what changed, who can do what next, when that
+  permission ends, what remains prohibited and what declining would do.
+  Use two plan revisions. Verify they can tell which revision they reviewed
+  and explain why plan approval alone cannot publish or merge a candidate.
+  Keep exact digest checks alongside the human-readable explanation.
+  Withdraw the actor's role between preview and submission and verify that
+  the controller refuses the new action even if the screen still offers it.
+  Preserve the [rules for decisions already recorded](workflow-templates.md#implementation-admission).
+- Bind the final decision to the candidate and evidence versions shown in
+  the M22 view. Change either after the preview and require a fresh review.
+  Distinguish the maintainer's product decision from the owner's landing
+  intent and any remaining closeout obligations.
 - Show suggested local Git commands and a proposed pull-request title/body when
   the accepted workflow reaches manual landing. The workspace does not gain
   forge credentials or silently push, open, approve, or merge a change.
@@ -4559,6 +4731,37 @@ no browser action bypasses the existing service/storage authority checks.
   stale browser action. Cross-project access, wrong-role agent operations,
   stale versions, duplicate submissions, and replayed human actions must fail
   closed while the shared timeline remains coherent.
+- Replace the developer after changes are requested. From permitted durable
+  records alone, recover completed work, outstanding corrections, explicit
+  restrictions, current approvals and any assumptions invalidated since the
+  checkpoint. Repeat with one prerequisite withdrawn. Verify that the worker
+  identifies the change and that the controller independently enforces it.
+  The coordinator may route the review but cannot cast the reviewer's vote.
+  Compare the two runs using the distinction between a remembered constraint
+  and one that still governs action in [When “Must” Becomes “Maybe”](https://arxiv.org/abs/2608.24569).
+
+**Research during M23–M24 dogfooding**
+
+Record the operator's prediction, the agent's reported understanding and
+the controller's actual decision separately. Use the same case and collect
+only bounded observations. A correct refusal proves enforcement even when
+the participant misunderstood the request. Record that misunderstanding as
+a usability finding. The following comparisons inform future changes and
+do not add new shipping gates.
+
+- Classify operator actions by the judgment or authority each contributes.
+  Count routine confirmations, mistaken decisions and unnecessary stops.
+  Examine starts and manual wakes individually. Automate a step only when
+  pinned policy already covers the exact effect. Preserve explicit owner
+  decisions about publication and deferred validation.
+- Test reviewer independence with the same candidate and known omissions.
+  Vary access to before-and-after evidence, visibility of builder notes
+  before an initial assessment, and model family one factor at a time.
+  Record evidence sources and available model identities. Compare missed
+  changes, false alarms and shared errors before mandating vendor diversity.
+  [Payment monitoring](https://arxiv.org/abs/2610.29178) and
+  [academic peer review](https://arxiv.org/abs/2612.05742) suggest questions
+  to test in code review. Neither establishes the outcome for MGB.
 
 **Exit proof:** a human developer and at least two independently authorized
 agent roles collaborate on the same durable project from their respective
@@ -4573,17 +4776,63 @@ Defer native desktop/mobile clients, a separate TUI, customizable dashboards,
 arbitrary workflow drawing, provider-specific panels, transcript search, and
 plugin-supplied browser code until this shared-project proof is complete.
 
-## Milestone 25+: provider breadth by demonstrated need
+## After M24
 
-**Status: candidates, not commitments**
+At closeout, use the dogfood record to decide which gaps need new machinery.
+Keep these decisions independent.
 
-The live test estate now contains synchronized copies of this repository on
-GitHub, GitLab.com, Bitbucket Cloud, and Azure DevOps Repos. That covers the
-four major cloud forge families and gives later adapters one owned repository
-and one plausible candidate history on each service without committing MGB to
-implement all four at once. Self-hosted GitLab, Gitea/Forgejo, and other forges
-remain separate conformance targets, not assumed equivalents of their cloud
-namesakes.
+- **Human confirmation.** Schedule [independent human approval](#candidate-milestone-independent-human-approval)
+  only if a deployment needs evidence independent of the operator session.
+  Fix confusing previews in M23 even when the session is trusted.
+- **Delegation.** Consider [delegated authority and provenance](#candidate-milestone-delegated-authority-and-provenance)
+  only if an agent must pass on its own grant. Direct controller grants
+  already cover replacement and assignment to an independent reviewer.
+- **Messaging and providers.** Use the M24 evidence to choose the first
+  routes and limits to test in M25. Keep Krab working while proving native
+  delivery. Evaluate additional providers against demonstrated gaps in M26+.
+  Neither independent human approval nor onward delegation is a prerequisite.
+
+## Milestone 25: native coordination messaging
+
+**Planned after M24.** MGB will own delivery for the project routes an
+operator selects. The [messaging design](native-coordination-messaging.md)
+defines the boundary with Krab. The same typed service operations continue
+to govern decisions regardless of how a participant learns about them.
+
+Review each checkpoint independently.
+
+| Checkpoint | What to build | Evidence required before moving on |
+| --- | --- | --- |
+| M25A | Principals, bounded text, routes and durable message history | Prove sender and recipient scope, retention, stable IDs, replay and one carrier per route generation. A replacement must acquire fresh authority. |
+| M25B | Mailbox operations, worker gateway and supervisor | Lose a send response, restart, reconcile and resume from a cursor. Fill a route, surface backpressure, close handled items under explicit policy and escalate an unanswered request. |
+| M25C | Authorized human inbox | Render untrusted text safely. Check revoked access and cross-project isolation. Show that a message saying “approved” leaves a typed decision pending. |
+| M25D | Krab bridge and explicit route cutover | Drain or resolve outstanding deliveries, fence the old route and switch one project. Keep a second project live on Krab. Demonstrate a deliberate return to Krab under a fresh transport generation. |
+
+**Exit proof.** Use one authorized human and two agents in separate roles
+across at least two runtime adapters. Exchange a message and reply, resolve
+a typed question, request changes on a candidate and submit the correction.
+Distinguish receipt, acknowledgement and close. Repeat across controller
+restart, a lost reply, a full mailbox, expiry, stale versions, deactivated
+users and wrong-role requests. Inspect the metadata trail for missing or
+duplicate deliveries without copying private text into the work log.
+
+Rehearse the cutover on an owned fixture. Production routes require a
+separate operator decision. A carrier change cannot activate a successor
+project, authorize a deployment or resolve a pending ruling. [Seat
+quarantine](#horizon-seat-quarantine-and-clean-replacement) and latent
+communication remain separate research questions.
+
+## Milestone 26+: provider breadth by demonstrated need
+
+**Candidate queue.** Select the next capability from a demonstrated need.
+A Ribbon is a [capability provider](capability-providers.md) behind a
+bounded operation. Existing command and configuration names stay in place.
+
+The owner has provisioned repositories on GitHub, GitLab.com, Bitbucket
+Cloud and Azure DevOps Repos. Verify access and the exact revision before
+each live proof. Availability alone does not set implementation priority.
+Self-hosted GitLab, Gitea, Forgejo and other forges each need a separate
+conformance proof.
 
 - M15 and its audit/dogfood gate are complete, so the Jira write surface is now
   eligible when a real workflow needs it. Start from the smallest demonstrated
@@ -4614,6 +4863,13 @@ namesakes.
 - Provider breadth does not weaken the rule that no binding means no
   capability. MGB never guesses a controller or exposes a provider-native
   escape hatch to an agent.
+- For each new Ribbon, demonstrate one permitted
+  operation and refusal of the same operation on another target or after
+  expiry. Keep credentials inside the provider boundary. Record the authority and
+  outcome for the exact operation, including an unresolved outcome when
+  the provider cannot confirm whether an effect occurred. Demonstrate what
+  the Ribbon can read back after a lost response. Permission to inspect
+  the outcome does not authorize a repeat of the operation.
 
 ### Eventual work-system conformance targets
 
@@ -4714,7 +4970,7 @@ on M19 through M24.
 for M19-M24**
 
 This track is intentionally outside the numbered milestone sequence. It may be
-promoted into M25+ when a demonstrated inference-provider need justifies it, or
+promoted into M26+ when a demonstrated inference-provider need justifies it, or
 run earlier as explicitly approved parallel work after M18. Pulling it forward
 never silently displaces an existing core milestone.
 
@@ -4882,6 +5138,131 @@ safety case, kill switch, and local containment harness with no live-target
 agent—not an adversarial fleet. The complete boundary and deletion rule remain
 in [the-furies.md](the-furies.md).
 
+## Candidate milestone: independent human approval
+
+**Proposed and unscheduled.** During M23, document which deployments trust
+the operator's local session and which require evidence of a human decision
+independent of that session. Consider this milestone only for the latter.
+
+**Research before scheduling.** Compare separate operator and automation
+accounts with a confirmation channel that lets a person inspect the exact
+action. Assess accessibility, recovery and what each method establishes
+about identity, presence and intent. A hardware touch alone cannot show
+which revision a person understood they were approving.
+
+**Exit proof.** In a disposable workflow requiring independent confirmation,
+the maintainer can approve an exact plan and later a specific candidate.
+Automation can prepare both requests. Neither request can complete on the
+strength of a typed handle alone. A changed target requires a new decision,
+and the audit trail distinguishes the requester from the approver.
+
+## Candidate milestone: delegated authority and provenance
+
+**Proposed and unscheduled.** Revisit only when a workflow requires an
+agent to pass some of its own authority to another agent. Assigning work
+to an independently authorized role already fits the existing model.
+
+**Research before scheduling**
+
+- Identify a real workflow that needs onward delegation. Compare it with
+  direct grants from the controller. Keep direct grants if they suffice.
+- For a concrete operation, specify who can delegate, which targets and
+  effects overlap, and how expiry, revocation and shared budgets propagate.
+  Determine when a queued action must recheck authority and how to reconcile
+  a provider effect already in flight. Use [Permission to Retry](https://arxiv.org/abs/2610.31916)
+  to distinguish permission to check the outcome from permission to retry.
+  Document what each provider can prove.
+- Test whether an operator can reconstruct why an action was allowed from
+  the grant chain and pinned policy alone. Identify any extra evidence needed
+  without collecting private conversations.
+
+**Exit proof.** A coordinator delegates a bounded operation to a worker
+which may delegate a narrower operation once. Refuse wider scope, longer
+validity, excess spend and further delegation. Revoke the parent grant,
+restart the controller and show that every dependent grant has lost effect.
+Independently authorized work continues. Preserve the original decisions
+and reconcile any uncertain effects without repeating them blindly.
+
+## Horizon: seat quarantine and clean replacement
+
+**Proposed and unscheduled.** [M25](#milestone-25-native-coordination-messaging)
+must handle ordinary replacement with fresh authority. Quarantining a whole
+seat and tracking exposure through derived work need a separate proof.
+Use M24 dogfooding to decide whether to schedule that work.
+
+A workflow role defines the job. A seat identifies the participant filling
+that role across attempts. A worker owns one disposable attempt. A producer
+can lose a container and keep its seat, or the workflow can retire the seat
+and assign the same job to a new participant.
+
+### Identity and isolation
+
+Keep the route durable. Bind each worker's access to the project, work
+item, seat and current attempt on the host. The [agent gateway](agent-gateway.md)
+derives the sender and checks the active lease, operation, destination and
+workflow stage on every send, read and delivery. Keep workers networkless
+and free of messaging tokens.
+Resolve any external credentials on the host. Enforce blind-review boundaries
+on relayed messages and shared history as well as direct sends. Message text
+cannot grant authority or stand in for a human decision.
+
+### Two recovery paths
+
+- **Replace the worker** after a crash, quota interruption or ordinary
+  correction round. Revoke the old attempt's access, preserve unread
+  work on the route and grant fresh access to the same seat's permitted
+  history and [handoff](worker-handoffs.md).
+- **Quarantine the seat** when its history may be compromised. Revoke all
+  its active grants, stop its workers and hold pending deliveries and
+  actions. Preserve the entire history as restricted evidence. Start a new
+  seat with a fresh mailbox, the trusted charter, original work brief and
+  last independently approved baseline. Exclude the old seat's messages,
+  checkpoints, summaries, artifacts and derived context by default.
+
+### Trace exposure and control reuse
+
+Keep [work memory](work-memory.md) on the work item. Record the originating
+seat and attempt, delivery receipts and links from inputs to derived work.
+Filter each seat's view before building prompts, summaries or checkpoints.
+Retain message references and provenance in the audit trail without copying
+private transcripts into it.
+
+Mark recipients **exposed** when delivery is recorded. Flag dependent
+artifacts and decisions as **affected** for reassessment. Record any gaps
+in attribution. An authorized reviewer can clear individual items for reuse
+with a recorded reason while the original seat stays quarantined. Preserve
+unrelated work and the original audit history.
+
+**Exit proof.** Demonstrate ordinary recovery and quarantine on the same
+fixture. After a coordinator restart, the old attempt still cannot send,
+read or commit work. A queued message stays held, a summary cannot reintroduce
+quarantined content, and a replacement receives only approved inputs. Trace
+one prior delivery through a dependent decision, release one reviewed artifact
+and show that unrelated seats can continue.
+
+### Research before extending messaging
+
+Use the same authenticated sender and message with and without an independent
+grant. Verify that the recipient can identify the sender in both cases and
+that only the grant permits the requested effect. After replacement, check
+that pending obligations survive without restoring the old attempt's access.
+
+If latent agent-to-agent communication is proposed for MGB, first establish
+what the broker and translator each need to read, retain and report.
+Compare the original and translated records for lost restrictions and
+unresolved decisions. Neither role gains execution authority from handling a
+message. Keep dependent actions on hold when required evidence is absent or
+conflicting. This research does not block the Krab-backed workspace.
+
+Keep ordinary delivery independent of that research. A future experiment
+needs separate authorization, deterministic framing checks and explicit
+limits on what heuristic screening can establish. Hold suspect payloads,
+their derivatives and resulting actions for review. Give the operator both
+a route stop and a global stop. Keep raw research payloads in a separate
+encrypted store with expiry. Retain only digests and provenance in the
+ordinary ledger. Require independently inspectable evidence before any
+privileged action, even when translators agree.
+
 ## Continuous gates
 
 Every milestone retains the existing RED-first workflow, happy-path and
@@ -4897,3 +5278,13 @@ Use focused mutation checks between milestones and a clean run over the
 changed subsystems and affected dependencies at each milestone closeout.
 Reserve the unfiltered whole-package campaign for major releases. Schedule
 the expensive run after review fixes whenever the review can proceed first.
+
+For changes to decisions or handoffs, review [least privilege and informed
+decisions](#least-privilege-and-informed-decisions). Show one permitted action
+and a matching case where a necessary fact or grant is missing. Check what
+the participant could know, what the controller enforced and what an
+operator can reconstruct afterward. Reuse the milestone's existing proof.
+In design and review, apply [human-agent protocol analysis](#human-agent-protocol-analysis)
+to the affected steps. Record where a mistaken decision is caught and who
+owns any unresolved consequence. Use the [decision walkthrough](workflow-decisions.md)
+as an example. Review only the changed handoffs and their consequences.
