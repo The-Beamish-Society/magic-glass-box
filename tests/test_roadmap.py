@@ -69,15 +69,31 @@ class RoadmapTests(unittest.TestCase):
     def test_messaging_sequence(self) -> None:
         roadmap = self.guide("roadmap.md")
         summary = roadmap.partition("## Post-M18 proof order")[2].split("\n## ")[0]
-        order = ["21", "22", "23", "24", "25", "26+"]
-        self.assertEqual(re.findall(r"^\| M(2[1-6]\+?) \|", summary, re.M), order)
+        # The summary uses shorter labels than the detailed headings.
+        schedule = [
+            ("21", "Project baseline drift awareness"),
+            ("22", "Read-only project workspace"),
+            ("23", "Human developer actions"),
+            ("24", "Agent parity and shared dogfood"),
+            ("25", "Native coordination messaging"),
+            ("26+", "Provider breadth by demonstrated need"),
+        ]
         self.assertEqual(
-            re.findall(r"^## Milestone (2[1-6]\+?):", roadmap, re.M), order
+            re.findall(r"^\| M(2[1-6]\+?) \| ([^|]+) \|", summary, re.M), schedule
+        )
+        self.assertEqual(
+            re.findall(r"^## Milestone (2[1-6]\+?): (.+)$", roadmap, re.M),
+            [
+                ("21", "project baseline drift awareness"),
+                ("22", "read-only project workspace and process map"),
+                ("23", "human developer action surface"),
+                ("24", "agent parity and shared-project dogfood"),
+                ("25", "native coordination messaging"),
+                ("26+", "provider breadth by demonstrated need"),
+            ],
         )
         self.check_decisions(
             "roadmap.md",
-            "| M25 | Native coordination messaging |",
-            "| M26+ | Provider breadth by demonstrated need |",
             "Krab carries project messages through M24.",
             "**Planned after M24.**",
         )
@@ -88,14 +104,27 @@ class RoadmapTests(unittest.TestCase):
         self.check_decisions(
             "native-coordination-messaging.md",
             "**Planned for [M25]",
-            "Krab carries messages through M24",
-            "remain unscheduled.",
+            "Krab carries messages through M24 and remains a supported choice "
+            "for existing routes after M25.",
+            "[Seat quarantine]"
+            "(roadmap.md#horizon-seat-quarantine-and-clean-replacement)"
+            " and [latent communication research]"
+            "(roadmap.md#research-before-extending-messaging) remain unscheduled.",
         )
-        self.check_decisions("product-thesis.md", "[Native messaging in M25]")
+        self.check_decisions(
+            "product-thesis.md",
+            "[Native messaging in M25](native-coordination-messaging.md) will let "
+            "an operator move a work route to MGB after draining it.",
+        )
         self.check_decisions("architecture.md", "[M25 design]")
         self.check_decisions("jira-provider.md", "[M26+ conformance candidate]")
 
     def test_unscheduled_proposals(self) -> None:
+        self.check_decisions(
+            "roadmap.md",
+            "Any integration of latent communication needs a separate decision "
+            "after the research is available.",
+        )
         self.assertEqual(
             re.findall(
                 r"^## (.+)\n\n\*\*Proposed and unscheduled\.\*\*",
@@ -115,13 +144,25 @@ class RoadmapTests(unittest.TestCase):
             "roadmap.md",
             "A running worker keeps its pins",
             "Route late results back to their original generation.",
-            "Require a fresh binding for successor work",
+            "For a freeze recorded before MGB tracked Krab operations, build and "
+            "review that inventory before activation.",
+            "Missing local records cannot establish that Krab has no outstanding work.",
             "Block activation until the inventory is complete.",
+            "Settle in-flight effects or block activation if their outcome "
+            "is uncertain.",
+            "Leave confirmed prior claims with the archive.",
+            "If a legacy claim has no binding and its origin cannot be established, "
+            "block activation for reconciliation.",
+            "Never close or reassign another participant's work automatically.",
+            "Require a fresh binding for successor work",
+            "Hold uncorrelated replies for reconciliation.",
+            "Rehearse a legacy freeze with an unbound claim and verify the block.",
             "replay a prior claim review and a delayed reply",
         )
         self.check_decisions(
             "native-coordination-messaging.md",
-            "the archived and successor project generations",
+            "The [same Krab project](roadmap.md#work-on-the-shared-krab-project) "
+            "can span the archived and successor project generations.",
             "A matching project or role alone never grants successor access.",
             "If activation won, reject the cancellation.",
         )
