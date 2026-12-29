@@ -14,7 +14,7 @@ from ..recovery_review import review_page, settlement_counts
 from . import recovery_confirmation as succession
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
-from .recovery_freeze import current_event, record_event
+from .recovery_freeze import check_generation, current_event, record_event
 from .recovery_records import work_records
 
 
@@ -22,6 +22,9 @@ def _current_context(connection: sqlite3.Connection, public_id: str) -> sqlite3.
     scope = connection.execute(
         "SELECT id FROM current_projects WHERE public_id=?", (public_id,)
     ).fetchone()
+    # A recovery decision needs the current scope in this transaction.
+    # A writer between archive and replacement must never fall back to
+    # the public ID, which still identifies the original project's row.
     if scope is None:
         raise ConflictError("project has no current scope")
     return _project(connection, scope["id"])
@@ -56,11 +59,6 @@ def _authority(
     }
 
 
-def _check_generation(generation: int) -> None:
-    if type(generation) is not int or not 1 <= generation < 2**63:
-        raise ValidationError("generation must be a positive SQLite integer")
-
-
 class ProjectRecoveryStorage:
     def recovery_authority(self, project_key: str, user_handle: str) -> dict[str, Any]:
         project_id = self.get_project(project_key)["id"]
@@ -79,7 +77,7 @@ class ProjectRecoveryStorage:
         expected_version: int,
         changed_by: str,
     ) -> dict[str, Any]:
-        _check_generation(generation)
+        check_generation(generation)
         if type(enabled) is not bool:
             raise ValidationError("enabled must be boolean")
         if type(expected_version) is not int or not 0 <= expected_version < 2**63:
@@ -144,7 +142,7 @@ class ProjectRecoveryStorage:
     def recovery_status(
         self, project_key: str, *, generation: int, recorded_by: str
     ) -> dict[str, Any]:
-        _check_generation(generation)
+        check_generation(generation)
         project_id = self.get_project(project_key)["id"]
         user_id = self.get_user(recorded_by)["id"]
         with self._read_snapshot() as connection:
@@ -174,7 +172,7 @@ class ProjectRecoveryStorage:
         expected_version: int,
         reason: str,
     ) -> dict[str, Any]:
-        _check_generation(generation)
+        check_generation(generation)
         if type(expected_version) is not int or not 1 <= expected_version < 2**63:
             raise ValidationError("expected version must be a positive SQLite integer")
         if not require_string(reason, field="reason", max_bytes=2048).strip():
@@ -293,7 +291,7 @@ class ProjectRecoveryStorage:
         work_page: str | None = None,
     ) -> dict[str, Any]:
         validate_cursor(work_page)
-        _check_generation(generation)
+        check_generation(generation)
         if type(observation) is not int or not 1 <= observation < 2**63:
             raise ValidationError("observation must be a positive SQLite sequence")
         notes = {}

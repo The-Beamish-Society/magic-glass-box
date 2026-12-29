@@ -550,6 +550,12 @@ no successors. Confirmation still leaves the original generation frozen.
   last recovery decision is a freeze. Starting a new generation cannot
   release a queued action from a previous one. Historical records use their
   own IDs and pinned versions, including the original workflow policy.
+- Baseline and work-planning authority changes and new project capability
+  bindings require a matching `generation`. Omission selects generation 1.
+  Read the current number from `get_project` or the recovery authority
+  record. A workflow activation already names an exact configuration
+  version and capability bindings from that scope. The control room
+  lists only the current activation for each project.
 
 Control-plane schema v64 adds append-only `project_recovery_confirmations` for
 [successor plans](baseline-observations.md#review-and-confirm-a-successor-plan).

@@ -36,7 +36,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
-from .recovery_freeze import require_unfrozen
+from .recovery_freeze import check_generation, require_unfrozen
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 MAX_WORK_PLANNING_SELECTIONS = 100
@@ -126,6 +126,7 @@ class WorkPlanningStorage:
         can_disposition: bool,
         expected_version: int,
         changed_by: str,
+        generation: int = 1,
     ) -> dict[str, Any]:
         project_key = validate_project_key(project_key)
         user_handle = validate_handle(user_handle)
@@ -142,12 +143,13 @@ class WorkPlanningStorage:
                     connection, changed_by, role="work-planning authority operator"
                 )
                 project = connection.execute(
-                    "SELECT id, active FROM current_projects "
+                    "SELECT id, active, scope_generation FROM current_projects "
                     "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None or project["active"] != 1:
                     raise NotFoundError(f"active project not found: {project_key}")
+                check_generation(generation, current=project["scope_generation"])
                 user = connection.execute(
                     "SELECT id, active FROM users WHERE handle = ?", (user_handle,)
                 ).fetchone()

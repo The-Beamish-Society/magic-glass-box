@@ -363,6 +363,7 @@ class FreezeWorkTests(RecoveryFixture):
         self.grant(project=project, generation=generation)
         self.db.set_baseline_authority(
             project,
+            generation=generation,
             user_handle="operator",
             enabled=True,
             changed_by="operator",

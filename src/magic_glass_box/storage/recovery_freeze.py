@@ -6,8 +6,17 @@ import json
 import sqlite3
 from typing import Any
 
-from ..domain import canonical_json
+from ..domain import ValidationError, canonical_json
 from .errors import ConcurrentUpdateError
+
+
+def check_generation(generation: int, *, current: int | None = None) -> None:
+    if type(generation) is not int or not 1 <= generation < 2**63:
+        raise ValidationError("generation must be a positive SQLite integer")
+    # Versions restart in each scope. A retried grant must name its original
+    # generation even when its version matches the replacement's.
+    if current is not None and generation != current:
+        raise ConcurrentUpdateError("project generation changed")
 
 
 def current_event(

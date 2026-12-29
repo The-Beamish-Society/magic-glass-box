@@ -1049,7 +1049,7 @@ class ControlRoom:
         rows = connection.execute(
             "SELECT project.krab_project_key AS project_key "
             "FROM workflow_activations activation "
-            "JOIN projects project ON project.id = activation.project_id "
+            "JOIN current_projects project ON project.id = activation.project_id "
             "ORDER BY project.krab_project_key"
         ).fetchall()
         records = [

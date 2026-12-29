@@ -650,6 +650,9 @@ def build_parser() -> argparse.ArgumentParser:
         change.add_argument("--revoke", action="store_true")
         permission.add_argument("--expected-version", type=int)
         permission.add_argument("--changed-by")
+    authority.add_argument(
+        "--generation", type=int, help="generation to grant or revoke (default 1)"
+    )
     recovery_authority.add_argument(
         "--generation", type=int, help="required for grant or revoke"
     )
@@ -1309,6 +1312,9 @@ def build_parser() -> argparse.ArgumentParser:
     capability_bind.add_argument("--sidecar", required=True)
     capability_bind.add_argument("--mapping", required=True)
     capability_bind.add_argument("--bound-by", required=True)
+    capability_bind.add_argument(
+        "--generation", type=int, default=1, help="generation to bind (default 1)"
+    )
     capability_show = capability_commands.add_parser(
         "show", help="show one project capability binding"
     )
@@ -2284,15 +2290,15 @@ def _dispatch(
                         args.project_key, generation=args.generation, **change
                     )
                 return control.database.set_baseline_authority(
-                    args.project_key, **change
+                    args.project_key,
+                    generation=1 if args.generation is None else args.generation,
+                    **change,
                 )
             if args.expected_version is not None or args.changed_by is not None:
                 raise ValidationError("choose --grant or --revoke to change authority")
+            if args.generation is not None:
+                raise ValidationError("choose --grant or --revoke with --generation")
             if recovery:
-                if args.generation is not None:
-                    raise ValidationError(
-                        "choose --grant or --revoke with --generation"
-                    )
                 return control.database.recovery_authority(args.project_key, args.user)
             return control.database.baseline_authority(args.project_key, args.user)
         if args.project_command == "recovery-status":
@@ -2804,6 +2810,7 @@ def _dispatch(
                 sidecar_name=args.sidecar,
                 mapping_name=args.mapping,
                 bound_by_handle=args.bound_by,
+                generation=args.generation,
             )
         if args.capability_command == "show":
             return control.database.get_project_capability_binding(args.binding_id)

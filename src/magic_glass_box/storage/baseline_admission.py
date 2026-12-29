@@ -14,13 +14,14 @@ from ..domain import ValidationError, canonical_json, content_sha256
 from ..git_refs import normalize_branch_ref
 from .baseline import _record as observation_record
 from .errors import ConcurrentUpdateError, ConflictError
-from .recovery_freeze import require_unfrozen
+from .recovery_freeze import check_generation, require_unfrozen
 
 
 def _project(connection: sqlite3.Connection, project_id: str) -> sqlite3.Row:
     row = connection.execute(
-        "SELECT c.id, c.project_id, c.context_json FROM project_context_versions c "
-        "JOIN projects p ON p.id = c.project_id "
+        "SELECT c.id, c.project_id, c.context_json, p.scope_generation "
+        "FROM project_context_versions c "
+        "JOIN current_projects p ON p.id = c.project_id "
         "WHERE p.id = ? AND p.active = 1 ORDER BY c.version DESC LIMIT 1",
         (project_id,),
     ).fetchone()
@@ -136,6 +137,7 @@ class BaselineAdmissionStorage:
         enabled: bool,
         expected_version: int,
         changed_by: str,
+        generation: int = 1,
     ) -> dict[str, Any]:
         if type(expected_version) is not int or expected_version < 0:
             raise ValidationError("expected version must be a nonnegative integer")
@@ -147,7 +149,8 @@ class BaselineAdmissionStorage:
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             self._check_schema_version(connection)
-            _project(connection, project_id)
+            context = _project(connection, project_id)
+            check_generation(generation, current=context["scope_generation"])
             self._active_user(connection, operator, role="authority operator")
             if enabled:
                 self._active_user(connection, user_id, role="baseline decision maker")

@@ -1349,6 +1349,7 @@ class ControlPlane:
         sidecar_name: str,
         mapping_name: str,
         bound_by_handle: str,
+        generation: int = 1,
     ) -> dict[str, Any]:
         binder = self.database.get_user(bound_by_handle)
         return self.database.bind_project_capability(
@@ -1358,6 +1359,7 @@ class ControlPlane:
             sidecar_name=sidecar_name,
             mapping_name=mapping_name,
             bound_by=binder["id"],
+            generation=generation,
         )
 
     def unbind_project_capability(

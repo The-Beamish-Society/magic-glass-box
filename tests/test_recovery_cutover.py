@@ -1,18 +1,56 @@
 """A successor must never inherit archived work simply by replacing the freeze."""
 
+import io
+import json
+import os
 import sqlite3
-from contextlib import closing
+import subprocess
+import sys
+from contextlib import closing, redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
 
+from magic_glass_box import cli
+from magic_glass_box.baseline import GitBaselineObserver
 from magic_glass_box.control_room import ControlRoom
-from magic_glass_box.db import ConflictError, Database, NotFoundError
-from magic_glass_box.domain import ProjectContext, WorkItemEnvelope
+from magic_glass_box.db import (
+    ConcurrentUpdateError,
+    ConflictError,
+    Database,
+    NotFoundError,
+)
+from magic_glass_box.domain import ProjectContext, ValidationError, WorkItemEnvelope
+from magic_glass_box.storage.project_recovery import _current_context
 from magic_glass_box.storage.schema import SCHEMA_V64
 from tests import test_inference_dispatch_service as inference
 from tests import test_recovery_freeze as freeze
+from tests import test_recovery_review as review
 from tests import test_supervision as supervision
 from tests import test_work_intake as intake
 from tests import test_workflow_policy as policy
 from tests.test_project_recovery import RecoveryFixture
+
+
+def interrupt_upgrade():
+    """Exit a disposable writer without giving SQLite a graceful close."""
+
+    class Interrupted(Database):
+        @staticmethod
+        def _execute_statements(connection, script):
+            def at_statement(sql):
+                if sql.startswith("ALTER TABLE projects_v65") and sys.argv[2] == "drop":
+                    os._exit(81)
+
+            connection.set_trace_callback(at_statement)
+            Database._execute_statements(connection, script)
+
+        def status(self):
+            # initialize() reports status after committing and closing the writer.
+            if sys.argv[2] == "commit":
+                os._exit(82)
+            return super().status()
+
+    Interrupted(Path(sys.argv[1])).initialize()
 
 
 class CutoverTests(RecoveryFixture):
@@ -249,14 +287,31 @@ class CutoverTests(RecoveryFixture):
         self.assertEqual(db.list_project_capability_bindings(), [])
         with self.assertRaisesRegex(ConflictError, "unavailable"):
             db.resolve_project_capability(key, "work.get", 1)
-        binding = db.bind_project_capability(
-            project_key=key,
-            capability_name="work.get",
-            capability_version=1,
-            sidecar_name="example-work-sidecar",
-            mapping_name="primary",
-            bound_by=t.user["id"],
-        )
+        args = [
+            "--db",
+            str(db.path),
+            "capability",
+            "bind",
+            key,
+            "work.get",
+            "--version",
+            "1",
+            "--sidecar",
+            "example-work-sidecar",
+            "--mapping",
+            "primary",
+            "--bound-by",
+            t.user["handle"],
+        ]
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            self.assertNotEqual(cli.main(args), 0)
+        self.assertIn("generation", err.getvalue())
+        self.assertEqual(db.list_project_capability_bindings(), [])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(cli.main([*args, "--generation", "2"]), 0)
+        binding = json.loads(out.getvalue())
         self.assertNotEqual(binding["id"], t.binding["id"])
         current = db.resolve_project_capability(key, "work.get", 1)
         self.assertEqual(current["project"]["id"], scope)
@@ -288,8 +343,8 @@ class CutoverTests(RecoveryFixture):
         history = db.get_workflow_execution(old["id"])
         self.assertEqual(history["portable_policy"], old["portable_policy"])
 
-    def test_v64_upgrade_preserves_identity_and_suspended_status(self):
-        old = Database(self.root / "old.db")
+    def legacy_store(self, name):
+        old = Database(self.root / name)
         old.path.touch(mode=0o600)
         charter = ProjectContext(purpose="Legacy project")
         with closing(sqlite3.connect(old.path)) as db:
@@ -309,6 +364,10 @@ class CutoverTests(RecoveryFixture):
                 (charter.canonical, charter.digest),
             )
             db.commit()
+        return old, charter
+
+    def test_v64_upgrade_preserves_identity_and_suspended_status(self):
+        old, charter = self.legacy_store("old.db")
         self.assertEqual(old.initialize()["schema_version"], 65)
         project = old.get_project("legacy")
         self.assertEqual(project["id"], "p")
@@ -352,3 +411,324 @@ class CutoverTests(RecoveryFixture):
         (action,) = t.database.enqueue_supervisor_actions()
         self.assertEqual(action["run_id"], fresh["id"])
         self.assertNotEqual(action["run_id"], original["id"])
+
+    def test_suspension_retains_the_key_route_and_public_identity(self):
+        t = self.fixture(supervision.SupervisionDatabaseTests)
+        db = t.database
+        project = db.get_project("box-project")
+        with closing(db.connect()) as conn, conn:
+            conn.execute("UPDATE projects SET active=0 WHERE id=?", (project["id"],))
+
+        def create(key, route):
+            return db.create_project(
+                instance_id=project["krab_instance_id"],
+                krab_project_id=route,
+                krab_project_key=key,
+                display_name="Second project",
+                context=ProjectContext.from_mapping(project["context"]),
+                created_by=t.user["id"],
+            )
+
+        other_route = "prj_" + "3" * 32
+        with self.assertRaises(ConflictError):
+            create("box-project", other_route)
+        with self.assertRaises(ConflictError):
+            create("other", project["krab_project_id"])
+        self.assertTrue(create("other", other_route)["active"])
+
+        # Leave the key and Krab route distinct so only public identity clashes.
+        with closing(db.connect()) as conn:
+            conn.execute(
+                "INSERT INTO project_generations VALUES (?,2,?)",
+                (project["id"], db.now()),
+            )
+            with self.assertRaisesRegex(sqlite3.IntegrityError, "projects.public_id"):
+                conn.execute(
+                    "INSERT INTO projects (id,root_id,scope_generation,"
+                    "krab_instance_id,"
+                    "krab_project_id,krab_project_key,display_name,created_at,updated_at)"
+                    " VALUES ('third',?,2,?,?,'third','Third',?,?)",
+                    (
+                        project["id"],
+                        project["krab_instance_id"],
+                        "prj_" + "4" * 32,
+                        db.now(),
+                        db.now(),
+                    ),
+                )
+            conn.rollback()
+
+    def test_archived_results_by_id_and_current_lists_by_key(self):
+        t = self.fixture(review.LandingReviewTests)
+        service, db = t.case.control, t.db
+        queries = (
+            service.list_candidates,
+            service.list_gate_policies,
+            service.list_landing_dependencies,
+            service.list_integration_queue,
+        )
+        original = {}
+        for query in queries:
+            rows = query(project_key="project")
+            self.assertTrue(rows, query.__name__)
+            original[query] = [row["id"] for row in rows]
+        self.successor_fixture(db, "project")
+        for query in queries:
+            with self.subTest(query=query.__name__):
+                self.assertEqual(query(project_key="project"), [])
+                self.assertCountEqual([row["id"] for row in query()], original[query])
+        for identifier in original[service.list_gate_policies]:
+            self.assertEqual(service.get_gate_policy(identifier)["id"], identifier)
+
+    def test_missing_scope_cannot_resolve_an_unrelated_context(self):
+        self.register("unrelated", "2")
+        public = self.project["id"]
+        with closing(self.db.connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                "UPDATE projects SET active=0, archived_at=? WHERE id=?",
+                (self.db.now(), public),
+            )
+            with self.assertRaisesRegex(ConflictError, "no current scope"):
+                _current_context(conn, public)
+            conn.rollback()
+            self.assertEqual(_current_context(conn, public)["project_id"], public)
+
+    def test_only_current_workflow_activation_is_projected(self):
+        t = self.fixture(policy.WorkflowPolicyStorageTests)
+        db = t.database
+        key = "policy-project"
+        definition = t.create_policy()
+
+        def activate(spec):
+            return db.create_workflow_activation(
+                project_key=key,
+                policy_name="standard-delivery",
+                expected_policy_version=1,
+                spec=spec,
+                acknowledged_by=t.user["id"],
+            )
+
+        def visible():
+            return [
+                row["id"] for row in ControlRoom(db).snapshot()["workflow_activations"]
+            ]
+
+        old_spec = t.activation_spec(definition)
+        old = activate(old_spec)
+        self.assertEqual(visible(), [old["id"]])
+        self.successor_fixture(db, key)
+        self.assertEqual(visible(), [])
+        # An activation already pins a configuration from its original scope.
+        with self.assertRaisesRegex(ConflictError, "configuration project differs"):
+            activate(old_spec)
+        t.configuration = db.create_workflow_configuration(
+            project_key=key,
+            name="default",
+            spec=policy.WorkflowConfigurationSpec.from_mapping(t.configuration["spec"]),
+            producer_profile_name="Producer",
+            reviewer_profile_name="Reviewer",
+            created_by=t.user["id"],
+        )
+        t.bindings = {
+            name: db.bind_project_capability(
+                project_key=key,
+                generation=2,
+                capability_name=name,
+                capability_version=1,
+                sidecar_name="forge",
+                mapping_name="primary",
+                bound_by=t.user["id"],
+            )
+            for name in t.bindings
+        }
+        fresh = activate(t.activation_spec(definition))
+        self.assertNotEqual(old["id"], fresh["id"])
+        self.assertEqual(visible(), [fresh["id"]])
+
+    def test_lost_baseline_grant_cannot_be_replayed_on_a_successor(self):
+        args = dict(
+            user_handle="operator",
+            changed_by="operator",
+            enabled=True,
+            expected_version=0,
+        )
+        self.db.set_baseline_authority("sample", **args)
+        self.successor_fixture(self.db, "sample")
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_baseline_authority("sample", **args)
+        self.assertFalse(self.db.baseline_authority("sample", "operator")["enabled"])
+        command = [
+            "baseline-authority",
+            "--user",
+            "operator",
+            "--grant",
+            "--changed-by",
+            "operator",
+            "--expected-version",
+            "0",
+        ]
+        err = io.StringIO()
+        with redirect_stdout(io.StringIO()), redirect_stderr(err):
+            code = cli.main(
+                [
+                    "--db",
+                    str(self.db.path),
+                    "project",
+                    command[0],
+                    "sample",
+                    *command[1:],
+                ]
+            )
+        self.assertNotEqual(code, 0)
+        self.assertIn("generation", err.getvalue())
+        result = self.command(*command, "--generation", "2")
+        self.assertTrue(result["enabled"])
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_baseline_authority(
+                "sample",
+                user_handle="operator",
+                changed_by="operator",
+                enabled=False,
+                expected_version=1,
+                generation=1,
+            )
+        self.assertTrue(self.db.baseline_authority("sample", "operator")["enabled"])
+
+    def test_lost_planning_grant_cannot_be_replayed_on_a_successor(self):
+        args = dict(
+            project_key="sample",
+            user_handle="operator",
+            can_select=True,
+            can_disposition=True,
+            expected_version=0,
+            changed_by=self.user,
+        )
+        self.db.set_work_planning_authority(**args)
+        self.successor_fixture(self.db, "sample")
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_work_planning_authority(**args)
+        for value in (True, 0, 2.0, 2**63):
+            with self.subTest(value=value), self.assertRaises(ValidationError):
+                self.db.set_work_planning_authority(**args, generation=value)
+        self.db.set_work_planning_authority(**args, generation=2)
+        self.assertTrue(
+            self.db.get_work_planning_authority("sample", "operator")["can_select"]
+        )
+        self.successor_fixture(self.db, "sample")
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_work_planning_authority(**args, generation=2)
+
+    def test_archiving_cannot_leave_a_project_active(self):
+        with (
+            closing(self.db.connect()) as conn,
+            self.assertRaises(sqlite3.IntegrityError),
+        ):
+            conn.execute(
+                "UPDATE projects SET archived_at=? WHERE id=?",
+                (self.db.now(), self.project["id"]),
+            )
+
+    def test_restart_after_interrupted_project_migration(self):
+        for stage, code, version in (("drop", 81, 64), ("commit", 82, 65)):
+            with self.subTest(stage=stage):
+                old, charter = self.legacy_store(stage + ".db")
+                child = subprocess.run(  # noqa: S603 - fixed local fixture
+                    [
+                        sys.executable,
+                        "-B",
+                        "-c",
+                        "from tests.test_recovery_cutover import interrupt_upgrade\n"
+                        "interrupt_upgrade()",
+                        str(old.path),
+                        stage,
+                    ],
+                    timeout=30,
+                    check=False,
+                )
+                self.assertEqual(child.returncode, code)
+                with closing(sqlite3.connect(old.path)) as conn:
+                    self.assertEqual(
+                        conn.execute("PRAGMA user_version").fetchone()[0], version
+                    )
+                    self.assertEqual(
+                        conn.execute("SELECT id FROM projects").fetchall(), [("p",)]
+                    )
+                    self.assertEqual(
+                        conn.execute("PRAGMA foreign_key_check").fetchall(), []
+                    )
+                old.initialize()
+                project = old.get_project("legacy")
+                self.assertEqual(
+                    (project["id"], project["scope_id"], project["generation"]),
+                    ("p", "p", 1),
+                )
+                self.assertEqual(project["active"], 0)
+                self.assertEqual(project["content_sha256"], charter.digest)
+
+    def test_old_observation_cannot_arrive_during_replacement(self):
+        class Observer(GitBaselineObserver):
+            def observe(reader, **kwargs):
+                facts = super().observe(**kwargs)
+                self.successor_fixture(Database(self.db.path), "sample")
+                return facts
+
+        with self.assertRaises(ConcurrentUpdateError):
+            self.db.observe_project_baseline(
+                "sample", observer=Observer(self.source), baseline=self.base
+            )
+        with closing(self.db.connect()) as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM project_observations").fetchone()[0],
+                0,
+            )
+        self.assertEqual(
+            self.observe()["project_id"], self.db.get_project("sample")["scope_id"]
+        )
+
+    def test_pending_and_lost_provider_replies_stay_charged(self):
+        # Exercise accounting even though activation must refuse an open reservation.
+        t = self.fixture(inference.InferenceDispatchServiceTests)
+        first = t.create_budgeted_run(run_microusd=100_000, project_microusd=19_999)
+
+        def invoke(run, grant):
+            return t.control.invoke_provider(
+                run["id"], grant_name=grant, request={"input": "fixture"}
+            )
+
+        second = None
+
+        def lose_reply(request):
+            nonlocal second
+            self.assertIsNone(second, "the second call reached the provider")
+            self.successor_fixture(t.database, "box-project")
+            t.work_item = self.fresh_item(t)
+            t._create_budgeted_profile(
+                grant_name="budget-alt",
+                profile_name="Secondary",
+                run_microusd=100_000,
+                grant_microusd=100_000,
+                project_microusd=19_999,
+                revision="2026-10-18",
+            )
+            second = t._start_run_for_profile("Secondary", marker="b")
+            with self.assertRaises(inference.ProviderBudgetError):
+                invoke(second, "budget-alt")
+            raise inference.InferenceConnectorAmbiguousError("lost reply")
+
+        with patch.object(t.client, "invoke", side_effect=lose_reply) as send:
+            with self.assertRaises(inference.ProviderError):
+                invoke(first, "budget-main")
+            self.assertEqual(
+                t.database.list_provider_invocations(first["id"])[0]["outcome"],
+                "ambiguous",
+            )
+            with self.assertRaises(inference.ProviderBudgetError):
+                invoke(second, "budget-alt")
+            send.assert_called_once()
+        views = ControlRoom(Database(t.database.path)).snapshot()["provider_budgets"]
+        budget = next(row for row in views if row["run_id"] == second["id"])
+        self.assertEqual(
+            budget["scope_consumed_microusd"], {"run": 0, "grant": 0, "project": 10_000}
+        )
+        self.assertEqual(budget["remaining_microusd"]["project"], 9999)

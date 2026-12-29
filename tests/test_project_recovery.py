@@ -356,6 +356,12 @@ class RecoveryPreviewTests(RecoveryFixture):
         self.admit()
         self.advance()
 
+    def test_bad_work_cursor_is_rejected_before_checking_authority(self):
+        with self.assertRaises(ValidationError):
+            self.preview(work_page="bad")
+        with self.assertRaisesRegex(ConflictError, "lacks project recovery authority"):
+            self.preview()
+
     def test_verified_new_object_format_describes_the_gap(self):
         self.grant()
         self.source = self.root / "new-format.git"

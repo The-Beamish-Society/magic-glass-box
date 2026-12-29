@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing
 from unittest.mock import patch
 
+from magic_glass_box.baseline import GitBaselineObserver
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
 from magic_glass_box.domain import ProjectContext, ValidationError, canonical_json
 from tests.test_baseline import BaselineFixture
@@ -180,13 +181,25 @@ class AdmissionTests(BaselineFixture):
 
     def test_grants_are_project_and_actor_specific_versioned_and_revocable(self):
         observed = self.observe()
-        self.assertEqual(self.db.baseline_authority("sample", "operator")["version"], 0)
+        initial = self.db.baseline_authority("sample", "operator")
+        self.assertEqual(
+            initial,
+            {
+                "project_id": self.project["id"],
+                "user_id": self.user,
+                "enabled": False,
+                "version": 0,
+            },
+        )
         with self.assertRaises(ConflictError):
             self.preview(observed)
         grant = self.grant()
         self.assertEqual(grant, self.db.baseline_authority("sample", "operator"))
         self.assertEqual(grant["version"], 1)
-        self.assertTrue(grant["enabled"])
+        self.assertIs(grant["enabled"], True)
+        self.assertEqual(
+            set(grant), set(initial) | {"changed_by", "changed_at", "sequence"}
+        )
         self.assertEqual(grant["changed_by"], self.user)
         self.assertEqual(grant["user_id"], self.user)
         with self.assertRaises(ConcurrentUpdateError):
@@ -216,6 +229,23 @@ class AdmissionTests(BaselineFixture):
         with self.assertRaises(ConcurrentUpdateError):
             self.decide(preview)
         self.assertEqual(self.state()["decisions"], [])
+
+    def test_incomplete_decision_or_bad_page_cannot_become_a_preview(self):
+        self.grant()
+        observed = self.observe()
+        args = dict(observer=GitBaselineObserver(self.source), recorded_by="operator")
+        for options in (
+            {"page": "bad"},
+            {"decision": "admit"},
+            {"preview_sha256": "a" * 64},
+        ):
+            with self.subTest(options=options), self.assertRaises(ValidationError):
+                self.db.review_project_baseline(
+                    "sample", **args, observation=observed["sequence"], **options
+                )
+        # A well-formed sequence beyond the latest observation is stale.
+        with self.assertRaises(ConcurrentUpdateError):
+            self.db.review_project_baseline("sample", **args, observation=2**63 - 1)
 
     def test_bad_input_digest_context_and_source(self):
         self.grant()
@@ -431,6 +461,16 @@ class AdmissionTests(BaselineFixture):
 
         for suffix in (
             ["--grant"],
+            ["--generation", "1"],
+            [
+                "--grant",
+                "--expected-version",
+                "0",
+                "--changed-by",
+                "operator",
+                "--generation",
+                "0",
+            ],
             ["--changed-by", "operator"],
             ["--revoke", "--expected-version", "0"],
         ):
