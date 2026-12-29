@@ -533,6 +533,15 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v63 adds append-only `project_recovery_events` for
+[recovery freezes and abandonment](baseline-observations.md#freeze-starts-and-publication).
+Events reference the exact operator grant, project and generation. A freeze
+stores the preflight and complete review digest. Abandonment records a
+reason against the current version. The `frozen_projects` view selects
+the last decision of each current generation. Existing projects start
+unfrozen. No admission, execution pin, permission or service operation
+changes during migration.
+
 Control-plane schema v62 adds append-only `project_generations` and
 `recovery_authority_versions` for [recovery inspection](baseline-observations.md#check-what-recovery-would-need).
 Existing and newly registered projects start in generation 1 with their

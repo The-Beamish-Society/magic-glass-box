@@ -26,6 +26,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 
 ADVISORY_REVIEWER_ROLES = ("reviewer_one", "reviewer_two", "reviewer_three")
 ADVISORY_ACTIVE_STAGES = (
@@ -242,6 +243,7 @@ class AdvisoryStorage:
                         raise ConcurrentUpdateError("work thread generation changed")
                     if candidate["thread_version"] != expected_thread_version:
                         raise ConcurrentUpdateError("work thread version changed")
+                    require_unfrozen(connection, project["id"])
                     connection.execute(
                         "INSERT INTO advisory_executions "
                         "(id, project_id, template_definition_id, "

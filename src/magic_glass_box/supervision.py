@@ -19,6 +19,7 @@ from .db import (
     StorageError,
 )
 from .orchestration import RunOrchestrationError
+from .storage.recovery_freeze import RecoveryFrozenError
 
 logger = logging.getLogger(__name__)
 
@@ -556,6 +557,11 @@ class Supervisor:
             try:
                 if self._action_is_obsolete(action):
                     self._complete_action(action)
+                elif isinstance(exc, RecoveryFrozenError) or isinstance(
+                    exc.__cause__, RecoveryFrozenError
+                ):
+                    # A freeze won after claim. Restore the attempt budget.
+                    self._defer_prescription_action(action)
                 else:
                     self.database.fail_supervisor_action(
                         action["id"],

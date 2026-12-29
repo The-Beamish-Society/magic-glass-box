@@ -16,6 +16,10 @@ from .errors import ConflictError
 # local to a work item and an unbound capability can still have an uncertain effect.
 # Only select review fields. No session messages, operation bodies, credentials,
 # model requests, command lines, local source paths or worker transcripts.
+# A heartbeat can renew an attempt, supervisor action, escalation or
+# provider reservation during a paged review. Omit just their moving
+# deadlines. A takeover changes the version, and reservation release or
+# replacement removes its ID. Never use this inventory to decide expiry.
 _HISTORY = {
     "baseline_decision": """
         SELECT sequence, observation_sequence, decision, recorded_by, decided_at
@@ -125,7 +129,7 @@ _HISTORY = {
         SELECT a.id, a.kind AS action, a.subject_id, a.subject_version,
                a.run_id, a.workflow_execution_id, a.discovery_execution_id,
                a.advisory_execution_id, a.planning_selection_id, a.state,
-               a.version, a.available_at, a.lease_expires_at
+               a.version, a.available_at
         FROM supervisor_actions a
         LEFT JOIN runs r ON r.id=a.run_id
         LEFT JOIN workflow_executions w ON w.id=a.workflow_execution_id
@@ -138,12 +142,11 @@ _HISTORY = {
     "escalation": """
         SELECT e.id, e.run_id, e.kind AS reason, e.subject_type, e.subject_id,
                e.channel, e.state, e.version, e.attempt_count, e.available_at,
-               e.lease_expires_at, e.delivered_at
+               e.delivered_at
         FROM runs r JOIN supervisor_escalations e ON e.run_id=r.id
         WHERE r.project_id=? ORDER BY e.id""",
     "attempt": """
         SELECT a.id, a.run_id, a.state, a.version, a.source_revision,
-               a.lease_expires_at,
                a.cancel_requested_at, b.id AS result_id,
                b.content_sha256 AS result_sha256
         FROM runs r JOIN run_attempts a ON a.run_id=r.id
@@ -160,7 +163,7 @@ _HISTORY = {
         JOIN worker_storage_reservations s ON s.attempt_id=a.id
         WHERE r.project_id=? AND s.state!='released' ORDER BY s.id""",
     "provider_reservation": """
-        SELECT s.id, s.run_id, s.attempt_id, s.expires_at
+        SELECT s.id, s.run_id, s.attempt_id
         FROM runs r JOIN provider_dispatch_reservations s ON s.run_id=r.id
         WHERE r.project_id=? ORDER BY s.id""",
     "invocation": """

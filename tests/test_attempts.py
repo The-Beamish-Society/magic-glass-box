@@ -2395,6 +2395,8 @@ class AttemptMigrationTests(unittest.TestCase):
                 return dict(row)
 
             with (
+                # Model only the v17 writer here. Recovery freezes arrived in v63.
+                mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
                 mock.patch.object(database, "get_run", side_effect=legacy_run),
                 mock.patch.object(
                     database, "_list_provider_recoveries", return_value=[]
@@ -2419,8 +2421,11 @@ class AttemptMigrationTests(unittest.TestCase):
                 self.assertIsNotNone(row)
                 return dict(row)
 
-            with mock.patch.object(
-                database, "get_run_attempt", side_effect=legacy_attempt
+            with (
+                mock.patch("magic_glass_box.storage.attempts.require_unfrozen"),
+                mock.patch.object(
+                    database, "get_run_attempt", side_effect=legacy_attempt
+                ),
             ):
                 preparing = database.begin_run_attempt(
                     run["id"],

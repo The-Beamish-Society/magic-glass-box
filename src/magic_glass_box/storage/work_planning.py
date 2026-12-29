@@ -36,6 +36,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
 MAX_WORK_PLANNING_SELECTIONS = 100
@@ -562,6 +563,7 @@ class WorkPlanningStorage:
                             "work-planning selection already exists: "
                             f"{existing_exact['id']}"
                         )
+                    require_unfrozen(connection, project["id"])
                     connection.execute(
                         "INSERT INTO work_planning_selections "
                         "(id, project_id, work_item_id, work_item_version_id, "

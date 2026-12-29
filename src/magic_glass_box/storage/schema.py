@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 62
+SCHEMA_VERSION = 63
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8171,7 +8171,46 @@ BEGIN
     SELECT RAISE(ABORT, 'recovery authority is immutable');
 END;
 """
-SCHEMA = SCHEMA_V61 + PROJECT_RECOVERY_SCHEMA
+SCHEMA_V62 = SCHEMA_V61 + PROJECT_RECOVERY_SCHEMA
+
+RECOVERY_FREEZE_SCHEMA = """
+CREATE TABLE project_recovery_events (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    version INTEGER NOT NULL CHECK (version > 0),
+    frozen INTEGER NOT NULL CHECK (frozen IN (0, 1)),
+    recorded_by TEXT NOT NULL,
+    authority_version INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    preview_json TEXT,
+    reconciliation_sha256 TEXT,
+    PRIMARY KEY (project_id, generation, version),
+    FOREIGN KEY (project_id, generation, recorded_by, authority_version)
+        REFERENCES recovery_authority_versions(
+            project_id, generation, user_id, version),
+    CHECK ((frozen = 1 AND preview_json IS NOT NULL AND
+            reconciliation_sha256 IS NOT NULL AND length(reconciliation_sha256) = 64)
+        OR (frozen = 0 AND preview_json IS NULL AND reconciliation_sha256 IS NULL))
+) STRICT;
+CREATE TRIGGER recovery_event_immutable_update BEFORE UPDATE ON project_recovery_events
+BEGIN
+    SELECT RAISE(ABORT, 'recovery event is immutable');
+END;
+CREATE TRIGGER recovery_event_immutable_delete BEFORE DELETE ON project_recovery_events
+BEGIN
+    SELECT RAISE(ABORT, 'recovery event is immutable');
+END;
+
+CREATE VIEW frozen_projects AS
+    SELECT e.project_id FROM project_recovery_events e
+    WHERE e.frozen = 1
+      AND e.generation = (SELECT MAX(generation) FROM project_generations
+                          WHERE project_id = e.project_id)
+      AND e.version = (SELECT MAX(version) FROM project_recovery_events
+                       WHERE project_id = e.project_id AND generation = e.generation);
+"""
+SCHEMA = SCHEMA_V62 + RECOVERY_FREEZE_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8234,4 +8273,5 @@ MIGRATIONS = {
     59: PROJECT_OBSERVATION_SCHEMA,
     60: BASELINE_ADMISSION_SCHEMA,
     61: PROJECT_RECOVERY_SCHEMA,
+    62: RECOVERY_FREEZE_SCHEMA,
 }

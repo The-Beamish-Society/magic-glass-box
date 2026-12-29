@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
+from unittest import mock
 
 from magic_glass_box.db import (
     SCHEMA,
@@ -1863,7 +1864,12 @@ class WorkflowStorageTests(unittest.TestCase):
                 "NULL, 'active', ?, '{}', ?)",
                 (execution_id, user["id"], now),
             )
-        with self.assertRaises(StorageError):
+        # Reproduce the v28 writer. The current detail reader still fails
+        # after the run commits because v28 lacks its later bindings.
+        with (
+            mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
+            self.assertRaises(StorageError),
+        ):
             historical.create_run(
                 project_key="legacy-workflow",
                 profile_name="Legacy Producer",

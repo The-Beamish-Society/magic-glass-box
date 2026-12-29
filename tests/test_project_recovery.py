@@ -91,11 +91,13 @@ class RecoveryAuthorityTests(RecoveryFixture):
         with closing(self.db.connect()) as db:
             db.executescript("""
                 DROP TRIGGER IF EXISTS project_first_generation;
+                DROP VIEW IF EXISTS frozen_projects;
+                DROP TABLE IF EXISTS project_recovery_events;
                 DROP TABLE IF EXISTS recovery_authority_versions;
                 DROP TABLE IF EXISTS project_generations;
                 PRAGMA user_version = 61;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 62)
+        self.assertEqual(self.db.initialize()["schema_version"], 63)
         added = self.register("new", "3")
         self.db.initialize()
         for key in ("sample", "new", "other"):

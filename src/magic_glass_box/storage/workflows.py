@@ -65,6 +65,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 from .workflow_plans import (
     bind_approved_plan,
     require_workflow_plan,
@@ -1191,6 +1192,7 @@ class WorkflowStorage:
                             work_thread_generation=work_item["generation"],
                             source_revision=source_revision,
                         )
+                    require_unfrozen(connection, project["id"])
                     connection.execute(
                         "INSERT INTO workflow_executions "
                         "(id, project_id, template_definition_id, "

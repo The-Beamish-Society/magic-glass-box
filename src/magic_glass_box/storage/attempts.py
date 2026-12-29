@@ -20,6 +20,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .recovery_freeze import require_unfrozen
 from .schema import (
     MAX_ATTEMPT_LEASE_SECONDS,
     MIN_ATTEMPT_LEASE_SECONDS,
@@ -142,6 +143,7 @@ class AttemptStorage:
                     )
                 if run["state"] != RunState.QUEUED.value:
                     raise ConflictError(f"run is not queued: {run['state']}")
+                require_unfrozen(connection, run["project_id"])
                 self._enforce_workflow_attempt_admission(
                     connection,
                     run_id=run_id,
@@ -595,7 +597,8 @@ class AttemptStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 attempt = connection.execute(
                     "SELECT ra.run_id, ra.state, ra.version, ra.owner_id, "
-                    "r.state AS run_state, r.version AS run_version, r.started_at "
+                    "r.state AS run_state, r.version AS run_version, r.started_at, "
+                    "r.project_id "
                     "FROM run_attempts ra JOIN runs r ON r.id = ra.run_id "
                     "WHERE ra.id = ?",
                     (attempt_id,),
@@ -639,6 +642,7 @@ class AttemptStorage:
                     )
                 if attempt["run_state"] != RunState.PREPARING.value:
                     raise ConflictError(f"run is not preparing: {attempt['run_state']}")
+                require_unfrozen(connection, attempt["project_id"])
                 require_workflow_run_plan(
                     connection, attempt["run_id"], source_revision
                 )

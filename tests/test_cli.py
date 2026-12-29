@@ -915,6 +915,19 @@ class CLITests(unittest.TestCase):
                         "recovery-preview",
                         "check recovery evidence without changing state",
                     ),
+                    (
+                        "recovery-freeze",
+                        "freeze starts and publication after reviewing the final "
+                        "work page",
+                    ),
+                    (
+                        "recovery-status",
+                        "inspect the current recovery freeze without Git",
+                    ),
+                    (
+                        "recovery-abandon",
+                        "release a freeze and allow the original project to resume",
+                    ),
                     ("add", "verify and register a visible Krab project"),
                     ("revise", "append an immutable project-context revision"),
                 ),
@@ -1471,6 +1484,23 @@ class CLITests(unittest.TestCase):
                     "--source",
                     "--observation",
                     "--recorded-by",
+                ),
+                ("project", "recovery-freeze"): (
+                    "--generation",
+                    "--reconciliation-sha256",
+                    "--work-page",
+                    "--reason",
+                    "--restoration-attempts",
+                    "--source",
+                    "--observation",
+                    "--recorded-by",
+                ),
+                ("project", "recovery-status"): ("--recorded-by", "--generation"),
+                ("project", "recovery-abandon"): (
+                    "--recorded-by",
+                    "--generation",
+                    "--expected-version",
+                    "--reason",
                 ),
                 ("project", "add"): (
                     "--instance",
@@ -3332,6 +3362,13 @@ class CLITests(unittest.TestCase):
                 "baseline-decide": "admit or decline an exact baseline preview",
                 "recovery-authority": "inspect or change project recovery authority",
                 "recovery-preview": "check recovery evidence without changing state",
+                "recovery-freeze": (
+                    "freeze starts and publication after reviewing the final work page"
+                ),
+                "recovery-status": "inspect the current recovery freeze without Git",
+                "recovery-abandon": (
+                    "release a freeze and allow the original project to resume"
+                ),
                 "add": "verify and register a visible Krab project",
                 "revise": "append an immutable project-context revision",
             },

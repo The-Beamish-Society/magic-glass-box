@@ -2224,6 +2224,31 @@ class ControlPlane:
             restoration_attempts=restoration_attempts,
         )
 
+    def freeze_project_recovery(
+        self,
+        project_key: str,
+        *,
+        source: Path,
+        observation: int,
+        generation: int,
+        recorded_by: str,
+        reason: str,
+        restoration_attempts: str,
+        work_page: str,
+        reconciliation_sha256: str,
+    ) -> dict[str, Any]:
+        return self.database.freeze_project_recovery(
+            project_key,
+            work_page=work_page,
+            reconciliation_sha256=reconciliation_sha256,
+            observer=GitBaselineObserver(source),
+            observation=observation,
+            generation=generation,
+            recorded_by=recorded_by,
+            reason=reason,
+            restoration_attempts=restoration_attempts,
+        )
+
     def preview_baseline(
         self,
         project_key: str,
