@@ -48,8 +48,11 @@ class RoadmapTests(unittest.TestCase):
         # Advance this record alongside the table when a slice lands.
         # This checks the recorded snapshot, never live GitHub state.
         roadmap = self.guide("roadmap.md")
-        self.assertTrue(
-            "Delivery snapshot after PR #23" in roadmap, "missing delivery snapshot"
+        self.check_decisions(
+            "roadmap.md",
+            "**Delivery snapshot after PR #23 (29 December 2026).** Read the "
+            "rows in delivery order. Confirmation leaves a project frozen. "
+            "Only a separate activation can start its successor.",
         )
         merged = [
             ("M21A", 17),
@@ -72,12 +75,34 @@ class RoadmapTests(unittest.TestCase):
         )
         rows = self.table(roadmap, "Slice | Delivery | What the decision establishes")
         self.assertEqual([(part, status) for part, status, _ in rows], expected)
+        effects = {part: effect for part, _, effect in rows}
         self.assertEqual(
-            re.findall(r"^\| M21B\.2d .*?\]\(([^)]+/blob/[^)]+)\)", roadmap, re.M),
-            [
-                f"{REPO}/blob/{CONFIRMATION}/docs/baseline-observations.md"
-                "#review-and-confirm-a-successor-plan"
-            ],
+            effects["M21B.2d"],
+            f"[Confirm the exact successor plan]({REPO}/blob/{CONFIRMATION}"
+            "/docs/baseline-observations.md#review-and-confirm-a-successor-plan) "
+            "with justification. The project stays frozen.",
+        )
+        self.assertEqual(
+            effects["M21B.2e"],
+            "[Archive and activate once](#m21b2e-recovery-cutover) with fresh "
+            "checks at the point of action.",
+        )
+        self.check_decisions(
+            "workflow-decisions.md",
+            f"Through [PR #23]({REPO}/pull/23), the CLI on main supports "
+            "[observation and admission]"
+            "(baseline-observations.md#decide-on-a-baseline), "
+            "[paged comparisons]"
+            "(baseline-observations.md#review-a-comparison-in-pages), "
+            "[recovery freezes]"
+            "(baseline-observations.md#freeze-starts-and-publication) "
+            "and successor plan confirmation. Activation is planned for M21B.2e.",
+            f"| Confirm a successor plan ([M21B.2d]({REPO}/pull/23)) | The receipt "
+            "preserves the evidence and justification. The project stays frozen. "
+            "A newer confirmation supersedes the older proposal for activation. |",
+            "Ask which generation can start work immediately after confirmation. "
+            "The answer is **neither**. The original is frozen and the successor "
+            "does not exist yet.",
         )
 
     def test_messaging_sequence(self) -> None:
@@ -108,7 +133,7 @@ class RoadmapTests(unittest.TestCase):
         )
         self.assertEqual([" | ".join(row) for row in summary[5:]], schedule)
         self.assertEqual(
-            re.findall(r"^## Milestone ([^:\n]+): (.+)$", later, re.M),
+            re.findall(r"^#{1,6} Milestone ([^:\n]+): (.+)$", later, re.M),
             [
                 ("19", "enforced execution substrate"),
                 ("20", "work readiness and human-approved plans"),
@@ -132,6 +157,11 @@ class RoadmapTests(unittest.TestCase):
         self.assertEqual(
             [part for part, _, _ in checkpoints],
             ["M25A", "M25B", "M25C", "M25D"],
+        )
+        self.assertEqual(
+            re.findall(r"^\| (M25[A-Z][.\w]*) \|", roadmap, re.M),
+            [part for part, _, _ in checkpoints],
+            "M25 checkpoints belong only in the messaging table",
         )
         self.assertEqual(
             re.findall(r"^\| M25D \| (.+) \|$", roadmap, re.M),
@@ -189,7 +219,7 @@ class RoadmapTests(unittest.TestCase):
         section = self.guide("roadmap.md").partition(
             "#### Work on the shared Krab project\n"
         )[2]
-        rule, separator, _ = section.partition("\n#### Activation proof\n")
+        rule, separator, proof = section.partition("\n#### Activation proof\n")
         self.assertTrue(separator, "missing Krab recovery rule or activation proof")
         self.assertEqual(
             " ".join(rule.split()),
@@ -207,6 +237,21 @@ class RoadmapTests(unittest.TestCase):
             "binding for successor work, even when the project and work reference "
             "match. Hold uncorrelated replies for reconciliation.",
         )
+        self.assertEqual(
+            " ".join(proof.partition("\n### ")[0].split()),
+            "Interrupt activation before and after commit. Restart and retry "
+            "the same request, then race two operators against one freeze. Verify "
+            "one successor, one archive and one generation able to act. Change "
+            "the tip, withdraw the grant or record a later decision before activation "
+            "and verify the old request cannot take effect. Deliver an old result "
+            "after cutover. Rehearse a legacy freeze with an unbound claim and verify "
+            "the block. After reconciliation and cutover on the same Krab project, "
+            "replay a prior claim review and a delayed reply. Only the archive can "
+            "record them. Verify they cannot release a hold, answer a question or "
+            "authorize work on the successor. Show the original record, the "
+            "replacement's blocked actions and the same spending ceiling. A separate "
+            "replay after abandonment must leave the original generation active.",
+        )
         self.check_decisions(
             "roadmap.md",
             "A running worker keeps its pins",
@@ -214,10 +259,6 @@ class RoadmapTests(unittest.TestCase):
             "freeze, the replacement source, branch, commit and tree, the evidence "
             "gap and the reviewed inventory.",
             "Route late results back to their original generation.",
-            "Deliver an old result after cutover. Rehearse a legacy freeze with an "
-            "unbound claim and verify the block. After reconciliation and cutover "
-            "on the same Krab project, replay a prior claim review and a delayed "
-            "reply. Only the archive can record them.",
         )
         self.check_decisions(
             "native-coordination-messaging.md",
