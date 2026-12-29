@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
 from magic_glass_box.domain import (
+    ProjectContext,
     ValidationError,
     WorkItemEnvelope,
     canonical_json,
@@ -97,8 +99,12 @@ class ConfirmationTests(RecoveryFixture):
             ],
         )
         self.assertEqual(plan["knowledge"], [])
-        self.assertFalse(plan["transfer_permissions"])
-        self.assertTrue(plan["preserve_spend"])
+        self.assertIs(plan["transfer_permissions"], False)
+        self.assertIs(plan["preserve_spend"], True)
+        self.assertEqual(chosen["reason"], self.args["reason"])
+        self.assertEqual(
+            chosen["frozen_reconciliation_sha256"], event["reconciliation_sha256"]
+        )
         self.assertEqual(chosen["evidence_gap"], "admitted_commit_unavailable")
         self.assertEqual(chosen["prior"], event["preview"]["prior"])
         self.assertEqual(chosen["proposed"], self.current["remote"])
@@ -144,7 +150,10 @@ class ConfirmationTests(RecoveryFixture):
             self.confirm(chosen["plan_sha256"])
         later = self.plan()
         self.assertEqual(later["succession"]["previous_confirmation"], 1)
-        self.assertEqual(self.confirm(later["plan_sha256"])["sequence"], 2)
+        limit = "é" * 1024
+        revised = self.confirm(later["plan_sha256"], justification=limit)
+        self.assertEqual(revised["sequence"], 2)
+        self.assertEqual(revised["justification"], limit)
         with closing(self.db.connect()) as db:
             for sql in (
                 "DELETE FROM project_recovery_confirmations",
@@ -159,6 +168,30 @@ class ConfirmationTests(RecoveryFixture):
                 2,
             )
 
+    def test_latest_receipt_drives_revision_after_grant_changes(self):
+        self.freeze()
+        expected = []
+        for sequence, version in enumerate((1, 3, 5), 1):
+            if sequence > 1:
+                self.grant(enabled=False, version=version - 2)
+                self.grant(version=version - 1)
+            plan = self.plan()
+            self.assertEqual(plan["succession"]["previous_confirmation"], sequence - 1)
+            receipt = self.confirm(
+                plan["plan_sha256"], justification=f"Revision {sequence}"
+            )
+            self.assertEqual(receipt["sequence"], sequence)
+            self.assertEqual(receipt["authority_version"], version)
+            self.assertEqual(receipt["freeze_version"], 1)
+            self.assertEqual(self.status()["last_confirmation"], receipt)
+            expected.append((sequence, version, plan["plan_sha256"]))
+        with self.db._read_snapshot() as db:
+            rows = db.execute(
+                "SELECT sequence,authority_version,plan_sha256 "
+                "FROM project_recovery_confirmations ORDER BY sequence"
+            )
+            self.assertEqual([tuple(row) for row in rows], expected)
+
     def test_requires_current_freeze_authority_and_explicit_justification(self):
         with self.assertRaises(ConflictError):
             self.plan()
@@ -168,7 +201,7 @@ class ConfirmationTests(RecoveryFixture):
         for invalid in [None, True, 1, "a" * 63, "b" * 65, "c" * 64 + "\n", "X" * 64]:
             with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
                 self.confirm(invalid)
-        for invalid in ("", " \t ", True, "é" * 1025):
+        for invalid in ("", " \t ", True, "é" * 1024 + "x"):
             with self.subTest(reason=invalid), self.assertRaises(ValidationError):
                 self.confirm(digest, justification=invalid)
         for key in ("generation", "observation", "expected_version"):
@@ -189,8 +222,9 @@ class ConfirmationTests(RecoveryFixture):
                 self.plan(**{key: ["unknown"]})
         with self.assertRaises(ValidationError):
             self.confirm(digest, work_page=None)
-        with self.assertRaises(ConcurrentUpdateError):
-            self.confirm(digest, expected_version=2)
+        for stale in (2, 2**63 - 1):
+            with self.subTest(stale=stale), self.assertRaises(ConcurrentUpdateError):
+                self.confirm(digest, expected_version=stale)
         self.assertEqual(review.dump(self.db), before)
         self.grant(enabled=False, version=1)
         for call in (self.plan, lambda: self.confirm(digest)):
@@ -205,10 +239,13 @@ class ConfirmationTests(RecoveryFixture):
         self.freeze()
         digest = self.plan()["plan_sha256"]
         self.confirm(digest)
-        freeze.FreezeTests.abandon(self)
+        released = freeze.FreezeTests.abandon(self)
         self.assertNotIn("last_confirmation", self.status())
         with self.assertRaises(ConflictError):
             self.confirm(digest)
+        for call in (self.plan, lambda **args: self.confirm(digest, **args)):
+            with self.assertRaisesRegex(ConflictError, "must be frozen"):
+                call(expected_version=released["version"])
         self.freeze()
         with self.assertRaises(ConcurrentUpdateError):
             self.plan()
@@ -275,6 +312,56 @@ class ConfirmationTests(RecoveryFixture):
         result = self.confirm(new["plan_sha256"])
         self.assertEqual(result["recorded_by"], other["id"])
         self.assertEqual(result["sequence"], 1)
+
+    def test_same_tip_on_another_mirror_or_branch_cannot_retarget_the_freeze(self):
+        self.freeze()
+        original = self.plan()["observation"]
+        mirror = shutil.copytree(self.source, self.root / "mirror.git")
+        other = self.service.observe_project("sample", source=mirror, baseline=self.new)
+        self.assertEqual(other["remote"], original["remote"])
+        self.assertNotEqual(other["source_id"], original["source_id"])
+        with self.assertRaisesRegex(ConflictError, "target differs"):
+            self.plan(source=mirror, observation=other["sequence"])
+
+        self.git("update-ref", "refs/heads/rebuilt", self.new)
+        self.db.add_project_context(
+            "sample",
+            ProjectContext(purpose="Read only", default_branch="rebuilt"),
+            self.user,
+        )
+        branch = self.observe(self.new)
+        self.assertEqual(branch["remote"], original["remote"])
+        self.assertEqual(branch["source_id"], original["source_id"])
+        self.assertNotEqual(branch["ref"], original["ref"])
+        with self.assertRaisesRegex(ConflictError, "target differs"):
+            self.plan(observation=branch["sequence"])
+        self.assertNotIn("last_confirmation", self.status())
+
+    def test_confirmation_owns_writer_during_the_last_inventory_read(self):
+        from magic_glass_box.storage import project_recovery
+
+        self.freeze()
+        original = project_recovery.work_records
+        busy = []
+
+        def probe(*args):
+            with closing(sqlite3.connect(self.db.path, timeout=0)) as rival:
+                try:
+                    rival.execute("BEGIN IMMEDIATE")
+                except sqlite3.OperationalError as error:
+                    self.assertEqual(error.sqlite_errorcode, sqlite3.SQLITE_BUSY)
+                    busy.append(True)
+                else:
+                    rival.rollback()
+                    busy.append(False)
+            return original(*args)
+
+        with patch.object(project_recovery, "work_records", probe):
+            digest = self.plan()["plan_sha256"]
+            self.assertEqual(busy, [False, False])
+            busy.clear()
+            self.confirm(digest)
+            self.assertEqual(busy, [False, True])
 
     def test_same_decision_cannot_be_recorded_twice_in_parallel(self):
         from magic_glass_box.storage import project_recovery
@@ -472,6 +559,71 @@ class CarryForwardTests(RecoveryFixture):
         with self.assertRaises(ConflictError):
             service.plan_project_recovery("project", **args, carry=[closed["id"]])
 
+    def test_ambiguous_model_charge_stays_visible_without_replay(self):
+        from tests import test_inference_dispatch_service as inference
+
+        case = self.fixture(freeze.FreezeWorkTests)
+        t = case.fixture(inference.InferenceDispatchServiceTests)
+        db = t.database
+        run = t.create_budgeted_run()
+        t.client.error = inference.InferenceConnectorAmbiguousError("lost reply")
+        with self.assertRaises(inference.ProviderError):
+            t.control.invoke_provider(
+                run["id"],
+                grant_name="budget-main",
+                request={"input": "private request"},
+            )
+        attempt = db.get_run(run["id"])["attempts"][-1]
+        db.fail_run_attempt(
+            attempt["id"],
+            owner_id="orchestrator-budget-test",
+            expected_attempt_version=attempt["version"],
+            reason="reply missing",
+            failure_class="provider_ambiguous",
+        )
+        key = "box-project"
+        request = case.freeze_request(t, key)
+        case.service.freeze_project_recovery(key, **request)
+        args = dict(
+            recorded_by="operator",
+            source=case.source,
+            generation=1,
+            expected_version=1,
+            observation=request["observation"],
+            work_page="first",
+        )
+        plan = case.service.plan_project_recovery(key, **args)
+        self.assertEqual(plan["succession"]["counts"].get("settle", 0), 0)
+        case.service.confirm_project_recovery(
+            key,
+            **args,
+            plan_sha256=plan["plan_sha256"],
+            justification="Retain charged usage",
+        )
+        with db._read_snapshot() as conn:
+            saved = conn.execute(
+                "SELECT evidence_json FROM project_recovery_confirmations"
+            ).fetchone()[0]
+        self.assertNotIn("private request", saved)
+        (call,) = [
+            row
+            for page in json.loads(saved)["pages"]
+            for row in page
+            if row["kind"] == "invocation"
+        ]
+        self.assertEqual(
+            (call["outcome"], call["treatment"], call["attention"]),
+            ("ambiguous", "accounting", "unsettled_resources"),
+        )
+        self.assertEqual(call["accounted_microusd"], 10000)
+        self.assertEqual(len(t.client.calls), 1)
+        budget = inference.ControlRoom(Database(db.path)).snapshot()[
+            "provider_budgets"
+        ][0]
+        self.assertEqual(budget["policy_consumed_microusd"], 10000)
+        self.assertEqual(budget["reserved_microusd"], 0)
+        self.assertFalse(budget["reconciled"])
+
     def test_unknown_external_effect_requires_reconciliation_without_resending(self):
         from tests import test_project_capability_bindings as bindings
 
@@ -514,6 +666,10 @@ class CarryForwardTests(RecoveryFixture):
         (row,) = review.select(plan["review"]["records"], "service_operation")
         self.assertEqual(row["state"], "uncertain")
         self.assertEqual(row["treatment"], "settle")
+        # A digest alone cannot make an uncertain effect eligible knowledge.
+        self.assertTrue(row["content_sha256"])
+        with self.assertRaisesRegex(ConflictError, "select only"):
+            case.service.plan_project_recovery(key, **args, carry=[row["id"]])
         with self.assertRaisesRegex(ConflictError, "settle"):
             case.service.confirm_project_recovery(
                 key, **args, plan_sha256=plan["plan_sha256"], justification="No receipt"

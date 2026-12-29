@@ -515,6 +515,12 @@ review a fresh plan. Each confirmation preserves its own pages and reason.
 The proposed successor would need fresh operational grants, plans, tests,
 reviews and landing decisions. Recovery cannot reset a spending ceiling.
 
+Use the read-only plan for repeated inspections. Each confirmed revision
+permanently adds up to 4 MiB of reviewed record arrays plus its summary,
+preflight and receipt to the database. There is no revision count limit or
+automatic pruning. Check the latest receipt before retrying and allow for
+this history when sizing storage and backups.
+
 ### Abandon recovery and reopen the original project
 
 If staying on the old project, first check outstanding effects and whether
