@@ -1,4 +1,4 @@
-"""Project-scoped disaster recovery. No activation or baseline writes here."""
+"""Project recovery decisions, including a separately authorized activation."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from ..baseline_delta import recovery_evidence
 from ..baseline_pages import validate_cursor
 from ..domain import ValidationError, canonical_json, content_sha256, require_string
 from ..recovery_review import review_page, settlement_counts
+from . import recovery_activation
 from . import recovery_confirmation as succession
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
@@ -276,9 +277,64 @@ class ProjectRecoveryStorage:
             **inputs,
         )
 
+    def recovery_archive(
+        self, project_key: str, *, generation: int, recorded_by: str, page: int = 1
+    ) -> dict[str, Any]:
+        project = self.get_project(project_key)
+        actor = self.get_user(recorded_by)["id"]
+        with self._read_snapshot() as db:
+            self._recovery_access(db, project["id"], actor, project["generation"])
+            return recovery_activation.archive(db, project["id"], generation, page)
+
+    def activate_project_recovery(
+        self,
+        project_key: str,
+        *,
+        observer: GitBaselineObserver,
+        inventory_reader,
+        generation: int,
+        recorded_by: str,
+        expected_version: int,
+        confirmation: int,
+        plan_sha256: str,
+        authority_version: int,
+    ) -> dict[str, Any]:
+        request = recovery_activation.Activation(
+            project_id=self.get_project(project_key)["id"],
+            generation=generation,
+            recorded_by=self.get_user(recorded_by)["id"],
+            authority_version=authority_version,
+            freeze_version=expected_version,
+            confirmation_sequence=confirmation,
+            plan_sha256=plan_sha256,
+            source_id=observer.source_id,
+        )
+        with self._read_snapshot() as db:
+            self._check_schema_version(db)
+            self._active_user(db, request.recorded_by, role="recovery operator")
+            if receipt := request.replay(db):
+                return receipt
+            self._recovery_access(
+                db, request.project_id, request.recorded_by, generation
+            )
+            inputs = request.confirmed_inputs(db)
+        return self._evaluate_project_recovery(
+            project_key,
+            request,
+            observer=observer,
+            inventory_reader=inventory_reader,
+            generation=generation,
+            recorded_by=recorded_by,
+            reason=None,
+            restoration_attempts=None,
+            **inputs,
+        )
+
     def _evaluate_project_recovery(
         self,
         project_key: str,
+        activation: recovery_activation.Activation | None = None,
+        /,
         *,
         decision_digest: str | None,
         choices: succession.Choices | None,
@@ -312,6 +368,23 @@ class ProjectRecoveryStorage:
                 connection, project_id, user_id, generation
             )
             event = current_event(connection, project_id, generation)
+            if activation:
+                if grant["version"] != activation.authority_version:
+                    raise ConcurrentUpdateError("activation grant changed")
+                confirmed = succession.confirmation(connection, event)
+                if (
+                    not event["frozen"]
+                    or confirmed is None
+                    or confirmed["sequence"] != activation.confirmation_sequence
+                ):
+                    raise ConcurrentUpdateError(
+                        "need the latest confirmation on the frozen generation"
+                    )
+                # The plan digest binds the confirming grant. The operator making
+                # the separate activation decision can have a different grant.
+                _, grant = self._recovery_access(
+                    connection, project_id, confirmed["recorded_by"], generation
+                )
             inventory = latest_inventory(connection, context["project_id"])
             snapshot = {
                 "krab_inventory": inventory_summary(inventory) if inventory else None,
@@ -331,11 +404,18 @@ class ProjectRecoveryStorage:
                 snapshot.update(
                     succession.frozen_inputs(connection, event, snapshot, choices)
                 )
+                if activation:
+                    # Replay the review as it stood just before this exact decision.
+                    snapshot["previous_confirmation"] = (
+                        activation.confirmation_sequence - 1
+                    )
             if work_page is not None:
                 snapshot["records"] = work_records(connection, context["project_id"])
             return snapshot
 
         with self._read_snapshot() as connection:
+            if activation and (receipt := activation.replay(connection)):
+                return receipt
             before = inputs(connection)
             route = current_route(connection, project_key)
             inventory = latest_inventory(connection, route.scope)
@@ -395,15 +475,21 @@ class ProjectRecoveryStorage:
             elif review["reconciliation_sha256"] != decision_digest:
                 raise ConcurrentUpdateError("recovery review changed, restart at first")
 
-        if decision_digest is not None:
-            if choices is not None:
-                if preview["succession"]["counts"].get("settle"):
-                    raise ConflictError(
-                        "settle active work and outstanding effects before confirmation"
-                    )
+        if decision_digest is not None and choices is not None:
+            if preview["succession"]["counts"].get("settle"):
+                raise ConflictError(
+                    "settle active work and outstanding effects before confirmation"
+                )
+            if not activation:
                 # Serialize the bounded evidence outside the writer transaction.
                 preview_json = canonical_json(preview)
                 evidence_json = canonical_json(reviewed)
+
+        # Recheck the shared route before the last Git read on activation.
+        if activation:
+            self._recheck_inventory(inventory_reader, route, inventory)
+
+        if decision_digest is not None:
             # Rendering can be slow. Recheck the branch and evidence gap again
             # before acquiring the writer lock, without rereading work blobs.
             recovery_evidence(
@@ -415,17 +501,8 @@ class ProjectRecoveryStorage:
 
         # A prior offline freeze stays reviewable. Only a new, witnessed
         # inventory can establish whether the shared route was actually empty.
-        if inventory and work_page is not None:
-            if inventory_reader is None:
-                raise ConflictError("Krab inventory needs an authenticated recheck")
-            actor, fresh = inventory_reader(route, inventory["handle"])
-            if (
-                actor != inventory["actor_id"]
-                or content_sha256(canonical_json(fresh)) != inventory["sha256"]
-            ):
-                raise ConcurrentUpdateError(
-                    "Krab inventory changed, observe and review again"
-                )
+        if not activation and inventory and work_page is not None:
+            self._recheck_inventory(inventory_reader, route, inventory)
 
         # No Git commands inside the write transaction. Serialize the complete
         # authority and inventory recheck with all starts and dispatch decisions.
@@ -433,12 +510,20 @@ class ProjectRecoveryStorage:
             connection.execute(
                 "BEGIN" if decision_digest is None else "BEGIN IMMEDIATE"
             )
+            if activation and (receipt := activation.replay(connection)):
+                return receipt
             if inputs(connection) != before:
                 raise ConcurrentUpdateError(
                     "recovery preview inputs changed, review again"
                 )
             if decision_digest is None:
                 return preview
+            if activation:
+                result = activation.apply(
+                    connection, preview, at=self.now(), new_id=self.new_id
+                )
+                connection.commit()
+                return result
             if choices is not None:
                 result = succession.record_confirmation(
                     connection,
@@ -462,3 +547,16 @@ class ProjectRecoveryStorage:
             )
             connection.commit()
             return result
+
+    @staticmethod
+    def _recheck_inventory(inventory_reader, route, inventory):
+        if inventory_reader is None:
+            raise ConflictError("Krab inventory needs an authenticated recheck")
+        actor, fresh = inventory_reader(route, inventory["handle"])
+        if (
+            actor != inventory["actor_id"]
+            or content_sha256(canonical_json(fresh)) != inventory["sha256"]
+        ):
+            raise ConcurrentUpdateError(
+                "Krab inventory changed, observe and review again"
+            )

@@ -2331,6 +2331,16 @@ class ControlPlane:
             **inputs,
         )
 
+    def activate_project_recovery(
+        self, project_key: str, *, source: Path, **inputs: Any
+    ) -> dict[str, Any]:
+        return self.database.activate_project_recovery(
+            project_key,
+            inventory_reader=self._krab_inventory,
+            observer=GitBaselineObserver(source),
+            **inputs,
+        )
+
     def preview_baseline(
         self,
         project_key: str,

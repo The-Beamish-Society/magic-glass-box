@@ -149,7 +149,7 @@ class RouteTests(TestCase):
         with self.assertRaises(ConflictError):
             t.running_run(claim_id="clm_" + "5" * 32)
 
-    def questions(self, *, private):
+    def questions(self, *, private, replace_project=None):
         t = self.t
         if private:
             t.database.select_krab_schema_contract(
@@ -158,7 +158,10 @@ class RouteTests(TestCase):
         old = replace(t.client.request_item, reply_binding_present=private)
         t.client.request_item = old
         first = t.open_interaction(t.running_run())
-        self.next_scope()
+        if replace_project is None:
+            self.next_scope()
+        else:
+            replace_project()
         current = t.running_run()
         new = replace(
             old,
@@ -1090,7 +1093,7 @@ class RouteTests(TestCase):
         with closing(self.db.connect()) as db:
             drop_krab_recovery(db)
             db.execute("PRAGMA user_version=65")
-        self.assertEqual(Database(self.db.path).initialize()["schema_version"], 66)
+        self.assertEqual(Database(self.db.path).initialize()["schema_version"], 67)
         (pin,) = self.records("krab_pin")
         self.assertEqual(treatment(pin), "settle")
         self.assertIsNone(pin["assignee_id"])
@@ -1143,7 +1146,7 @@ class RouteTests(TestCase):
         self.observe()
         self.check_chain(generation=2)
 
-    def check_chain(self, generation):
+    def approved_chain(self, generation):
         from magic_glass_box.krab import (
             KrabIdentity,
             WorkClaimRef,
@@ -1210,13 +1213,14 @@ class RouteTests(TestCase):
                 )
             self.t.client.review_work_claim.assert_not_called()
             self.route.claims = [submitted]
-        self.control.review_krab_work_claim(
+        verdict = dict(
             **args,
             krab_handle=HUMAN.handle,
             action="approved",
             expected_version=4,
             idempotency_key="mgb.verdict:1234",
         )
+        self.control.review_krab_work_claim(**verdict)
         self.t.client.identity = old
         self.route.claims = [done]
         self.route.events = [
@@ -1230,6 +1234,10 @@ class RouteTests(TestCase):
                 recipient=AGENT,
             ),
         ]
+        return done, verdict
+
+    def check_chain(self, generation):
+        done, _ = self.approved_chain(generation)
         self.observe()
         self.assertEqual(treatment(self.records("krab_pin")[0]), "archive")
         ops = self.records("krab_operation")
@@ -1583,7 +1591,7 @@ class RouteTests(TestCase):
         self.assertNotIn(late.item_id, json.dumps(hold))
 
 
-class InventoryRecoveryTests(RecoveryFixture):
+class InventoryRecoveryFixture(RecoveryFixture):
     def setUp(self):
         super().setUp()
         self.admit()
@@ -1619,6 +1627,8 @@ class InventoryRecoveryTests(RecoveryFixture):
             reconciliation_sha256=preview["review"]["reconciliation_sha256"],
         )
 
+
+class InventoryRecoveryTests(InventoryRecoveryFixture):
     def test_empty_is_a_positive_reviewed_result_and_a_new_claim_invalidates_it(self):
         offline = self.preview(work_page="first")
         self.assertIsNone(offline["krab_inventory"])

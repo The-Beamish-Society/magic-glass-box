@@ -19,6 +19,9 @@ This repository currently contains the first executable vertical slice:
 - a [successor plan](docs/baseline-observations.md#review-and-confirm-a-successor-plan)
   that records which knowledge and open work a maintainer wants to keep,
   while leaving the original project frozen;
+- [explicit recovery activation](docs/baseline-observations.md#activate-a-confirmed-successor)
+  that archives the frozen generation, starts one successor and retains
+  spending history without handing over approvals;
 - a strict, provider-neutral work-item import contract with atomic create,
   update, unchanged, and stale-revision behavior plus explicit imports from
   project-bound work reads;

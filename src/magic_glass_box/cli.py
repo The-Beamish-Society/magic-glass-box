@@ -683,6 +683,28 @@ def build_parser() -> argparse.ArgumentParser:
     confirm = project_commands.add_parser(
         "recovery-confirm", help="record an exact successor plan without activation"
     )
+    activate = project_commands.add_parser(
+        "recovery-activate",
+        help="archive a frozen project and activate its confirmed successor",
+    )
+    activate.add_argument("--source", type=Path, required=True)
+    activate.add_argument(
+        "--expected-version", type=int, required=True, help="freeze version"
+    )
+    activate.add_argument(
+        "--authority-version",
+        type=int,
+        required=True,
+        help="activating operator's recovery grant version",
+    )
+    activate.add_argument(
+        "--confirmation", type=int, required=True, help="latest confirmation sequence"
+    )
+    activate.add_argument("--plan-sha256", required=True)
+    archive = project_commands.add_parser(
+        "recovery-archive", help="inspect the decision and work recorded at cutover"
+    )
+    archive.add_argument("--page", type=int, default=1)
     status = project_commands.add_parser(
         "recovery-status", help="inspect the current recovery freeze without Git"
     )
@@ -694,10 +716,20 @@ def build_parser() -> argparse.ArgumentParser:
         "recovery-krab", help="record a complete Krab inventory for recovery review"
     )
     krab_inventory.add_argument("--krab-handle", required=True)
-    for action in (status, abandon, krab_inventory):
+    for action in (status, abandon, krab_inventory, activate, archive):
         action.add_argument("project_key")
         action.add_argument("--recorded-by", required=True, help="local user handle")
-    for action in (recovery, freeze, plan, confirm, status, abandon, krab_inventory):
+    for action in (
+        recovery,
+        freeze,
+        plan,
+        confirm,
+        status,
+        abandon,
+        krab_inventory,
+        activate,
+        archive,
+    ):
         action.add_argument("--generation", type=int, required=True)
     abandon.add_argument("--expected-version", type=int, required=True)
     abandon.add_argument(
@@ -2342,6 +2374,24 @@ def _dispatch(
                 generation=args.generation,
                 recorded_by=args.recorded_by,
                 krab_handle=args.krab_handle,
+            )
+        if args.project_command == "recovery-activate":
+            return control.activate_project_recovery(
+                args.project_key,
+                source=args.source,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                authority_version=args.authority_version,
+                expected_version=args.expected_version,
+                confirmation=args.confirmation,
+                plan_sha256=args.plan_sha256,
+            )
+        if args.project_command == "recovery-archive":
+            return control.database.recovery_archive(
+                args.project_key,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                page=args.page,
             )
         if args.project_command == "recovery-status":
             return control.database.recovery_status(

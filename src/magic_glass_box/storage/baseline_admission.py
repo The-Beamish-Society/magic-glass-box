@@ -14,6 +14,7 @@ from ..domain import ValidationError, canonical_json, content_sha256
 from ..git_refs import normalize_branch_ref
 from .baseline import _record as observation_record
 from .errors import ConcurrentUpdateError, ConflictError
+from .recovery_activation import initial_baseline
 from .recovery_freeze import check_generation, require_unfrozen
 
 
@@ -65,7 +66,7 @@ def _admitted(connection: sqlite3.Connection, project_id: str) -> dict[str, Any]
         "ORDER BY sequence DESC LIMIT 1",
         (project_id,),
     ).fetchone()
-    return None if row is None else _decision(row)
+    return initial_baseline(connection, project_id) if row is None else _decision(row)
 
 
 def comparison_inputs(
@@ -112,7 +113,7 @@ def comparison_inputs(
             "revision": old["remote"],
             "source_id": old["source_id"],
             "ref": old["ref"],
-            "context_version_id": old["context_version_id"],
+            "context_version_id": admitted.get("activation", old)["context_version_id"],
         }
     return {
         "observation": observed,

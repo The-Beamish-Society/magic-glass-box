@@ -533,6 +533,22 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v67 adds the append-only `project_recovery_activations`
+table. Each row names the archived scope, its unique successor scope, the
+new charter version, the exact confirmation, the activating operator's grant
+version and the mapping from selected threads to new item, version and
+thread IDs. One public project and predecessor generation identify one
+activation. The migration creates no successors and rewrites no history.
+
+The confirmed plan retains the selected knowledge references, reviewed
+pages and source observation. The activation links that evidence to the
+successor. Until a normal admission replaces it, `project baseline` reports
+`admitted.decision` as `recover` with a null decision sequence and the
+activation receipt. The original observation stays with its original
+scope. A new comparison uses the replacement commit and tree and the
+successor charter version. An activation creates no baseline permission,
+synthetic observation or ordinary admission decision.
+
 Control-plane schema v66 records evidence about a shared Krab project.
 It makes no changes to Krab. The migration creates empty tables and leaves
 existing claim IDs and recovery decisions in their original scope.
