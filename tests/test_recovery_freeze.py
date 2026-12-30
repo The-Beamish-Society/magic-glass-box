@@ -9,6 +9,7 @@ from unittest.mock import patch
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
 from magic_glass_box.domain import ProjectContext, ValidationError
 from magic_glass_box.service import ControlPlane
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_project_recovery import RecoveryFixture
 from tests.test_recovery_review import dump
 
@@ -286,13 +287,14 @@ class FreezeTests(RecoveryFixture):
     def test_migration_of_real_v62_preserves_grant_and_starts_unfrozen(self):
         before = self.db.recovery_authority("sample", "operator")
         with closing(self.db.connect()) as db:
+            drop_krab_recovery(db)
             db.executescript("""
                 DROP VIEW IF EXISTS frozen_projects;
                 DROP TABLE IF EXISTS project_recovery_confirmations;
                 DROP TABLE IF EXISTS project_recovery_events;
                 PRAGMA user_version=62;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 65)
+        self.assertEqual(self.db.initialize()["schema_version"], 66)
         self.assertEqual(self.db.recovery_authority("sample", "operator"), before)
         self.assertFalse(self.status()["frozen"])
         self.assertEqual(self.freeze(self.review())["authority_version"], 1)

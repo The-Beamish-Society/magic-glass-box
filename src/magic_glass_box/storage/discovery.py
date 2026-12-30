@@ -23,6 +23,7 @@ from ..domain import (
     validate_project_key,
 )
 from ..krab import IDEMPOTENCY_KEY_RE
+from ..krab_reconciliation import ClaimRead
 from ..workflows import DISCOVERY_TEMPLATE_ID
 from .errors import (
     ConcurrentUpdateError,
@@ -30,6 +31,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .krab import pin_claim
 from .recovery_freeze import require_unfrozen
 
 OBJECT_REVISION_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
@@ -103,6 +105,7 @@ class DiscoveryStorage:
         expected_thread_version: int,
         krab_session_id: str,
         krab_claim_id: str | None,
+        claim_read: ClaimRead | None = None,
         idempotency_key: str,
         requested_by: str,
     ) -> dict[str, Any]:
@@ -282,6 +285,24 @@ class DiscoveryStorage:
                         )
                     decision_owner = decision_owners[0]
                     require_unfrozen(connection, project["id"])
+                    if krab_claim_id is not None:
+                        coordinator = connection.execute(
+                            "SELECT v.krab_identity_id FROM "
+                            "workflow_configuration_role_bindings b "
+                            "JOIN agent_profile_versions v ON "
+                            "v.id=b.profile_version_id "
+                            "WHERE b.configuration_version_id=? AND "
+                            "b.role='coordinator'",
+                            (configuration["version_id"],),
+                        ).fetchone()
+                        pin_claim(
+                            connection,
+                            project["id"],
+                            execution_id,
+                            krab_claim_id,
+                            coordinator[0],
+                            claim_read,
+                        )
                     connection.execute(
                         "INSERT INTO discovery_executions "
                         "(id, project_id, template_definition_id, "

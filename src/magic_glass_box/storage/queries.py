@@ -590,7 +590,7 @@ class QueryStorage:
         with self._connection() as connection:
             row = connection.execute(
                 "SELECT r.id, r.state, r.version, r.krab_session_id, "
-                "r.krab_claim_id, p.krab_project_key AS project_key, "
+                "r.krab_claim_id, p.id AS scope_id, p.krab_project_key AS project_key, "
                 "p.krab_instance_id, ksi.name AS krab_instance_name, "
                 "ki.id AS agent_krab_identity_id, "
                 "ki.krab_user_id AS agent_krab_user_id, "

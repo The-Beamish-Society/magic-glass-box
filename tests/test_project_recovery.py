@@ -15,6 +15,7 @@ from magic_glass_box import cli
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
 from magic_glass_box.domain import ProjectContext, ValidationError, canonical_json
 from magic_glass_box.service import ControlPlane
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_baseline import BaselineFixture
 
 
@@ -89,6 +90,7 @@ class RecoveryAuthorityTests(RecoveryFixture):
             )
         prior = self.db.baseline_authority("sample", "operator")
         with closing(self.db.connect()) as db:
+            drop_krab_recovery(db)
             db.executescript("""
                 DROP TRIGGER IF EXISTS project_first_generation;
                 DROP VIEW IF EXISTS frozen_projects;
@@ -98,7 +100,7 @@ class RecoveryAuthorityTests(RecoveryFixture):
                 DROP TABLE IF EXISTS project_generations;
                 PRAGMA user_version = 61;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 65)
+        self.assertEqual(self.db.initialize()["schema_version"], 66)
         added = self.register("new", "3")
         self.db.initialize()
         for key in ("sample", "new", "other"):

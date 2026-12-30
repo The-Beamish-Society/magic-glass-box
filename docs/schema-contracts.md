@@ -533,6 +533,28 @@ the selection, inputs, readiness, authoring run and attempt, plan sequence,
 feedback chain and plan text. Identical proposals from different runs have
 distinct identities. This interface uses the existing database schema.
 
+Control-plane schema v66 records evidence about a shared Krab project.
+It makes no changes to Krab. The migration creates empty tables and leaves
+existing claim IDs and recovery decisions in their original scope.
+
+- `krab_inventories` stores each bounded observation with its generation
+  scope, authenticated reader, recovery operator, grant and freeze versions.
+  Its digest covers both assignment lists and activity. A missing row
+  differs from an observed empty list. There is no shared transaction
+  between Krab and SQLite.
+- `krab_claim_uses` pins a run or Discovery execution to a specific
+  assignment, including the assignee, version, review round, state, kind
+  and digest of the external reference. A legacy claim without evidence
+  requires settlement. A later assignment may reuse the same claim ID.
+- `krab_operations` records the scope, route, actor and digest of the
+  idempotency key before a managed write. A matching `krab_receipts` row
+  records the verified return. A missing return remains uncertain across
+  restart. The operation record contains no message text or credential.
+- `krab_interaction_replies` records the response event and its available
+  reply binding. `krab_reply_holds` records ambiguous deliveries by
+  interaction and item. General recovery pages use digests of private
+  session and item IDs. A late answer cannot queue an archived run.
+
 Control-plane schema v65 separates a project's public identity from the
 generation that owns its work. Existing projects keep their IDs, Krab
 routes, activity flags, context versions and history. Migration creates

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from magic_glass_box.baseline import GitBaselineObserver
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
 from magic_glass_box.domain import ProjectContext, ValidationError, canonical_json
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_baseline import BaselineFixture
 
 
@@ -294,6 +295,7 @@ class AdmissionTests(BaselineFixture):
     def test_migration_preserves_observations_without_grant_or_admission(self):
         observed = self.observe()
         with closing(self.db.connect()) as connection:
+            drop_krab_recovery(connection)
             connection.executescript("""
                 DROP TRIGGER IF EXISTS project_first_generation;
                 DROP VIEW IF EXISTS frozen_projects;
@@ -305,7 +307,7 @@ class AdmissionTests(BaselineFixture):
                 DROP TABLE IF EXISTS baseline_authority_versions;
                 PRAGMA user_version = 60;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 65)
+        self.assertEqual(self.db.initialize()["schema_version"], 66)
         self.assertEqual(self.db.list_project_observations("sample"), [observed])
         self.assertEqual(self.state(), {"admitted": None, "decisions": []})
         self.assertFalse(self.db.baseline_authority("sample", "operator")["enabled"])

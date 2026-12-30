@@ -933,6 +933,10 @@ class CLITests(unittest.TestCase):
                         "recovery-abandon",
                         "release a freeze and allow the original project to resume",
                     ),
+                    (
+                        "recovery-krab",
+                        "record a complete Krab inventory for recovery review",
+                    ),
                     ("add", "verify and register a visible Krab project"),
                     ("revise", "append an immutable project-context revision"),
                 ),
@@ -1519,6 +1523,11 @@ class CLITests(unittest.TestCase):
                     "--recorded-by",
                 ),
                 ("project", "recovery-status"): ("--recorded-by", "--generation"),
+                ("project", "recovery-krab"): (
+                    "--krab-handle",
+                    "--recorded-by",
+                    "--generation",
+                ),
                 ("project", "recovery-abandon"): (
                     "--recorded-by",
                     "--generation",
@@ -3394,6 +3403,7 @@ class CLITests(unittest.TestCase):
                 "recovery-abandon": (
                     "release a freeze and allow the original project to resume"
                 ),
+                "recovery-krab": "record a complete Krab inventory for recovery review",
                 "add": "verify and register a visible Krab project",
                 "revise": "append an immutable project-context revision",
             },

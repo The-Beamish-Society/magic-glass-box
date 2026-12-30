@@ -25,6 +25,7 @@ from .storage.integration import (
     IntegrationStorage,
 )
 from .storage.interactions import InteractionStorage
+from .storage.krab import KrabStorage
 from .storage.project_recovery import ProjectRecoveryStorage
 from .storage.queries import QueryStorage
 from .storage.recovery import RecoveryStorage
@@ -237,6 +238,7 @@ class Database(
     ArtifactStorage,
     WorkStorage,
     InteractionStorage,
+    KrabStorage,
     AttemptStorage,
     RunStorage,
     WorkItemStorage,

@@ -580,6 +580,18 @@ def build_parser() -> argparse.ArgumentParser:
     item_status.add_argument("--expected-version", required=True, type=int)
     item_status.add_argument("--idempotency-key", required=True)
     item_status.add_argument("--note-file", type=Path)
+    for write in (
+        claim_submit,
+        claim_review,
+        session_create,
+        session_close,
+        inbox_ack,
+        send,
+        item_status,
+    ):
+        write.add_argument(
+            "--generation", type=int, help="registered project generation (default 1)"
+        )
 
     project = commands.add_parser("project", help="manage project context")
     project_commands = project.add_subparsers(dest="project_command", required=True)
@@ -673,10 +685,14 @@ def build_parser() -> argparse.ArgumentParser:
         "recovery-abandon",
         help="release a freeze and allow the original project to resume",
     )
-    for action in (status, abandon):
+    krab_inventory = project_commands.add_parser(
+        "recovery-krab", help="record a complete Krab inventory for recovery review"
+    )
+    krab_inventory.add_argument("--krab-handle", required=True)
+    for action in (status, abandon, krab_inventory):
         action.add_argument("project_key")
         action.add_argument("--recorded-by", required=True, help="local user handle")
-    for action in (recovery, freeze, plan, confirm, status, abandon):
+    for action in (recovery, freeze, plan, confirm, status, abandon, krab_inventory):
         action.add_argument("--generation", type=int, required=True)
     abandon.add_argument("--expected-version", type=int, required=True)
     abandon.add_argument(
@@ -2052,6 +2068,8 @@ def _dispatch(
                 revoked_by_handle=args.revoked_by,
             )
     if args.command == "krab":
+        generation = getattr(args, "generation", None)
+        write_scope = {"generation": generation} if generation is not None else {}
         if args.krab_command == "instance-add":
             return control.add_krab_instance(
                 args.name,
@@ -2131,6 +2149,7 @@ def _dispatch(
                         label="Krab body",
                     ),
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "claim-review":
@@ -2150,6 +2169,7 @@ def _dispatch(
                         label="Krab body",
                     ),
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "session-create":
@@ -2161,6 +2181,7 @@ def _dispatch(
                     label=args.label,
                     participant_handles=tuple(args.participant),
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "session-close":
@@ -2171,6 +2192,7 @@ def _dispatch(
                     project_key=args.project_key,
                     session_id=args.session_id,
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "inbox":
@@ -2193,6 +2215,7 @@ def _dispatch(
                     project_key=args.project_key,
                     through=args.through,
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "send":
@@ -2213,6 +2236,7 @@ def _dispatch(
                     completion_policy=args.completion_policy,
                     in_reply_to_item_id=args.in_reply_to_item_id,
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
         if args.krab_command == "item-show":
@@ -2245,6 +2269,7 @@ def _dispatch(
                         )
                     ),
                     idempotency_key=args.idempotency_key,
+                    **write_scope,
                 )
             )
     if args.command == "project":
@@ -2301,6 +2326,13 @@ def _dispatch(
             if recovery:
                 return control.database.recovery_authority(args.project_key, args.user)
             return control.database.baseline_authority(args.project_key, args.user)
+        if args.project_command == "recovery-krab":
+            return control.observe_recovery_krab(
+                args.project_key,
+                generation=args.generation,
+                recorded_by=args.recorded_by,
+                krab_handle=args.krab_handle,
+            )
         if args.project_command == "recovery-status":
             return control.database.recovery_status(
                 args.project_key,

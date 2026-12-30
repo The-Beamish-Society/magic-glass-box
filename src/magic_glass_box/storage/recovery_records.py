@@ -8,9 +8,11 @@ import sqlite3
 from collections.abc import Iterator
 from typing import Any
 
-from ..domain import canonical_json
+from ..domain import canonical_json, content_sha256
+from ..krab_reconciliation import reconcile_records
 from ..recovery_review import MAX_BYTES, MAX_RECORDS
 from .errors import ConflictError
+from .krab import latest_inventory
 
 # Keep the historical owner in each join. In particular, a thread generation is
 # local to a work item and an unbound capability can still have an uncertain effect.
@@ -21,6 +23,21 @@ from .errors import ConflictError
 # deadlines. A takeover changes the version, and reservation release or
 # replacement removes its ID. Never use this inventory to decide expiry.
 _HISTORY = {
+    "krab_operation": """
+        SELECT o.id,o.operation,o.instance_id,o.actor_id,o.session_id,o.target_id,
+               o.metadata_json AS request, r.item_id,r.metadata_json AS receipt,
+               o.started_at,r.received_at,
+               CASE WHEN r.operation_id IS NULL THEN 'uncertain'
+                    ELSE 'received' END AS state
+        FROM krab_operations o
+        LEFT JOIN krab_receipts r ON r.operation_id=o.id
+        WHERE o.project_id=? ORDER BY o.id""",
+    "krab_reply_hold": """
+        SELECT h.item_id AS id,h.interaction_id,h.observed_at,'held' AS state
+        FROM krab_reply_holds h
+        JOIN interactions i ON i.id=h.interaction_id
+        JOIN runs r ON r.id=i.run_id WHERE r.project_id=?
+        ORDER BY h.item_id,h.interaction_id""",
     "baseline_decision": """
         SELECT sequence, observation_sequence, decision, recorded_by, decided_at
         FROM baseline_decisions WHERE project_id=? ORDER BY sequence""",
@@ -154,8 +171,10 @@ _HISTORY = {
         WHERE r.project_id=? ORDER BY r.id,a.sequence""",
     "interaction": """
         SELECT i.id, i.run_id, i.attempt_id, i.kind AS interaction_kind, i.state,
-               i.version
+               i.request_item_id,i.response_item_id,r.krab_session_id,
+               reply.reply_to,reply.reply_seq,i.version
         FROM runs r JOIN interactions i ON i.run_id=r.id
+        LEFT JOIN krab_interaction_replies reply ON reply.interaction_id=i.id
         WHERE r.project_id=? ORDER BY i.id""",
     "worker_storage": """
         SELECT s.id, s.attempt_id, s.state, s.version, s.max_bytes, s.max_inodes
@@ -302,9 +321,42 @@ def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]
         "instructions": charter["instructions"],
         "default_branch": charter["default_branch"],
     }
+    for row in db.execute(
+        """
+        WITH owners AS (
+            SELECT 'run' AS owner,id,krab_session_id,krab_claim_id
+            FROM runs WHERE project_id=? AND krab_claim_id IS NOT NULL
+            UNION ALL
+            SELECT 'discovery',id,krab_session_id,krab_claim_id
+            FROM discovery_executions WHERE project_id=? AND krab_claim_id IS NOT NULL
+        )
+        SELECT owners.*,u.claim_json FROM owners
+        LEFT JOIN krab_claim_uses u ON u.owner_id=owners.id ORDER BY owners.id
+        """,
+        (project_id, project_id),
+    ):
+        claim = json.loads(row["claim_json"]) if row["claim_json"] else {}
+        yield {
+            "kind": "krab_pin",
+            "id": row["id"],
+            "owner": row["owner"],
+            "claim_id": row["krab_claim_id"],
+            "session_id": row["krab_session_id"],
+            "claim_kind": claim.get("kind"),
+            "claim_version": claim.get("version"),
+            "claim_status": claim.get("status"),
+            "reference_sha256": claim.get("reference_sha256"),
+            "assignee_id": claim.get("assignee_id"),
+            "review_round": claim.get("review_round"),
+            "state": "verified" if claim else "unresolved",
+        }
     for kind, sql in _HISTORY.items():
         for record in db.execute(sql, (project_id,)):
-            yield {"kind": kind, **dict(record)}
+            data = dict(record)
+            if kind == "krab_operation":
+                data.update(json.loads(data.pop("request")))
+                data.update(json.loads(data.pop("receipt") or "{}"))
+            yield {"kind": kind, **data}
     for record in db.execute(_LANDED, (project_id,)):
         link = dict(record)
         manifest = json.loads(link.pop("manifest_json"))
@@ -328,4 +380,23 @@ def work_records(db: sqlite3.Connection, project_id: str) -> list[dict[str, Any]
         if remaining < 0:
             raise ConflictError(f"work inventory exceeds {MAX_BYTES} bytes")
         records.append(record)
+    inventory = latest_inventory(db, project_id)
+    if inventory:
+        reconcile_records(records, json.loads(inventory["inventory_json"]))
+    # Keep exact transport coordinates private. A reviewer can still
+    # compare related records without receiving a usable session/item ID.
+    for row in records:
+        if row["kind"] not in (
+            "krab_operation",
+            "krab_pin",
+            "krab_reply_hold",
+            "interaction",
+        ):
+            continue
+        for key, value in tuple(row.items()):
+            if isinstance(value, str) and value.startswith(("itm_", "ses_")):
+                if key == "id":
+                    row[key] = content_sha256(value)
+                else:
+                    row[key + "_sha256"] = content_sha256(row.pop(key))
     return records

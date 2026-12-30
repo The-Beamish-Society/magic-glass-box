@@ -24,6 +24,7 @@ from tests.planning_execution_helpers import (
     build_schema_57_planning_database,
     fail_after_statement,
 )
+from tests.schema_helpers import drop_krab_recovery
 
 
 class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
@@ -603,6 +604,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         # Recreate the v58 layout with an existing run and a matching approval.
         # Neither the selection nor the event log can supply a missing binding.
         with closing(self.database.connect()) as connection, connection:
+            drop_krab_recovery(connection)
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
@@ -631,6 +633,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         approved = self.approved()
         now = self.database.now()
         with closing(self.database.connect()) as connection, connection:
+            drop_krab_recovery(connection)
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
@@ -670,7 +673,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.database = Database(self.database_path)
         first = self.database.initialize()
         self.assertEqual(first, self.database.initialize())
-        self.assertEqual(first["schema_version"], 65)
+        self.assertEqual(first["schema_version"], 66)
         with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(

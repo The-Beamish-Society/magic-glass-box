@@ -460,6 +460,40 @@ means the inventory exceeded a review limit and all counts are unavailable.
 The freeze version remains available. Even an empty summary cannot
 authorize a successor.
 
+### Reconcile the shared Krab project
+
+A freeze stops new managed Krab writes and preserves earlier requests.
+It cannot stop other participants on the same Krab project. For a fresh
+observation, use an operator with recovery authority and an authenticated
+Krab coordinator or admin on the registered instance.
+
+```console
+magic-glass-box --db "$db" project recovery-krab "$project" \
+  --generation 1 --recorded-by "$reviewer" --krab-handle "$coordinator"
+```
+
+This reads issue and pull request claims before and after reading activity
+to an empty page. It records a local observation only. The limits are
+4,096 claims across both lists and 64 activity pages of up to 100 events,
+including the final empty page. Incomplete reads or conflicting assignments
+fail without replacing the last observation. Krab can change assignments
+without advancing the message cursor.
+
+Check the sequence, digest, actor, claim and event counts and cursor.
+A null `krab_inventory` means no observation, including for an older
+offline freeze. Only a successful observation can establish an empty
+inventory. Restart the work review at `first` after recording one. Work
+pages recheck the observation with the same account. A change requires
+a fresh observation and review, including a new plan digest.
+
+Resolve outstanding effects before proceeding. A missing receipt, unmatched
+notification, unbound legacy claim or unexplained change of assignment
+requires settlement. Never resend to test whether a request succeeded.
+An ambiguous late reply stays on hold. MGB does not claim, reassign or
+close another participant's work during reconciliation. There is no
+override for missing evidence in this release. An offline confirmation
+cannot authorize activation.
+
 ### Review and confirm a successor plan
 
 **Confirmation records a decision. The original project stays frozen.**

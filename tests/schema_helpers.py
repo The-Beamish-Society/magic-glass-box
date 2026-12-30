@@ -5,6 +5,18 @@ import sqlite3
 from magic_glass_box.db import Database
 
 
+def drop_krab_recovery(connection: sqlite3.Connection) -> None:
+    """Remove v66-only objects before a fixture rewinds the schema version."""
+    connection.executescript("""
+        DROP TABLE IF EXISTS krab_interaction_replies;
+        DROP TABLE IF EXISTS krab_reply_holds;
+        DROP TABLE IF EXISTS krab_receipts;
+        DROP TABLE IF EXISTS krab_operations;
+        DROP TABLE IF EXISTS krab_claim_uses;
+        DROP TABLE IF EXISTS krab_inventories;
+    """)
+
+
 class LegacyProjectWriter(Database):
     """Seed pre-v65 fixtures with the old single-scope project lookup.
 
@@ -27,6 +39,7 @@ def downgrade_workflow_policy_activation(connection: sqlite3.Connection) -> None
         "AND name = 'work_planning_selections'"
     ).fetchone()
     if work_planning is not None:
+        drop_krab_recovery(connection)
         connection.executescript(
             """
             DROP TRIGGER IF EXISTS project_first_generation;

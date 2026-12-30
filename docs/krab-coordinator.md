@@ -89,8 +89,21 @@ persisting private inbox content or treating a warning as workflow authority.
 
 ## Explicit mutations
 
-Every mutation requires a caller-chosen idempotency key. Repeating a request
-after an ambiguous transport failure must reuse that exact key and payload.
+Every mutation requires a caller-chosen idempotency key. For a project
+registered in MGB, writes target generation 1 unless you pass
+`--generation N`. A freeze blocks new writes. MGB records the intent
+before sending and verifies the returned receipt. Use the original key
+and payload for an exact replay of a confirmed request. An uncertain
+request stays blocked across restarts. Do not try a different key.
+See [Krab recovery](baseline-observations.md#reconcile-the-shared-krab-project).
+
+A successor needs fresh evidence for a claim. The same external reference,
+claim ID or assignee cannot establish ownership. A reply or status change
+needs a delivery in the current scope. Shared inbox acknowledgement and
+session closure remain blocked on successor generations.
+
+The standalone coordinator can still serve projects outside MGB. For
+those projects, retries must reuse the exact key and payload.
 
 ```console
 magic-glass-box krab session-create local-krab magic-glass-box \

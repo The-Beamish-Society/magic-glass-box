@@ -15,6 +15,8 @@ Record = dict[str, Any]
 # Claims that can still produce a result or external effect must settle first.
 # Outstanding decisions and dormant work remain holds on the original record.
 _SETTLE = {
+    "krab_operation": ("uncertain",),
+    "krab_pin": ("unresolved",),
     "attempt": ("preparing", "running"),
     "run": ("preparing", "running"),
     "supervisor_action": ("claimed",),
@@ -28,6 +30,7 @@ _SETTLE = {
 }
 
 _HOLD = {
+    "krab_reply_hold": ("held",),
     "run": ("waiting_for_input", "paused", "queued"),
     "queue": ("queued", "refold_required"),
     "target_hold": ("open",),

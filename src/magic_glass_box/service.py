@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from . import krab_reconciliation as krab_scope
 from .advisory import (
     AdvisoryBlindReview,
     AdvisoryChallengeReview,
@@ -1050,6 +1051,9 @@ class ControlPlane:
             requested_by=requester["id"],
             source_revision=target["head_revision"],
             krab_session_id=krab_session_id,
+            claim_read=self._claim_read(
+                target["project_key"], krab_claim_id, profile=profile_name
+            ),
             krab_claim_id=krab_claim_id,
             supervision_policy=supervision_policy,
             gate_policy_id=policy_id,
@@ -1086,6 +1090,9 @@ class ControlPlane:
             requested_by=requester["id"],
             source_revision=target["head_revision"],
             krab_session_id=krab_session_id,
+            claim_read=self._claim_read(
+                target["project_key"], krab_claim_id, profile=profile_name
+            ),
             krab_claim_id=krab_claim_id,
             supervision_policy=supervision_policy,
             change_policy_id=policy_id,
@@ -2187,6 +2194,47 @@ class ControlPlane:
             created_by=creator["id"],
         )
 
+    def _krab_inventory(
+        self, route: krab_scope.Route, handle: str
+    ) -> tuple[str, dict[str, Any]]:
+        _, actor, client = self._authenticated_client(route.instance_name, handle)
+        return actor["id"], krab_scope.inventory(client, route, actor["krab_user_id"])
+
+    def observe_recovery_krab(
+        self, project_key: str, *, recorded_by: str, generation: int, krab_handle: str
+    ) -> dict[str, Any]:
+        return self.database.observe_recovery_krab(
+            project_key,
+            generation=generation,
+            recorded_by=recorded_by,
+            read=lambda route: self._krab_inventory(route, krab_handle),
+        )
+
+    def _claim_read(
+        self,
+        project_key: str,
+        claim_id: str | None,
+        *,
+        profile: str | None = None,
+        configuration: str | None = None,
+    ) -> krab_scope.ClaimRead | None:
+        if claim_id is None:
+            return None
+        route = self.database.krab_route(project_key)
+        if route is None:
+            raise NotFoundError("Krab project is not registered")
+        if configuration is not None:
+            binding = self.database.get_discovery_configuration(
+                project_key, configuration
+            )["roles"]["coordinator"]
+        else:
+            binding = self.database.get_agent_profile(profile)
+        _, _, client = self._authenticated_client(
+            route.instance_name, binding["krab_handle"]
+        )
+        krab_scope.verify_project(client, route)
+        return krab_scope.read_claim(client, route, claim_id)
+
     def observe_project(
         self, project_key: str, *, source: Path, baseline: str
     ) -> dict[str, Any]:
@@ -2217,6 +2265,7 @@ class ControlPlane:
     ) -> dict[str, Any]:
         return self.database.preview_project_recovery(
             project_key,
+            inventory_reader=self._krab_inventory,
             work_page=work_page,
             observer=GitBaselineObserver(source),
             observation=observation,
@@ -2241,6 +2290,7 @@ class ControlPlane:
     ) -> dict[str, Any]:
         return self.database.freeze_project_recovery(
             project_key,
+            inventory_reader=self._krab_inventory,
             work_page=work_page,
             reconciliation_sha256=reconciliation_sha256,
             observer=GitBaselineObserver(source),
@@ -2259,7 +2309,10 @@ class ControlPlane:
         **inputs: Any,
     ) -> dict[str, Any]:
         return self.database.plan_project_recovery(
-            project_key, observer=GitBaselineObserver(source), **inputs
+            project_key,
+            inventory_reader=self._krab_inventory,
+            observer=GitBaselineObserver(source),
+            **inputs,
         )
 
     def confirm_project_recovery(
@@ -2270,7 +2323,10 @@ class ControlPlane:
         **inputs: Any,
     ) -> dict[str, Any]:
         return self.database.confirm_project_recovery(
-            project_key, observer=GitBaselineObserver(source), **inputs
+            project_key,
+            inventory_reader=self._krab_inventory,
+            observer=GitBaselineObserver(source),
+            **inputs,
         )
 
     def preview_baseline(
@@ -2702,6 +2758,9 @@ class ControlPlane:
             expected_thread_generation=expected_thread_generation,
             expected_thread_version=expected_thread_version,
             krab_session_id=krab_session_id,
+            claim_read=self._claim_read(
+                project_key, krab_claim_id, configuration=configuration_name
+            ),
             krab_claim_id=krab_claim_id,
             idempotency_key=idempotency_key,
             requested_by=requester["id"],
@@ -3230,6 +3289,9 @@ class ControlPlane:
             requested_by=requester["id"],
             source_revision=source_revision,
             krab_session_id=krab_session_id,
+            claim_read=self._claim_read(
+                project_key, krab_claim_id, profile=profile_name
+            ),
             krab_claim_id=krab_claim_id,
             supervision_policy=supervision_policy,
         )
@@ -3484,6 +3546,19 @@ class ControlPlane:
             idempotency_key=idempotency_key,
         )
 
+    def _run_krab_route(
+        self, run: dict[str, Any], client: KrabClient, *, historical: bool = False
+    ) -> krab_scope.Route:
+        route = self.database.krab_route(run["project_key"])
+        if (
+            route is None
+            or route.instance != run["krab_instance_id"]
+            or (not historical and route.scope != run["scope_id"])
+        ):
+            raise ConflictError("Krab run belongs to a different generation")
+        krab_scope.verify_project(client, route)
+        return route
+
     def open_interaction(
         self,
         run_id: str,
@@ -3530,6 +3605,25 @@ class ControlPlane:
         }
         if route["krab_claim_id"] is not None:
             request["claim_id"] = route["krab_claim_id"]
+        scope = self._run_krab_route(route, client)
+        claim = (
+            krab_scope.read_claim(client, scope, route["krab_claim_id"])
+            if route["krab_claim_id"]
+            else None
+        )
+        intent = self.database.begin_krab_operation(
+            scope,
+            agent["krab_user_id"],
+            idempotency_key,
+            "question",
+            session_id=route["krab_session_id"],
+            target_id=run_id,
+            run_id=run_id,
+            recipient_id=recipient["krab_user_id"],
+            version=expected_run_version,
+            interaction_kind=kind.value,
+            claim=claim,
+        )
         item = client.create_session_item(
             route["project_key"], route["krab_session_id"], **request
         )
@@ -3558,6 +3652,8 @@ class ControlPlane:
             kind=kind,
             recipient_krab_identity_id=recipient["id"],
             request_item_id=item.item_id,
+            operation_id=intent,
+            event_seq=item.event_seq,
             expected_run_version=expected_run_version,
         )
 
@@ -3581,6 +3677,24 @@ class ControlPlane:
             route["agent_krab_handle"],
             timeout=timeout,
         )
+        scope = self._run_krab_route(route, client)
+        claim = (
+            krab_scope.read_claim(client, scope, route["krab_claim_id"])
+            if route["krab_claim_id"]
+            else None
+        )
+        intent = self.database.begin_krab_operation(
+            scope,
+            route["agent_krab_user_id"],
+            idempotency_key,
+            "reminder",
+            session_id=route["krab_session_id"],
+            target_id=interaction["request_item_id"],
+            interaction_id=interaction_id,
+            run_id=interaction["run_id"],
+            recipient_id=interaction["recipient"]["krab_user_id"],
+            claim=claim,
+        )
         reminder = client.remind_session_item(
             route["project_key"],
             route["krab_session_id"],
@@ -3595,6 +3709,9 @@ class ControlPlane:
             raise KrabError("interaction reminder belongs to another item")
         if reminder.recipient_id != interaction["recipient"]["krab_user_id"]:
             raise KrabError("interaction reminder has an unexpected recipient")
+        self.database.finish_krab_operation(
+            intent, item_id=reminder.item_id, event_seq=reminder.event_seq
+        )
         return reminder.event_seq
 
     def accept_interaction_response(
@@ -3640,6 +3757,7 @@ class ControlPlane:
         instance, agent, client = self._authenticated_client(
             route["krab_instance_name"], route["agent_krab_handle"]
         )
+        self._run_krab_route(route, client, historical=True)
         request_item = client.get_session_item(
             route["project_key"],
             route["krab_session_id"],
@@ -3685,6 +3803,8 @@ class ControlPlane:
         answered = self.database.answer_interaction(
             interaction_id,
             response_item_id=response_item_id,
+            reply_to=item.in_reply_to_item_id if item.reply_binding_present else None,
+            reply_seq=response_sequence,
             expected_version=expected_version,
         )
         return AcceptedInteractionResponse(
@@ -3719,6 +3839,7 @@ class ControlPlane:
         instance, agent, client = self._authenticated_client(
             route["krab_instance_name"], route["agent_krab_handle"]
         )
+        self._run_krab_route(route, client, historical=True)
         response_item_id = interaction["response_item_id"]
         item = client.get_session_item(
             route["project_key"], route["krab_session_id"], response_item_id
@@ -3779,6 +3900,36 @@ class ControlPlane:
         _, _, client = self._authenticated_client(instance_name, krab_handle)
         return client.sessions(project_key)
 
+    def _reserve_krab_write(
+        self,
+        client: KrabClient,
+        actor: dict[str, Any],
+        project_key: str,
+        generation: int,
+        key: str,
+        operation: str,
+        *,
+        claim_id: str | None = None,
+        **metadata: Any,
+    ) -> str | None:
+        route = self.database.krab_route(project_key)
+        if route is None:
+            # The standalone Krab coordinator can also serve unregistered projects.
+            if generation != 1:
+                raise ConflictError("no registered Krab generation")
+            return None
+        if (
+            actor["krab_instance_id"] != route.instance
+            or type(generation) is not int
+            or generation != route.generation
+        ):
+            raise ConflictError("Krab instance or project generation changed")
+        krab_scope.verify_project(client, route)
+        live = krab_scope.read_claim(client, route, claim_id) if claim_id else None
+        return self.database.begin_krab_operation(
+            route, actor["krab_user_id"], key, operation, claim=live, **metadata
+        )
+
     def create_krab_session(
         self,
         *,
@@ -3788,14 +3939,26 @@ class ControlPlane:
         label: str,
         participant_handles: tuple[str, ...],
         idempotency_key: str,
+        generation: int = 1,
     ) -> KrabSession:
-        _, _, client = self._authenticated_client(instance_name, krab_handle)
-        return client.create_session(
+        _, actor, client = self._authenticated_client(instance_name, krab_handle)
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "session_create",
+        )
+        result = client.create_session(
             project_key,
             label=label,
             participant_handles=participant_handles,
             idempotency_key=idempotency_key,
         )
+        if intent:
+            self.database.finish_krab_operation(intent, session_id=result.session_id)
+        return result
 
     def close_krab_session(
         self,
@@ -3805,11 +3968,25 @@ class ControlPlane:
         project_key: str,
         session_id: str,
         idempotency_key: str,
+        generation: int = 1,
     ) -> SessionCloseReceipt:
-        _, _, client = self._authenticated_client(instance_name, krab_handle)
-        return client.close_session(
+        _, actor, client = self._authenticated_client(instance_name, krab_handle)
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "session_close",
+            session_id=session_id,
+            target_id=session_id,
+        )
+        result = client.close_session(
             project_key, session_id, idempotency_key=idempotency_key
         )
+        if intent:
+            self.database.finish_krab_operation(intent, session_id=result.session_id)
+        return result
 
     def krab_inbox(
         self,
@@ -3843,13 +4020,26 @@ class ControlPlane:
         project_key: str,
         through: int,
         idempotency_key: str,
+        generation: int = 1,
     ) -> InboxAck:
-        _, _, client = self._authenticated_client(instance_name, krab_handle)
-        return client.ack_inbox(
+        _, actor, client = self._authenticated_client(instance_name, krab_handle)
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "ack",
+            through=through,
+        )
+        result = client.ack_inbox(
             project_key,
             through=through,
             idempotency_key=idempotency_key,
         )
+        if intent:
+            self.database.finish_krab_operation(intent, through=result.acked_through)
+        return result
 
     def send_krab_item(
         self,
@@ -3862,11 +4052,12 @@ class ControlPlane:
         title: str,
         body: str,
         idempotency_key: str,
+        generation: int = 1,
         claim_id: str | None = None,
         completion_policy: str = "workflow",
         in_reply_to_item_id: str | None = None,
     ) -> SessionItem:
-        instance, _, client = self._authenticated_client(instance_name, krab_handle)
+        instance, actor, client = self._authenticated_client(instance_name, krab_handle)
         schema_contract = instance["schema_contract"]
         if schema_contract == 7 and in_reply_to_item_id is not None:
             raise ConflictError("Krab schema contract 7 does not permit reply creation")
@@ -3880,6 +4071,21 @@ class ControlPlane:
         }
         if schema_contract >= 8:
             request["in_reply_to_item_id"] = in_reply_to_item_id
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "send",
+            session_id=session_id,
+            target_id=in_reply_to_item_id,
+            claim_id=claim_id,
+            linked_claim_id=claim_id,
+            recipient_handle=recipient_handle,
+            reply_to=in_reply_to_item_id,
+            policy=completion_policy,
+        )
         item = client.create_session_item(
             project_key,
             session_id,
@@ -3890,6 +4096,21 @@ class ControlPlane:
             expected_item_id=in_reply_to_item_id,
             require_presence=schema_contract >= 8,
         )
+        if intent:
+            if (
+                item.creator.user_id != actor["krab_user_id"]
+                or item.recipient.handle != recipient_handle
+                or item.project_key != project_key
+                or item.session_id != session_id
+                or (item.work_claim.claim_id if item.work_claim else None) != claim_id
+            ):
+                raise KrabError("unexpected Krab delivery route")
+            self.database.finish_krab_operation(
+                intent,
+                item_id=item.item_id,
+                event_seq=item.event_seq,
+                recipient_id=item.recipient.user_id,
+            )
         return item
 
     def krab_work_claims(
@@ -3929,12 +4150,28 @@ class ControlPlane:
         expected_version: int,
         body: str,
         idempotency_key: str,
+        generation: int = 1,
     ) -> WorkClaimReviewResult:
         instance, actor, client = self._authenticated_client(instance_name, krab_handle)
         if instance["schema_contract"] < 9:
             raise ConflictError(
                 "Krab schema contract 9 is required for atomic claim submission"
             )
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "submit",
+            session_id=session_id,
+            claim_id=claim_id,
+            target_id=claim_id,
+            claim_kind=kind,
+            expected_version=expected_version,
+            action="submitted",
+            recipient_handle=recipient_handle,
+        )
         result = client.submit_work_claim(
             project_key,
             claim_id,
@@ -3946,6 +4183,14 @@ class ControlPlane:
             idempotency_key=idempotency_key,
         )
         self._verify_atomic_claim_actor(result, actor["krab_user_id"])
+        if intent:
+            self.database.finish_krab_operation(
+                intent,
+                item_id=result.notification_item_id,
+                event_seq=result.notification_event_seq,
+                result_claim=asdict(krab_scope.Assignment.from_claim(result.claim)),
+                recipient_id=result.notification.recipient.user_id,
+            )
         return result
 
     def review_krab_work_claim(
@@ -3961,12 +4206,27 @@ class ControlPlane:
         expected_version: int,
         body: str,
         idempotency_key: str,
+        generation: int = 1,
     ) -> WorkClaimReviewResult:
         instance, actor, client = self._authenticated_client(instance_name, krab_handle)
         if instance["schema_contract"] < 9:
             raise ConflictError(
                 "Krab schema contract 9 is required for atomic claim review"
             )
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "review",
+            session_id=session_id,
+            claim_id=claim_id,
+            target_id=claim_id,
+            claim_kind=kind,
+            expected_version=expected_version,
+            action=action,
+        )
         result = client.review_work_claim(
             project_key,
             claim_id,
@@ -3978,6 +4238,14 @@ class ControlPlane:
             idempotency_key=idempotency_key,
         )
         self._verify_atomic_claim_actor(result, actor["krab_user_id"])
+        if intent:
+            self.database.finish_krab_operation(
+                intent,
+                item_id=result.notification_item_id,
+                event_seq=result.notification_event_seq,
+                result_claim=asdict(krab_scope.Assignment.from_claim(result.claim)),
+                recipient_id=result.notification.recipient.user_id,
+            )
         return result
 
     def get_krab_item(
@@ -4007,8 +4275,21 @@ class ControlPlane:
         expected_version: int,
         note: str | None,
         idempotency_key: str,
+        generation: int = 1,
     ) -> SessionItem:
-        instance, _, client = self._authenticated_client(instance_name, krab_handle)
+        instance, actor, client = self._authenticated_client(instance_name, krab_handle)
+        intent = self._reserve_krab_write(
+            client,
+            actor,
+            project_key,
+            generation,
+            idempotency_key,
+            "status",
+            session_id=session_id,
+            target_id=item_id,
+            expected_version=expected_version,
+            status=status,
+        )
         item = client.change_session_item_status(
             project_key,
             session_id,
@@ -4020,6 +4301,16 @@ class ControlPlane:
         )
         if instance["schema_contract"] >= 8:
             self._require_private_reply_binding(item)
+        if intent:
+            self.database.finish_krab_operation(
+                intent,
+                item_id=item.item_id,
+                event_seq=item.event_seq,
+                status=item.status,
+                version=item.version,
+                recipient_id=item.recipient.user_id,
+                linked_claim_id=item.work_claim.claim_id if item.work_claim else None,
+            )
         return item
 
     def _authenticated_client(

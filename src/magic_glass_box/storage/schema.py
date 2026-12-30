@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 65
+SCHEMA_VERSION = 66
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8301,7 +8301,67 @@ CREATE VIEW frozen_projects AS
         ORDER BY e.version DESC LIMIT 1
     ) = 1;
 """
-SCHEMA = SCHEMA_V64 + RECOVERY_SCOPE_SCHEMA
+SCHEMA_V65 = SCHEMA_V64 + RECOVERY_SCOPE_SCHEMA
+
+KRAB_RECOVERY_SCHEMA = """
+CREATE TABLE krab_inventories (
+    sequence INTEGER PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    actor_id TEXT NOT NULL REFERENCES krab_identities(id),
+    recorded_by TEXT NOT NULL REFERENCES users(id),
+    authority_version INTEGER NOT NULL,
+    freeze_version INTEGER NOT NULL,
+    observed_at TEXT NOT NULL,
+    sha256 TEXT NOT NULL CHECK(length(sha256)=64),
+    inventory_json TEXT NOT NULL CHECK(json_valid(inventory_json))
+) STRICT;
+CREATE INDEX krab_inventory_scope ON krab_inventories(project_id, sequence);
+
+-- Each use belongs to a single run or Discovery execution. A missing row
+-- for an existing claim pin is explicitly unresolved, including after upgrade.
+CREATE TABLE krab_claim_uses (
+    owner_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    claim_id TEXT NOT NULL,
+    claim_json TEXT NOT NULL CHECK(json_valid(claim_json))
+) STRICT;
+CREATE INDEX krab_claim_scope ON krab_claim_uses(project_id, claim_id);
+
+-- The absence of a receipt is durable uncertainty, including after process death.
+CREATE TABLE krab_operations (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    instance_id TEXT NOT NULL REFERENCES krab_instances(id),
+    actor_id TEXT NOT NULL,
+    key_sha256 TEXT NOT NULL CHECK(length(key_sha256)=64),
+    operation TEXT NOT NULL,
+    session_id TEXT,
+    target_id TEXT,
+    metadata_json TEXT NOT NULL CHECK(json_valid(metadata_json)),
+    started_at TEXT NOT NULL,
+    UNIQUE(instance_id, actor_id, key_sha256)
+) STRICT;
+CREATE INDEX krab_operation_scope ON krab_operations(project_id, operation, target_id);
+CREATE TABLE krab_receipts (
+    operation_id TEXT PRIMARY KEY REFERENCES krab_operations(id),
+    item_id TEXT,
+    metadata_json TEXT NOT NULL CHECK(json_valid(metadata_json)),
+    received_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX krab_receipt_item ON krab_receipts(item_id);
+CREATE TABLE krab_interaction_replies (
+    interaction_id TEXT PRIMARY KEY REFERENCES interactions(id),
+    reply_to TEXT,
+    reply_seq INTEGER NOT NULL CHECK (reply_seq > 0)
+) STRICT;
+CREATE TABLE krab_reply_holds (
+    interaction_id TEXT NOT NULL REFERENCES interactions(id),
+    item_id TEXT NOT NULL,
+    observed_at TEXT NOT NULL,
+    PRIMARY KEY (interaction_id, item_id)
+) STRICT;
+"""
+SCHEMA = SCHEMA_V65 + KRAB_RECOVERY_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8367,4 +8427,5 @@ MIGRATIONS = {
     62: RECOVERY_FREEZE_SCHEMA,
     63: RECOVERY_CONFIRMATION_SCHEMA,
     64: RECOVERY_SCOPE_SCHEMA,
+    65: KRAB_RECOVERY_SCHEMA,
 }
