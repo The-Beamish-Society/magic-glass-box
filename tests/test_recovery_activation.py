@@ -326,7 +326,9 @@ class ActivationTests(InventoryRecoveryFixture):
             ThreadPoolExecutor(max_workers=2) as pool,
         ):
             results = list(pool.map(act, ["operator", "second"]))
-        (winner,) = [r for r in results if r]
+        winners = [r for r in results if r is not None]
+        self.assertEqual(len(winners), 1, "only one operator can own the receipt")
+        winner = winners[0]
         self.assertEqual(winner["successor_generation"], 2)
         for actor, r in zip(["operator", "second"], results, strict=True):
             if r:

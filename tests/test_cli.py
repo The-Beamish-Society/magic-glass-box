@@ -926,6 +926,14 @@ class CLITests(unittest.TestCase):
                         "record an exact successor plan without activation",
                     ),
                     (
+                        "recovery-activate",
+                        "archive a frozen project and activate its confirmed successor",
+                    ),
+                    (
+                        "recovery-archive",
+                        "inspect the decision and work recorded at cutover",
+                    ),
+                    (
                         "recovery-status",
                         "inspect the current recovery freeze without Git",
                     ),
@@ -1522,6 +1530,16 @@ class CLITests(unittest.TestCase):
                     "--observation",
                     "--recorded-by",
                 ),
+                ("project", "recovery-activate"): (
+                    "--source",
+                    "--expected-version",
+                    "--authority-version",
+                    "--confirmation",
+                    "--plan-sha256",
+                    "--recorded-by",
+                    "--generation",
+                ),
+                ("project", "recovery-archive"): ("--recorded-by", "--generation"),
                 ("project", "recovery-status"): ("--recorded-by", "--generation"),
                 ("project", "recovery-krab"): (
                     "--krab-handle",
@@ -3399,6 +3417,12 @@ class CLITests(unittest.TestCase):
                 ),
                 "recovery-plan": "review a frozen project's successor plan",
                 "recovery-confirm": "record an exact successor plan without activation",
+                "recovery-activate": (
+                    "archive a frozen project and activate its confirmed successor"
+                ),
+                "recovery-archive": (
+                    "inspect the decision and work recorded at cutover"
+                ),
                 "recovery-status": "inspect the current recovery freeze without Git",
                 "recovery-abandon": (
                     "release a freeze and allow the original project to resume"
