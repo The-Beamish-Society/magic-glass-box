@@ -89,6 +89,7 @@ def _attention(record: Record) -> str | None:
     kind, state = record["kind"], record.get("state")
     if (kind, state) in (
         ("krab_operation", "uncertain"),
+        ("krab_operation", "unlinked"),
         ("krab_pin", "unresolved"),
         ("krab_reply_hold", "held"),
     ):

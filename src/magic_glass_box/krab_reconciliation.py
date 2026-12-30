@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
 
 from .domain import canonical_json, content_sha256
-from .krab import KrabClient, KrabError, WorkClaim
+from .krab import KrabClient, KrabError, KrabHTTPError, WorkClaim
 from .storage.errors import ConflictError
 
 MAX_CLAIMS = 4096
@@ -36,6 +38,25 @@ class PreparedWrite:
             self.client = client.for_write(before_send)
         else:
             before_send()
+
+    @contextmanager
+    def sending(self, refuse: Callable[[str, int], None]) -> Iterator[KrabClient]:
+        """Only a structured, definitive Krab refusal can settle a failed call."""
+        try:
+            yield self.client
+        except KrabHTTPError as exc:
+            # A timeout, a server error or a conflicting previous request
+            # does not rule out an effect. Never store server-provided text.
+            if (
+                self._operation_id is not None
+                and exc.status
+                in {400, 401, 403, 404, 405, 409, 412, 413, 415, 422, 429}
+                and re.fullmatch("[a-z][a-z0-9_]*", exc.code)
+                and exc.code != "http_error"
+                and "idempoten" not in exc.code
+            ):
+                refuse(self._operation_id, exc.status)
+            raise
 
     @property
     def operation_id(self) -> str | None:
@@ -243,6 +264,7 @@ def reconcile_records(records: list[dict[str, Any]], observed: dict[str, Any]) -
                 row["state"] = "unresolved"
         elif (
             row["kind"] == "krab_operation"
+            and row["state"] == "received"
             and row.get("claim")
             and not matches(Assignment(**row["claim"]))
         ):

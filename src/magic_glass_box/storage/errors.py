@@ -13,6 +13,10 @@ class ConflictError(StorageError):
     pass
 
 
+class KrabUnsettledError(ConflictError):
+    """An earlier Krab request may already have reached its destination."""
+
+
 class ConcurrentUpdateError(ConflictError):
     pass
 

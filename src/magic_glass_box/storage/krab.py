@@ -16,7 +16,7 @@ from ..krab import (
     KrabError,
 )
 from ..krab_reconciliation import Assignment, ClaimRead, Route
-from .errors import ConcurrentUpdateError, ConflictError
+from .errors import ConcurrentUpdateError, ConflictError, KrabUnsettledError
 from .recovery_freeze import check_generation, current_event, require_unfrozen
 
 Record = dict[str, Any]
@@ -309,7 +309,8 @@ class KrabStorage:
                 ):
                     raise ConflictError("Krab item has no current delivery binding")
             prior = db.execute(
-                "SELECT o.*,r.operation_id FROM krab_operations o LEFT JOIN "
+                "SELECT o.*,r.operation_id,r.metadata_json AS response "
+                "FROM krab_operations o LEFT JOIN "
                 "krab_receipts r ON r.operation_id=o.id "
                 "WHERE o.instance_id=? AND o.actor_id=? AND o.key_sha256=?",
                 (route.instance, actor_id, content_sha256(key)),
@@ -317,7 +318,16 @@ class KrabStorage:
             if prior:
                 request = json.loads(prior["metadata_json"])
                 request.pop("claim", None)
-                if prior["operation_id"] is None or (
+                if prior["operation_id"] is None:
+                    raise KrabUnsettledError("unsettled Krab operation uses this key")
+                result = json.loads(prior["response"])
+                if result.get("refused"):
+                    raise ConflictError(
+                        "Krab refused this key, correct the request and use a new key"
+                    )
+                if result.get("unlinked"):
+                    raise KrabUnsettledError("delivered Krab question is on hold")
+                if (
                     prior["project_id"],
                     prior["operation"],
                     prior["target_id"],
@@ -378,7 +388,9 @@ class KrabStorage:
                 "SELECT 1 FROM krab_operations o LEFT JOIN krab_receipts r ON "
                 "r.operation_id=o.id "
                 "WHERE o.project_id=? AND o.operation=? AND o.target_id IS ? AND "
-                "r.operation_id IS NULL AND (o.operation != 'send' OR "
+                "(r.operation_id IS NULL OR "
+                "json_extract(r.metadata_json,'$.unlinked')=1) "
+                "AND (o.operation != 'send' OR "
                 "(o.session_id=? AND o.actor_id=? AND "
                 "json_extract(o.metadata_json,'$.recipient_handle')=?))",
                 (
@@ -390,7 +402,9 @@ class KrabStorage:
                     metadata.get("recipient_handle"),
                 ),
             ).fetchone():
-                raise ConflictError("unsettled Krab operation requires reconciliation")
+                raise KrabUnsettledError(
+                    "unsettled Krab operation requires reconciliation"
+                )
             try:
                 db.execute(
                     "INSERT INTO krab_operations VALUES (?,?,?,?,?,?,?,?,?,?)",
@@ -411,6 +425,18 @@ class KrabStorage:
                 raise ConflictError("Krab operation key already used") from exc
             db.commit()
         return ident
+
+    def refuse_krab_operation(self, operation_id: str, status: int) -> None:
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            # A refusal during an explicit replay cannot undo a verified effect.
+            if not db.execute(
+                "SELECT 1 FROM krab_receipts WHERE operation_id=?", (operation_id,)
+            ).fetchone():
+                record_receipt(
+                    db, operation_id, self.now(), refused=True, http_status=status
+                )
+            db.commit()
 
     def finish_krab_operation(self, operation_id: str, **metadata: Any) -> None:
         with self._connection() as db:

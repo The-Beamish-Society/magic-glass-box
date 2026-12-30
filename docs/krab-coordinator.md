@@ -92,9 +92,19 @@ persisting private inbox content or treating a warning as workflow authority.
 Every mutation requires a caller-chosen idempotency key. For a project
 registered in MGB, writes target generation 1 unless you pass
 `--generation N`. A freeze blocks new writes. MGB records the intent
-before sending and verifies the returned receipt. Use the original key
-and payload for an exact replay of a confirmed request. An uncertain
-request stays blocked across restarts. Do not try a different key.
+before sending. Use the recorded outcome to choose what to do next.
+
+- After a verified success, only an exact replay with the same key and
+  payload can use the existing receipt.
+- After a definite refusal, such as a stale version or a full queue,
+  address the cause and use a new key. The refusal stays in the audit
+  record. A later refusal cannot replace an earlier success.
+- After a timeout, invalid return, conflicting idempotency key or lost
+  receipt, stop. Both the key and affected operation stay blocked across
+  restarts. Do not switch keys or send a probe. An inbox hold applies to
+  that account. A session creation hold applies to the same creator,
+  label and participant set.
+
 See [Krab recovery](baseline-observations.md#reconcile-the-shared-krab-project).
 
 A successor needs fresh evidence for a claim. The same external reference,

@@ -31,7 +31,7 @@ _HISTORY = {
                     ELSE 'received' END AS state
         FROM krab_operations o
         LEFT JOIN krab_receipts r ON r.operation_id=o.id
-        WHERE o.project_id=? ORDER BY o.id""",
+        WHERE o.project_id=? ORDER BY o.started_at DESC,o.id""",
     "krab_reply_hold": """
         SELECT h.item_id AS id,h.interaction_id,h.observed_at,'held' AS state
         FROM krab_reply_holds h
@@ -356,6 +356,10 @@ def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]
             if kind == "krab_operation":
                 data.update(json.loads(data.pop("request")))
                 data.update(json.loads(data.pop("receipt") or "{}"))
+                if data.get("refused"):
+                    data["state"] = "refused"
+                elif data.get("unlinked"):
+                    data["state"] = "unlinked"
             yield {"kind": kind, **data}
     for record in db.execute(_LANDED, (project_id,)):
         link = dict(record)
@@ -369,20 +373,60 @@ def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]
             }
 
 
+def _review_records(
+    rows: Iterator[dict[str, Any]], observed: dict[str, Any] | None
+) -> Iterator[dict[str, Any]]:
+    """Bind routine history without expelling open obligations from the review."""
+    digest = hashlib.sha256()
+    counts: dict[str, int] = {}
+    recent = 0
+    for row in rows:
+        if row["kind"] != "krab_operation" or not (
+            row["state"] == "refused"
+            or (row["state"] == "received" and not row.get("claim"))
+        ):
+            yield row
+            continue
+        if recent < 64:
+            recent += 1
+            yield row
+            continue
+        # Even an old receipt must match the observation before it can be
+        # summarized. A missing delivery stays visible for settlement.
+        if observed is not None:
+            reconcile_records([row], observed)
+            if row["state"] == "uncertain":
+                yield row
+                continue
+        digest.update(canonical_json(row).encode("utf-8") + b"\n")
+        key = row["operation"] + "." + row["state"]
+        counts[key] = counts.get(key, 0) + 1
+    if counts:
+        yield {
+            "kind": "krab_history",
+            "id": "settled",
+            "state": "settled",
+            "count": sum(counts.values()),
+            "counts": counts,
+            "sha256": digest.hexdigest(),
+        }
+
+
 def work_records(db: sqlite3.Connection, project_id: str) -> list[dict[str, Any]]:
     """Take the whole inventory in the caller's authorized read snapshot."""
     records = []
     remaining = MAX_BYTES
-    for record in _records(db, project_id):
+    inventory = latest_inventory(db, project_id)
+    observed = json.loads(inventory["inventory_json"]) if inventory else None
+    for record in _review_records(_records(db, project_id), observed):
         remaining -= len(canonical_json(record).encode("utf-8"))
         if len(records) >= MAX_RECORDS:
             raise ConflictError(f"work inventory exceeds {MAX_RECORDS} records")
         if remaining < 0:
             raise ConflictError(f"work inventory exceeds {MAX_BYTES} bytes")
         records.append(record)
-    inventory = latest_inventory(db, project_id)
-    if inventory:
-        reconcile_records(records, json.loads(inventory["inventory_json"]))
+    if observed is not None:
+        reconcile_records(records, observed)
     # Keep exact transport coordinates private. A reviewer can still
     # compare related records without receiving a usable session/item ID.
     for row in records:

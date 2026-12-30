@@ -694,7 +694,8 @@ class RouteTests(TestCase):
                 if row["kind"] == "krab_operation"
             ]
         self.assertEqual(intent["run_id"], r["id"])
-        self.assertEqual(treatment(intent), "settle")
+        self.assertEqual(treatment(intent), "hold")
+        self.assertEqual(intent["state"], "unlinked")
 
     def test_bindings_include_project_id_even_for_claimless_questions(self):
         self.route.project = replace(self.route.project, project_id="prj_" + "d" * 32)
@@ -1116,17 +1117,33 @@ class RouteTests(TestCase):
             self.route.claims = [claim(**wrong)]
             with self.assertRaises(ConflictError):
                 self.control.submit_krab_work_claim(**args)
+        self.route.claims = [claim()]
         other = self.db.create_krab_instance("Other Krab", "http://127.0.0.1:8766")
+        self.db.select_krab_schema_contract(
+            "Other Krab", schema_contract=9, expected_version=1
+        )
         self.db.store_krab_identity(
             other["id"], self.t.client.identity, "file:" + str(self.t.agent_token_path)
         )
-        with self.assertRaises(ConflictError):
+        with self.assertRaisesRegex(
+            ConflictError, "instance or project generation changed"
+        ):
             self.control.submit_krab_work_claim(
                 **(args | {"instance_name": "Other Krab"})
             )
+        self.t.client.submit_work_claim.assert_not_called()
         self.assertFalse(self.records("krab_operation"))
 
     def test_submit_then_review_must_form_a_complete_chain(self):
+        self.check_chain(generation=1)
+
+    def test_successor_review_requires_the_exact_submission_result(self):
+        self.next_scope()
+        self.route.claims = [claim(status="available", assignee=None, version=2)]
+        self.observe()
+        self.check_chain(generation=2)
+
+    def check_chain(self, generation):
         from magic_glass_box.krab import (
             KrabIdentity,
             WorkClaimRef,
@@ -1136,7 +1153,7 @@ class RouteTests(TestCase):
         self.db.select_krab_schema_contract(
             "Local Krab", schema_contract=9, expected_version=1
         )
-        active = claim(version=3, status="active")
+        active = claim(version=3, status="active" if generation == 1 else "claimed")
         self.route.claims = [active]
         self.create()
         ref = WorkClaimRef(active.claim_id, active.kind, active.external_id)
@@ -1164,6 +1181,7 @@ class RouteTests(TestCase):
         args = dict(
             instance_name="Local Krab",
             project_key=KEY,
+            generation=generation,
             claim_id=active.claim_id,
             kind=active.kind,
             session_id=transport.SESSION_ID,
@@ -1179,6 +1197,19 @@ class RouteTests(TestCase):
         self.route.claims = [submitted]
         old = self.t.client.identity
         self.t.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
+        if generation == 2:
+            self.db.initialize()
+            self.route.claims = [replace(submitted, version=6)]
+            with self.assertRaisesRegex(ConflictError, "fresh ownership evidence"):
+                self.control.review_krab_work_claim(
+                    **args,
+                    krab_handle=HUMAN.handle,
+                    action="approved",
+                    expected_version=6,
+                    idempotency_key="mgb.verdict:wrong",
+                )
+            self.t.client.review_work_claim.assert_not_called()
+            self.route.claims = [submitted]
         self.control.review_krab_work_claim(
             **args,
             krab_handle=HUMAN.handle,

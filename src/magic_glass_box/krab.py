@@ -1021,12 +1021,14 @@ class KrabClient:
         except KrabError:
             raise
         except (OSError, TimeoutError, http.client.HTTPException) as exc:
-            retry = (
-                "; mutation outcome may be unknown; retry with Idempotency-Key "
-                + idempotency_key
-                if idempotency_key is not None
-                else ""
-            )
+            retry = ""
+            if self._before_write is not None:
+                retry = ". The Krab outcome is unknown. Stop for reconciliation."
+            elif idempotency_key is not None:
+                retry = (
+                    "; mutation outcome may be unknown; retry with Idempotency-Key "
+                    + idempotency_key
+                )
             raise KrabError(f"Krab is unavailable: {exc}{retry}") from None
         finally:
             watchdog.cancel()

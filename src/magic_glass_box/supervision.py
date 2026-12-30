@@ -755,8 +755,13 @@ class Supervisor:
                 expected_version=escalation["version"],
                 krab_event_seq=event_seq,
             )
-        except (ConcurrentUpdateError, ConflictError, NotFoundError):
+        except (ConflictError, NotFoundError) as conflict:
             try:
+                # A blocked delivery is not evidence that anyone answered.
+                current = self.database.get_interaction(escalation["subject_id"])
+                if current["state"] == "open":
+                    self._fail_escalation(escalation, conflict)
+                    return
                 self.database.dismiss_supervisor_escalation(
                     escalation["id"],
                     owner_id=self.supervisor_id,
@@ -778,35 +783,38 @@ class Supervisor:
                     self._exception_code(persistence_error),
                 )
         except Exception as exc:
-            error_code = self._exception_code(exc)
+            self._fail_escalation(escalation, exc)
+
+    def _fail_escalation(self, escalation: dict[str, Any], exc: Exception) -> None:
+        error_code = self._exception_code(exc)
+        logger.warning(
+            "supervisor escalation failed escalation_id=%s kind=%s error_code=%s",
+            escalation["id"],
+            escalation["kind"],
+            error_code,
+        )
+        try:
+            self.database.fail_supervisor_escalation(
+                escalation["id"],
+                owner_id=self.supervisor_id,
+                expected_version=escalation["version"],
+                error_code=error_code,
+            )
+        except (ConcurrentUpdateError, ConflictError, NotFoundError) as exc:
             logger.warning(
-                "supervisor escalation failed escalation_id=%s kind=%s error_code=%s",
+                "supervisor escalation outcome ownership was lost "
+                "escalation_id=%s kind=%s phase=failure error_code=%s",
                 escalation["id"],
                 escalation["kind"],
-                error_code,
+                self._exception_code(exc),
             )
-            try:
-                self.database.fail_supervisor_escalation(
-                    escalation["id"],
-                    owner_id=self.supervisor_id,
-                    expected_version=escalation["version"],
-                    error_code=error_code,
-                )
-            except (ConcurrentUpdateError, ConflictError, NotFoundError) as exc:
-                logger.warning(
-                    "supervisor escalation outcome ownership was lost "
-                    "escalation_id=%s kind=%s phase=failure error_code=%s",
-                    escalation["id"],
-                    escalation["kind"],
-                    self._exception_code(exc),
-                )
-            except StorageError as persistence_error:
-                logger.error(
-                    "supervisor escalation outcome was not persisted "
-                    "escalation_id=%s error_code=%s",
-                    escalation["id"],
-                    self._exception_code(persistence_error),
-                )
+        except StorageError as persistence_error:
+            logger.error(
+                "supervisor escalation outcome was not persisted "
+                "escalation_id=%s error_code=%s",
+                escalation["id"],
+                self._exception_code(persistence_error),
+            )
 
     @staticmethod
     def _action_failure_is_retryable(action: dict[str, Any], exc: Exception) -> bool:

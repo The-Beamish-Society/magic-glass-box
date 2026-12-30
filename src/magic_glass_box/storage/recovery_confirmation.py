@@ -30,6 +30,7 @@ _SETTLE = {
 }
 
 _HOLD = {
+    "krab_operation": ("unlinked",),
     "krab_reply_hold": ("held",),
     "run": ("waiting_for_input", "paused", "queued"),
     "queue": ("queued", "refold_required"),
