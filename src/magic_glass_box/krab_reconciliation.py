@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from typing import Any
 
@@ -12,6 +13,35 @@ from .storage.errors import ConflictError
 MAX_CLAIMS = 4096
 MAX_PAGES = 64
 PAGE_SIZE = 100
+
+
+class PreparedWrite:
+    """Reserve once, after local validation but before any possible effect."""
+
+    def __init__(self, client: KrabClient, reserve: Callable[[], str] | None = None):
+        self.client = client
+        self._managed = reserve is not None
+        self._operation_id: str | None = None
+        if reserve is None:
+            return
+
+        def before_send() -> None:
+            if self._operation_id is not None:
+                raise ConflictError("Krab write already reserved")
+            self._operation_id = reserve()
+
+        # The built-in HTTP transport can defer until after serialization.
+        # For other transports the method call is the last safe boundary.
+        if type(client) is KrabClient:
+            self.client = client.for_write(before_send)
+        else:
+            before_send()
+
+    @property
+    def operation_id(self) -> str | None:
+        if self._managed and self._operation_id is None:
+            raise ConflictError("Krab write has no reservation")
+        return self._operation_id
 
 
 @dataclass(frozen=True)

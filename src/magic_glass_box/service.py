@@ -12,6 +12,7 @@ from collections.abc import Callable, Mapping
 from contextlib import suppress
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -3611,20 +3612,24 @@ class ControlPlane:
             if route["krab_claim_id"]
             else None
         )
-        intent = self.database.begin_krab_operation(
-            scope,
-            agent["krab_user_id"],
-            idempotency_key,
-            "question",
-            session_id=route["krab_session_id"],
-            target_id=run_id,
-            run_id=run_id,
-            recipient_id=recipient["krab_user_id"],
-            version=expected_run_version,
-            interaction_kind=kind.value,
-            claim=claim,
+        write = krab_scope.PreparedWrite(
+            client,
+            partial(
+                self.database.begin_krab_operation,
+                scope,
+                agent["krab_user_id"],
+                idempotency_key,
+                "question",
+                session_id=route["krab_session_id"],
+                target_id=run_id,
+                run_id=run_id,
+                recipient_id=recipient["krab_user_id"],
+                version=expected_run_version,
+                interaction_kind=kind.value,
+                claim=claim,
+            ),
         )
-        item = client.create_session_item(
+        item = write.client.create_session_item(
             route["project_key"], route["krab_session_id"], **request
         )
         self._verify_interaction_item(
@@ -3652,7 +3657,7 @@ class ControlPlane:
             kind=kind,
             recipient_krab_identity_id=recipient["id"],
             request_item_id=item.item_id,
-            operation_id=intent,
+            operation_id=write.operation_id,
             event_seq=item.event_seq,
             expected_run_version=expected_run_version,
         )
@@ -3683,19 +3688,23 @@ class ControlPlane:
             if route["krab_claim_id"]
             else None
         )
-        intent = self.database.begin_krab_operation(
-            scope,
-            route["agent_krab_user_id"],
-            idempotency_key,
-            "reminder",
-            session_id=route["krab_session_id"],
-            target_id=interaction["request_item_id"],
-            interaction_id=interaction_id,
-            run_id=interaction["run_id"],
-            recipient_id=interaction["recipient"]["krab_user_id"],
-            claim=claim,
+        write = krab_scope.PreparedWrite(
+            client,
+            partial(
+                self.database.begin_krab_operation,
+                scope,
+                route["agent_krab_user_id"],
+                idempotency_key,
+                "reminder",
+                session_id=route["krab_session_id"],
+                target_id=interaction["request_item_id"],
+                interaction_id=interaction_id,
+                run_id=interaction["run_id"],
+                recipient_id=interaction["recipient"]["krab_user_id"],
+                claim=claim,
+            ),
         )
-        reminder = client.remind_session_item(
+        reminder = write.client.remind_session_item(
             route["project_key"],
             route["krab_session_id"],
             interaction["request_item_id"],
@@ -3710,7 +3719,7 @@ class ControlPlane:
         if reminder.recipient_id != interaction["recipient"]["krab_user_id"]:
             raise KrabError("interaction reminder has an unexpected recipient")
         self.database.finish_krab_operation(
-            intent, item_id=reminder.item_id, event_seq=reminder.event_seq
+            write.operation_id, item_id=reminder.item_id, event_seq=reminder.event_seq
         )
         return reminder.event_seq
 
@@ -3900,7 +3909,7 @@ class ControlPlane:
         _, _, client = self._authenticated_client(instance_name, krab_handle)
         return client.sessions(project_key)
 
-    def _reserve_krab_write(
+    def _prepare_krab_write(
         self,
         client: KrabClient,
         actor: dict[str, Any],
@@ -3911,13 +3920,13 @@ class ControlPlane:
         *,
         claim_id: str | None = None,
         **metadata: Any,
-    ) -> str | None:
+    ) -> krab_scope.PreparedWrite:
         route = self.database.krab_route(project_key)
         if route is None:
             # The standalone Krab coordinator can also serve unregistered projects.
             if generation != 1:
                 raise ConflictError("no registered Krab generation")
-            return None
+            return krab_scope.PreparedWrite(client)
         if (
             actor["krab_instance_id"] != route.instance
             or type(generation) is not int
@@ -3926,8 +3935,17 @@ class ControlPlane:
             raise ConflictError("Krab instance or project generation changed")
         krab_scope.verify_project(client, route)
         live = krab_scope.read_claim(client, route, claim_id) if claim_id else None
-        return self.database.begin_krab_operation(
-            route, actor["krab_user_id"], key, operation, claim=live, **metadata
+        return krab_scope.PreparedWrite(
+            client,
+            partial(
+                self.database.begin_krab_operation,
+                route,
+                actor["krab_user_id"],
+                key,
+                operation,
+                claim=live,
+                **metadata,
+            ),
         )
 
     def create_krab_session(
@@ -3942,7 +3960,7 @@ class ControlPlane:
         generation: int = 1,
     ) -> KrabSession:
         _, actor, client = self._authenticated_client(instance_name, krab_handle)
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -3950,13 +3968,13 @@ class ControlPlane:
             idempotency_key,
             "session_create",
         )
-        result = client.create_session(
+        result = write.client.create_session(
             project_key,
             label=label,
             participant_handles=participant_handles,
             idempotency_key=idempotency_key,
         )
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(intent, session_id=result.session_id)
         return result
 
@@ -3971,7 +3989,7 @@ class ControlPlane:
         generation: int = 1,
     ) -> SessionCloseReceipt:
         _, actor, client = self._authenticated_client(instance_name, krab_handle)
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -3981,10 +3999,10 @@ class ControlPlane:
             session_id=session_id,
             target_id=session_id,
         )
-        result = client.close_session(
+        result = write.client.close_session(
             project_key, session_id, idempotency_key=idempotency_key
         )
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(intent, session_id=result.session_id)
         return result
 
@@ -4023,7 +4041,7 @@ class ControlPlane:
         generation: int = 1,
     ) -> InboxAck:
         _, actor, client = self._authenticated_client(instance_name, krab_handle)
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -4032,12 +4050,12 @@ class ControlPlane:
             "ack",
             through=through,
         )
-        result = client.ack_inbox(
+        result = write.client.ack_inbox(
             project_key,
             through=through,
             idempotency_key=idempotency_key,
         )
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(intent, through=result.acked_through)
         return result
 
@@ -4071,7 +4089,7 @@ class ControlPlane:
         }
         if schema_contract >= 8:
             request["in_reply_to_item_id"] = in_reply_to_item_id
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -4086,7 +4104,7 @@ class ControlPlane:
             reply_to=in_reply_to_item_id,
             policy=completion_policy,
         )
-        item = client.create_session_item(
+        item = write.client.create_session_item(
             project_key,
             session_id,
             **request,
@@ -4096,7 +4114,7 @@ class ControlPlane:
             expected_item_id=in_reply_to_item_id,
             require_presence=schema_contract >= 8,
         )
-        if intent:
+        if intent := write.operation_id:
             if (
                 item.creator.user_id != actor["krab_user_id"]
                 or item.recipient.handle != recipient_handle
@@ -4157,7 +4175,7 @@ class ControlPlane:
             raise ConflictError(
                 "Krab schema contract 9 is required for atomic claim submission"
             )
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -4172,7 +4190,7 @@ class ControlPlane:
             action="submitted",
             recipient_handle=recipient_handle,
         )
-        result = client.submit_work_claim(
+        result = write.client.submit_work_claim(
             project_key,
             claim_id,
             kind=kind,
@@ -4183,7 +4201,7 @@ class ControlPlane:
             idempotency_key=idempotency_key,
         )
         self._verify_atomic_claim_actor(result, actor["krab_user_id"])
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(
                 intent,
                 item_id=result.notification_item_id,
@@ -4213,7 +4231,7 @@ class ControlPlane:
             raise ConflictError(
                 "Krab schema contract 9 is required for atomic claim review"
             )
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -4227,7 +4245,7 @@ class ControlPlane:
             expected_version=expected_version,
             action=action,
         )
-        result = client.review_work_claim(
+        result = write.client.review_work_claim(
             project_key,
             claim_id,
             kind=kind,
@@ -4238,7 +4256,7 @@ class ControlPlane:
             idempotency_key=idempotency_key,
         )
         self._verify_atomic_claim_actor(result, actor["krab_user_id"])
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(
                 intent,
                 item_id=result.notification_item_id,
@@ -4278,7 +4296,7 @@ class ControlPlane:
         generation: int = 1,
     ) -> SessionItem:
         instance, actor, client = self._authenticated_client(instance_name, krab_handle)
-        intent = self._reserve_krab_write(
+        write = self._prepare_krab_write(
             client,
             actor,
             project_key,
@@ -4290,7 +4308,7 @@ class ControlPlane:
             expected_version=expected_version,
             status=status,
         )
-        item = client.change_session_item_status(
+        item = write.client.change_session_item_status(
             project_key,
             session_id,
             item_id,
@@ -4301,7 +4319,7 @@ class ControlPlane:
         )
         if instance["schema_contract"] >= 8:
             self._require_private_reply_binding(item)
-        if intent:
+        if intent := write.operation_id:
             self.database.finish_krab_operation(
                 intent,
                 item_id=item.item_id,

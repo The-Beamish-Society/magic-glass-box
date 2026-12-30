@@ -4,7 +4,7 @@ import json
 from contextlib import closing
 from dataclasses import replace
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError
 from magic_glass_box.domain import InteractionKind, WorkItemEnvelope, content_sha256
@@ -199,7 +199,22 @@ class RouteTests(TestCase):
             first["id"], response_item_id=late.item_id, expected_version=1
         )
         self.assertEqual(t.database.get_interaction(second["id"])["state"], "open")
-        self.assertEqual(t.database.get_interaction(first["id"])["state"], "answered")
+        answered = t.database.get_interaction(first["id"])
+        self.assertEqual(answered["state"], "answered")
+        self.assertEqual([e["sequence"] for e in answered["events"]], [1, 2])
+        self.assertEqual(answered["events"][-1]["krab_item_id"], late.item_id)
+        with closing(self.db.connect()) as db:
+            original = self.db.get_project(KEY)["id"]
+            (record,) = [
+                r for r in work_records(db, original) if r["kind"] == "interaction"
+            ]
+        self.assertEqual(record["reply_seq"], 10)
+        self.assertEqual(
+            record["reply_to_sha256"], content_sha256(first["request_item_id"])
+        )
+        self.assertEqual(
+            record["response_item_id_sha256"], content_sha256(late.item_id)
+        )
         self.assertEqual(
             t.database.get_run(first["run_id"])["state"], "waiting_for_input"
         )
@@ -298,6 +313,12 @@ class RouteTests(TestCase):
         )
         self.assertEqual(treatment(pin), "archive")
         self.assertNotIn("private-ref", json.dumps(pin))
+        # Once the available observation has been superseded, the original
+        # assignment is still usable on its exact pin, even after restart.
+        self.db.initialize()
+        continuation = self.create()
+        self.assertNotEqual(continuation["id"], run["id"])
+        self.assertEqual({p["claim_version"] for p in self.records("krab_pin")}, {4})
         self.route.claims = [claim(version=6)]
         with self.assertRaises(ConflictError):
             self.create()
@@ -372,6 +393,122 @@ class RouteTests(TestCase):
         ):
             self.assertNotIn(hidden, dump)
 
+    def test_project_role_is_required_before_first_read_and_after_last_page(self):
+        coordinator = self.route.project
+        member = replace(coordinator, role="member")
+        self.route.project = member
+        with self.assertRaises(KrabError):
+            self.observe()
+        self.assertEqual(self.route.reads, [])
+        self.t.client.projects = Mock(side_effect=[(coordinator,), (member,)])
+        with self.assertRaises(KrabError):
+            self.observe()
+        self.assertIn(0, self.route.reads)
+        with closing(self.db.connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM krab_inventories").fetchone()[0], 0
+            )
+
+    def test_shared_capacity_counts_both_claim_lists_including_the_last_page(self):
+        from magic_glass_box import krab_reconciliation as scope
+
+        self.route.claims.append(claim(kind="pull_request", claim_id="clm_" + "a" * 32))
+        with patch.object(scope, "MAX_CLAIMS", 2):
+            self.assertEqual(self.observe()["claims"], 2)
+            self.route.claims.append(
+                claim(kind="pull_request", claim_id="clm_" + "8" * 32)
+            )
+            with self.assertRaisesRegex(KrabError, "exceeds"):
+                self.observe()
+
+    def test_a_slow_reader_cannot_overwrite_the_first_committed_observation(self):
+        def during_read(*args, **kwargs):
+            self.t.client.activity = self.route.activity
+            self.observe()
+            return self.route.activity(*args, **kwargs)
+
+        self.t.client.activity = during_read
+        with self.assertRaises(ConcurrentUpdateError):
+            self.observe()
+        with closing(self.db.connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM krab_inventories").fetchone()[0], 1
+            )
+
+    def test_full_activity_page_requires_one_more_nonblocking_read(self):
+        events = tuple(event(i) for i in range(1, 101))
+
+        def pages(items):
+            cursor = items[-1].event_seq
+            return Mock(
+                side_effect=(
+                    ActivityPage(KEY, 0, cursor, items),
+                    ActivityPage(KEY, cursor, cursor, ()),
+                )
+            )
+
+        self.t.client.activity = pages(events)
+        self.assertEqual(self.observe()["events"], 100)
+        self.assertEqual(
+            self.t.client.activity.call_args_list,
+            [
+                call(KEY, after=0, limit=100, wait=0),
+                call(KEY, after=100, limit=100, wait=0),
+            ],
+        )
+        for bad in (
+            events + (event(101),),
+            (event(7), event(7)),
+            (event(7), event(5)),
+            (event(7, project_key="other"),),
+        ):
+            self.t.client.activity = pages(bad)
+            with self.assertRaises(KrabError):
+                self.observe()
+        with closing(self.db.connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM krab_inventories").fetchone()[0], 1
+            )
+
+    def test_activity_evidence_binds_current_status_and_claim_without_title(self):
+        from magic_glass_box.krab import WorkClaimRef
+
+        def digest(**extra):
+            self.route.events = [event(7, **extra)]
+            self.observe()
+            with closing(self.db.connect()) as db:
+                raw = db.execute(
+                    "SELECT inventory_json FROM krab_inventories "
+                    "ORDER BY sequence DESC LIMIT 1"
+                ).fetchone()[0]
+            return json.loads(raw)["activity_sha256"]
+
+        first = digest()
+        self.assertEqual(first, digest(untrusted_title="someone changed this"))
+        self.assertNotEqual(first, digest(current_status="closed.handled"))
+        self.assertNotEqual(
+            first, digest(work_claim=WorkClaimRef(transport.CLAIM_ID, "issue", "ref"))
+        )
+
+    def test_non_delivery_receipt_does_not_skip_later_delivery_checks(self):
+        from magic_glass_box.krab_reconciliation import reconcile_records
+
+        records = [
+            {"kind": "krab_operation", "operation": "ack", "state": "received"},
+            {
+                "kind": "krab_operation",
+                "operation": "send",
+                "state": "received",
+                "event_seq": 7,
+                "item_id": transport.REQUEST_ITEM_ID,
+                "session_id": transport.SESSION_ID,
+                "actor_id": AGENT.user_id,
+                "recipient_id": HUMAN.user_id,
+            },
+        ]
+        reconcile_records(records, {"claims": {}, "deliveries": {}})
+        self.assertEqual([r["state"] for r in records], ["received", "uncertain"])
+
     def test_identity_scope_cursor_and_changes_between_pages(self):
         old = self.route.project
         for bad in (
@@ -415,15 +552,107 @@ class RouteTests(TestCase):
         self.assertEqual(len(self.records("krab_operation")), 1)
         self.assertEqual(self.db.get_run(r["id"])["state"], "running")
 
+    def test_reassignment_blocks_both_question_and_reminder_on_a_pinned_run(self):
+        from magic_glass_box.domain import RunState
+        from magic_glass_box.krab import WorkClaimRef
+
+        run = self.create()
+        for state in (RunState.PREPARING, RunState.RUNNING):
+            run = self.db.transition_run(
+                run["id"], target=state, expected_version=run["version"]
+            )
+        self.t.client.request_item = replace(
+            self.t.client.request_item,
+            work_claim=WorkClaimRef(transport.CLAIM_ID, "issue", "private-ref"),
+        )
+        self.route.claims = [claim(version=4)]
+        with self.assertRaisesRegex(ConflictError, "assignment changed"):
+            self.t.open_interaction(run)
+        self.assertFalse(self.t.client.create_calls)
+        self.route.claims = [claim()]
+        opened = self.t.open_interaction(run)
+        self.route.claims = [claim(version=4)]
+        with self.assertRaisesRegex(ConflictError, "assignment changed"):
+            self.control.remind_interaction(
+                opened["id"], idempotency_key="mgb.reminder:5678"
+            )
+        self.assertFalse(self.t.client.reminder_calls)
+        self.route.claims = [claim()]
+        self.control.remind_interaction(
+            opened["id"], idempotency_key="mgb.reminder:5678"
+        )
+        self.assertEqual(len(self.t.client.reminder_calls), 1)
+
+    def test_run_and_interaction_are_rechecked_after_the_remote_read(self):
+        from magic_glass_box.domain import RunState
+
+        run = self.t.running_run()
+
+        def cancel():
+            self.db.transition_run(
+                run["id"], target=RunState.CANCELLED, expected_version=run["version"]
+            )
+            return (self.route.project,)
+
+        with (
+            patch.object(self.t.client, "projects", side_effect=cancel),
+            self.assertRaisesRegex(ConcurrentUpdateError, "question run"),
+        ):
+            self.t.open_interaction(run)
+        self.assertFalse(self.t.client.create_calls)
+        opened = self.t.open_interaction(self.t.running_run())
+
+        def answer():
+            self.db.answer_interaction(
+                opened["id"],
+                response_item_id=transport.RESPONSE_ITEM_ID,
+                expected_version=1,
+            )
+            return (self.route.project,)
+
+        with (
+            patch.object(self.t.client, "projects", side_effect=answer),
+            self.assertRaisesRegex(ConflictError, "open interaction"),
+        ):
+            self.control.remind_interaction(
+                opened["id"], idempotency_key="mgb.reminder:5678"
+            )
+        self.assertFalse(self.t.client.reminder_calls)
+        self.assertEqual(len(self.records("krab_operation")), 1)
+
+    def test_coordinator_must_not_attach_a_message_to_inherited_work(self):
+        self.next_scope()
+        for unowned in (claim(), claim(status="available", assignee=None)):
+            self.route.claims = [unowned]
+            with self.assertRaises(ConflictError):
+                self.control.send_krab_item(
+                    instance_name="Local Krab",
+                    project_key=KEY,
+                    krab_handle=AGENT.handle,
+                    session_id=transport.SESSION_ID,
+                    recipient_handle=HUMAN.handle,
+                    title="test",
+                    body="test",
+                    idempotency_key="mgb.send:1234",
+                    generation=2,
+                    claim_id=unowned.claim_id,
+                )
+        self.assertFalse(self.t.client.create_calls)
+        self.assertFalse(self.records("krab_operation"))
+
     def test_question_and_reminder_preserve_only_verified_delivery_metadata(self):
         opened = self.t.open_interaction(self.t.running_run())
         self.control.remind_interaction(
             opened["id"], idempotency_key="mgb.reminder:1234"
         )
+        self.route.events = [event(7), event(9, kind="item.reminded")]
+        self.observe()
         ops = self.records("krab_operation")
         self.assertEqual({o["operation"] for o in ops}, {"question", "reminder"})
         for op in ops:
             self.assertEqual(treatment(op), "archive")
+            self.assertEqual(op["interaction_id"], opened["id"])
+            self.assertEqual(op["run_id"], opened["run_id"])
             self.assertEqual(
                 op["item_id_sha256"], content_sha256(opened["request_item_id"])
             )
@@ -457,6 +686,15 @@ class RouteTests(TestCase):
             self.t.open_interaction(r)
         self.assertFalse(self.db.get_run(r["id"])["interactions"])
         self.assertFalse(self.records("krab_operation"))
+        with closing(self.db.connect()) as db:
+            original = self.db.get_project(KEY)["id"]
+            (intent,) = [
+                row
+                for row in work_records(db, original)
+                if row["kind"] == "krab_operation"
+            ]
+        self.assertEqual(intent["run_id"], r["id"])
+        self.assertEqual(treatment(intent), "settle")
 
     def test_bindings_include_project_id_even_for_claimless_questions(self):
         self.route.project = replace(self.route.project, project_id="prj_" + "d" * 32)
@@ -532,6 +770,25 @@ class RouteTests(TestCase):
         self.assertEqual(len(self.t.client.create_calls), 1)
         (op,) = self.records("krab_operation")
         self.assertEqual(treatment(op), "settle")
+
+    def test_successor_cannot_ack_a_shared_cursor_or_close_a_session(self):
+        self.next_scope()
+        args = dict(
+            instance_name="Local Krab",
+            krab_handle=AGENT.handle,
+            project_key=KEY,
+            idempotency_key="mgb.write:1234",
+            generation=2,
+        )
+        self.t.client.ack_inbox = Mock()
+        self.t.client.close_session = Mock()
+        with self.assertRaisesRegex(ConflictError, "shared Krab"):
+            self.control.ack_krab_inbox(**args, through=7)
+        with self.assertRaisesRegex(ConflictError, "shared Krab"):
+            self.control.close_krab_session(**args, session_id=transport.SESSION_ID)
+        self.t.client.ack_inbox.assert_not_called()
+        self.t.client.close_session.assert_not_called()
+        self.assertFalse(self.records("krab_operation"))
 
     def test_coordinator_writes_cannot_cross_generations_by_default(self):
         self.next_scope()
@@ -947,6 +1204,12 @@ class RouteTests(TestCase):
         ops = self.records("krab_operation")
         self.assertEqual({o["action"] for o in ops}, {"submitted", "approved"})
         self.assertEqual([treatment(o) for o in ops], ["archive", "archive"])
+        self.route.claims = [replace(done, version=7)]
+        self.observe()
+        changed = self.records("krab_operation")
+        self.assertEqual([o["state"] for o in changed], ["uncertain", "uncertain"])
+        self.assertTrue(all(treatment(o) == "settle" for o in changed))
+        self.route.claims = [done]
         self.route.events = self.route.events[1:]
         self.observe()
         self.assertEqual(treatment(self.records("krab_pin")[0]), "settle")
@@ -1052,6 +1315,9 @@ class RouteTests(TestCase):
         self.assertEqual(treatment(self.records("krab_operation")[0]), "settle")
 
     def test_reject_invalid_route_metadata_before_reservation(self):
+        self.db.select_krab_schema_contract(
+            "Local Krab", schema_contract=9, expected_version=1
+        )
         args = dict(
             instance_name="Local Krab",
             project_key=KEY,
@@ -1116,6 +1382,25 @@ class RouteTests(TestCase):
         self.db.select_krab_schema_contract(
             "Local Krab", schema_contract=9, expected_version=1
         )
+        with self.assertRaisesRegex(ValueError, "Krab itm identifier"):
+            self.control.change_krab_item_status(
+                **args,
+                session_id=transport.SESSION_ID,
+                item_id=transport.SESSION_ID,
+                status="closed.handled",
+                expected_version=1,
+                note=None,
+            )
+        with self.assertRaisesRegex(KrabError, "recipient"):
+            self.control.submit_krab_work_claim(
+                **args,
+                session_id=transport.SESSION_ID,
+                claim_id=transport.CLAIM_ID,
+                kind="issue",
+                recipient_handle="invalid handle",
+                expected_version=2,
+                body="private",
+            )
         for through in (-1, False):
             with self.assertRaises(KrabError):
                 self.control.ack_krab_inbox(**args, through=through)
@@ -1144,6 +1429,94 @@ class RouteTests(TestCase):
                 body="private",
             )
         self.assertFalse(self.records("krab_operation"))
+        from magic_glass_box.krab import InboxAck
+
+        self.t.client.ack_inbox = Mock(return_value=InboxAck(KEY, 0, "now"))
+        ack = self.control.ack_krab_inbox(**args, through=0)
+        self.assertEqual(ack.acked_through, 0)
+        self.assertEqual(self.records("krab_operation")[0]["through"], 0)
+
+    def test_real_client_rejects_invalid_payloads_before_recording_uncertainty(self):
+        from magic_glass_box.krab import KrabClient
+
+        connect = Mock(side_effect=AssertionError("unexpected write"))
+        client = KrabClient(
+            "http://127.0.0.1:8765", "fixture", connection_factory=connect
+        )
+        client.whoami = self.t.client.whoami
+        client.projects = self.t.client.projects
+        self.control.client_factory = lambda *_: client
+        args = dict(
+            instance_name="Local Krab",
+            project_key=KEY,
+            krab_handle=AGENT.handle,
+            idempotency_key="mgb.write:1234",
+        )
+        with self.assertRaisesRegex(KrabError, "requires a note"):
+            self.control.change_krab_item_status(
+                **args,
+                session_id=transport.SESSION_ID,
+                item_id=transport.REQUEST_ITEM_ID,
+                status="open.needs_changes",
+                expected_version=1,
+                note=None,
+            )
+        with self.assertRaisesRegex(KrabError, "session participants"):
+            self.control.create_krab_session(
+                **args, label="label", participant_handles=()
+            )
+        for body, reason in [("", "session-item body"), ("\x01" * 16384, "size limit")]:
+            with self.assertRaisesRegex(KrabError, reason):
+                self.control.send_krab_item(
+                    **args,
+                    session_id=transport.SESSION_ID,
+                    recipient_handle=HUMAN.handle,
+                    title="test",
+                    body=body,
+                )
+        connect.assert_not_called()
+        self.assertFalse(self.records("krab_operation"))
+
+        def interruption(*args):
+            (intent,) = self.records("krab_operation")
+            self.assertEqual(treatment(intent), "settle")
+            raise KrabError("no response")
+
+        connect.side_effect = interruption
+        run = self.t.running_run()
+        with self.assertRaisesRegex(KrabError, "no response"):
+            self.t.open_interaction(run, args["idempotency_key"])
+        with self.assertRaisesRegex(ConflictError, "unsettled"):
+            self.t.open_interaction(run)
+        connect.assert_called_once()
+
+    def test_prepared_write_is_single_use_and_does_not_change_shared_client(self):
+        from magic_glass_box.krab import KrabClient
+        from magic_glass_box.krab_reconciliation import PreparedWrite
+
+        connect = Mock(side_effect=KrabError("offline"))
+        client = KrabClient(
+            "http://127.0.0.1:8765", "fixture", connection_factory=connect
+        )
+        reserve = Mock(return_value="reserved")
+        write = PreparedWrite(client, reserve)
+        with self.assertRaisesRegex(ConflictError, "no reservation"):
+            _ = write.operation_id
+        reserve.assert_not_called()
+
+        def ack(transport):
+            transport.ack_inbox(KEY, through=1, idempotency_key="mgb.ack:1234")
+
+        with self.assertRaisesRegex(KrabError, "offline"):
+            ack(write.client)
+        self.assertEqual(write.operation_id, "reserved")
+        with self.assertRaisesRegex(ConflictError, "already reserved"):
+            ack(write.client)
+        connect.assert_called_once()
+        with self.assertRaisesRegex(KrabError, "offline"):
+            ack(client)
+        self.assertEqual(connect.call_count, 2)
+        reserve.assert_called_once()
 
     def test_bad_metadata_does_not_create_an_unsettled_write(self):
         for key in ("short", "k" * 129):
@@ -1241,6 +1614,40 @@ class InventoryRecoveryTests(RecoveryFixture):
                 justification="changed",
                 **self.args,
             )
+
+    def test_freeze_permits_inflight_receipt_and_blocks_new_writes(self):
+        from magic_glass_box.krab import InboxAck
+
+        def operation():
+            with closing(self.db.connect()) as db:
+                (record,) = [
+                    r
+                    for r in work_records(db, self.project["id"])
+                    if r["kind"] == "krab_operation"
+                ]
+            return record
+
+        def freeze_during_write(*args, **kwargs):
+            self.assertEqual(treatment(operation()), "settle")
+            self.freeze(self.preview(work_page="first"))
+            return InboxAck("sample", 7, "now")
+
+        self.client.ack_inbox = Mock(side_effect=freeze_during_write)
+        args = dict(
+            instance_name=self.instance["name"],
+            project_key="sample",
+            krab_handle=AGENT.handle,
+        )
+        self.service.ack_krab_inbox(**args, through=7, idempotency_key="mgb.ack:first")
+        received = operation()
+        self.assertTrue(received["id"].startswith("kro_"))
+        self.assertEqual(treatment(received), "archive")
+        with self.assertRaisesRegex(ConcurrentUpdateError, "frozen"):
+            self.service.ack_krab_inbox(
+                **args, through=8, idempotency_key="mgb.ack:second"
+            )
+        self.client.ack_inbox.assert_called_once()
+        self.assertEqual(operation(), received)
 
     def test_older_freeze_can_receive_inventory_only_through_new_review(self):
         self.freeze(self.preview(work_page="first"))

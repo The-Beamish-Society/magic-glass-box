@@ -561,6 +561,14 @@ class InteractionDatabaseTests(unittest.TestCase):
         )
         self.assertEqual(previous["interactions"][0]["id"], "int_" + f"{172:032x}")
         self.assertEqual(previous["interactions"][-1]["id"], "int_" + f"{235:032x}")
+        self.assertEqual(
+            self.database.list_run_interactions(
+                run["id"],
+                limit=2,
+                before_interaction_id=latest["next_before_interaction_id"],
+            ),
+            previous["interactions"][-2:],
+        )
         self.assertTrue(
             {item["id"] for item in latest["interactions"]}.isdisjoint(
                 item["id"] for item in previous["interactions"]
