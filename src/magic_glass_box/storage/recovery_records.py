@@ -22,8 +22,8 @@ from .krab import latest_inventory
 # provider reservation during a paged review. Omit just their moving
 # deadlines. A takeover changes the version, and reservation release or
 # replacement removes its ID. Never use this inventory to decide expiry.
-_HISTORY = {
-    "krab_operation": """
+_RECENT_KRAB_OUTCOMES = 64
+_KRAB_OPERATIONS = """
         SELECT o.id,o.operation,o.instance_id,o.actor_id,o.session_id,o.target_id,
                o.metadata_json AS request, r.item_id,r.metadata_json AS receipt,
                o.started_at,r.received_at,
@@ -31,7 +31,9 @@ _HISTORY = {
                     ELSE 'received' END AS state
         FROM krab_operations o
         LEFT JOIN krab_receipts r ON r.operation_id=o.id
-        WHERE o.project_id=? ORDER BY o.started_at DESC,o.id""",
+        WHERE o.project_id=?"""
+_HISTORY = {
+    "krab_operation": _KRAB_OPERATIONS + " ORDER BY o.started_at DESC,o.id",
     "krab_reply_hold": """
         SELECT h.item_id AS id,h.interaction_id,h.observed_at,'held' AS state
         FROM krab_reply_holds h
@@ -304,6 +306,19 @@ def _expected(state: dict[str, Any] | None) -> dict[str, Any] | None:
     }
 
 
+def _operation(row: sqlite3.Row) -> dict[str, Any]:
+    data = dict(row)
+    data.update(json.loads(data.pop("request")))
+    data.update(json.loads(data.pop("receipt") or "{}"))
+    if data.get("refused"):
+        data["state"] = "refused"
+    elif data.get("unlinked"):
+        data["state"] = "unlinked"
+    elif "observed_through" in data:
+        data["state"] = "observed"
+    return data
+
+
 def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]]:
     context = db.execute(
         "SELECT id, version, context_json, content_sha256 "
@@ -352,14 +367,7 @@ def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]
         }
     for kind, sql in _HISTORY.items():
         for record in db.execute(sql, (project_id,)):
-            data = dict(record)
-            if kind == "krab_operation":
-                data.update(json.loads(data.pop("request")))
-                data.update(json.loads(data.pop("receipt") or "{}"))
-                if data.get("refused"):
-                    data["state"] = "refused"
-                elif data.get("unlinked"):
-                    data["state"] = "unlinked"
+            data = _operation(record) if kind == "krab_operation" else dict(record)
             yield {"kind": kind, **data}
     for record in db.execute(_LANDED, (project_id,)):
         link = dict(record)
@@ -374,30 +382,24 @@ def _records(db: sqlite3.Connection, project_id: str) -> Iterator[dict[str, Any]
 
 
 def _review_records(
-    rows: Iterator[dict[str, Any]], observed: dict[str, Any] | None
+    rows: Iterator[dict[str, Any]],
 ) -> Iterator[dict[str, Any]]:
     """Bind routine history without expelling open obligations from the review."""
     digest = hashlib.sha256()
     counts: dict[str, int] = {}
     recent = 0
     for row in rows:
-        if row["kind"] != "krab_operation" or not (
-            row["state"] == "refused"
-            or (row["state"] == "received" and not row.get("claim"))
+        if row["kind"] != "krab_operation" or row["state"] not in (
+            "received",
+            "observed",
+            "refused",
         ):
             yield row
             continue
-        if recent < 64:
+        if recent < _RECENT_KRAB_OUTCOMES:
             recent += 1
             yield row
             continue
-        # Even an old receipt must match the observation before it can be
-        # summarized. A missing delivery stays visible for settlement.
-        if observed is not None:
-            reconcile_records([row], observed)
-            if row["state"] == "uncertain":
-                yield row
-                continue
         digest.update(canonical_json(row).encode("utf-8") + b"\n")
         key = row["operation"] + "." + row["state"]
         counts[key] = counts.get(key, 0) + 1
@@ -417,16 +419,26 @@ def work_records(db: sqlite3.Connection, project_id: str) -> list[dict[str, Any]
     records = []
     remaining = MAX_BYTES
     inventory = latest_inventory(db, project_id)
-    observed = json.loads(inventory["inventory_json"]) if inventory else None
-    for record in _review_records(_records(db, project_id), observed):
+    rows = _records(db, project_id)
+    if inventory:
+        # Use the same SQLite snapshot for both streams. A transition may
+        # be much older than the individual receipts retained in the review.
+        changes = db.execute(
+            _KRAB_OPERATIONS + " AND o.operation IN ('submit', 'review')",
+            (project_id,),
+        )
+        rows = reconcile_records(
+            rows,
+            json.loads(inventory["inventory_json"]),
+            (_operation(r) for r in changes),
+        )
+    for record in _review_records(rows):
         remaining -= len(canonical_json(record).encode("utf-8"))
         if len(records) >= MAX_RECORDS:
             raise ConflictError(f"work inventory exceeds {MAX_RECORDS} records")
         if remaining < 0:
             raise ConflictError(f"work inventory exceeds {MAX_BYTES} bytes")
         records.append(record)
-    if observed is not None:
-        reconcile_records(records, observed)
     # Keep exact transport coordinates private. A reviewer can still
     # compare related records without receiving a usable session/item ID.
     for row in records:

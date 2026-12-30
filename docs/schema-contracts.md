@@ -549,9 +549,12 @@ existing claim IDs and recovery decisions in their original scope.
 - `krab_operations` records the scope, route, actor and digest of the
   idempotency key before a managed write. A matching `krab_receipts` row
   records the verified return, including a definite refusal (HTTP status
-  only) or a verified question held without a local interaction. A missing
-  return remains uncertain across restart. An acknowledgement targets the
-  authenticated inbox. A session creation targets a digest of the creator,
+  only) or a verified question held without a local interaction. Missing
+  returns remain uncertain across restart. A later authenticated inbox
+  read can establish an acknowledgement's effect. Its receipt records
+  both `through` and `observed_through` to distinguish this evidence from
+  a returned acknowledgement. An acknowledgement targets the authenticated
+  inbox. A session creation targets a digest of the creator,
   label and participant set. No message text or credential is stored.
 - `krab_interaction_replies` records the response event and its available
   reply binding. `krab_reply_holds` records ambiguous deliveries by

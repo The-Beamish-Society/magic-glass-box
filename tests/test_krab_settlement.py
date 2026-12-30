@@ -181,7 +181,7 @@ class SettlementTests(TestCase):
                 )
             },
         }
-        reconcile_records([row], observed)
+        row = next(reconcile_records([row], observed, [row]))
         self.assertEqual(row["state"], "uncertain")
         self.assertEqual(treatment(row), "settle")
 
@@ -227,6 +227,7 @@ class SettlementTests(TestCase):
 
         for status, code in (
             (408, "timeout"),
+            (429, "unknown"),
             (409, "idempotency_conflict"),
             (400, "http_error"),
             (409, ""),
@@ -394,6 +395,261 @@ class SettlementTests(TestCase):
         self.assertFalse(self.f.records("krab_operation"))
         self.assertFalse(self.db.get_run(run["id"])["interactions"])
 
+    def test_old_run_cannot_even_read_the_successor_project_before_a_question(self):
+        running = self.f.t.running_run()
+        self.f.next_scope()
+        self.client.projects = Mock(side_effect=AssertionError("read successor"))
+        with self.assertRaisesRegex(
+            ConflictError, "Krab run belongs to a different generation"
+        ):
+            self.f.t.open_interaction(running)
+        self.client.projects.assert_not_called()
+        self.assertEqual(self.client.create_calls, [])
+
+    def test_only_a_received_transition_can_become_uncertain_when_a_claim_moves(self):
+        before = asdict(Assignment.from_claim(fixture.claim()))
+        for state, action in (("refused", "archive"), ("unlinked", "hold")):
+            with self.subTest(state=state):
+                row = dict(
+                    kind="krab_operation",
+                    operation="submit",
+                    state=state,
+                    claim=before,
+                    session_id=transport.SESSION_ID,
+                    item_id=transport.REQUEST_ITEM_ID,
+                    event_seq=7,
+                    actor_id=AGENT.user_id,
+                    recipient_id=HUMAN.user_id,
+                )
+                row = next(
+                    reconcile_records([row], {"claims": {}, "deliveries": {}}, [row])
+                )
+                self.assertEqual(row["state"], state)
+                self.assertEqual(treatment(row), action)
+
+    def test_refused_claim_review_is_still_archivable_after_reassignment(self):
+        self.db.select_krab_schema_contract(
+            "Local Krab", schema_contract=9, expected_version=1
+        )
+        self.f.route.claims = [fixture.claim(status="under_review", version=4)]
+        original = self.client.identity
+        self.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
+        self.client.review_work_claim = Mock(
+            side_effect=KrabHTTPError(409, "version_conflict", "stale")
+        )
+        with self.assertRaises(KrabHTTPError):
+            self.control.review_krab_work_claim(
+                **(self.args | {"krab_handle": HUMAN.handle}),
+                claim_id=transport.CLAIM_ID,
+                kind="issue",
+                session_id=transport.SESSION_ID,
+                expected_version=4,
+                body="fixture",
+                action="approved",
+                idempotency_key="mgb.review:stale",
+            )
+        self.client.identity = original
+        self.f.route.claims = [fixture.claim(assignee=HUMAN, version=5)]
+        self.f.observe()
+        (row,) = self.f.records("krab_operation")
+        self.assertEqual((row["state"], treatment(row)), ("refused", "archive"))
+
+    def test_old_claim_reminders_are_summarized_without_dropping_uncertain_work(self):
+        route = self.db.krab_route(KEY)
+        assignment = asdict(Assignment.from_claim(fixture.claim()))
+        data = json.dumps({"claim": assignment, "recipient_id": HUMAN.user_id})
+        total = 4097
+        with closing(self.db.connect()) as db, db:
+            now = self.db.now()
+            db.executemany(
+                "INSERT INTO krab_operations VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (
+                    (
+                        str(i),
+                        route.scope,
+                        route.instance,
+                        AGENT.user_id,
+                        f"{i:064x}",
+                        "reminder",
+                        transport.SESSION_ID,
+                        transport.REQUEST_ITEM_ID,
+                        data,
+                        now,
+                    )
+                    for i in range(1, total + 1)
+                ),
+            )
+            db.executemany(
+                "INSERT INTO krab_receipts VALUES (?,?,?,?)",
+                (
+                    (
+                        str(i),
+                        transport.REQUEST_ITEM_ID,
+                        json.dumps({"event_seq": i}),
+                        now,
+                    )
+                    for i in range(1, total + 1)
+                ),
+            )
+        (summary,) = self.f.records("krab_history")
+        self.assertEqual(summary["counts"], {"reminder.received": total - 64})
+        self.assertEqual(len(self.f.records("krab_operation")), 64)
+        # One missing old event is still a settlement item. Keep the whole
+        # generation's positive evidence on the other side of the limit.
+        from magic_glass_box.krab import ActivityPage, WorkClaimRef
+
+        ref = WorkClaimRef(transport.CLAIM_ID, "issue", "private-ref")
+
+        def activity(key, *, after, limit, wait):
+            page = tuple(
+                fixture.event(i, kind="item.reminded", work_claim=ref)
+                for i in range(
+                    max(2, after + 1), min(max(2, after + 1) + limit, total + 1)
+                )
+            )
+            return ActivityPage(key, after, page[-1].event_seq if page else after, page)
+
+        self.client.activity = activity
+        self.f.observe()
+        (history,) = self.f.records("krab_history")
+        self.assertEqual(history["count"], total - 65)
+        ops = self.f.records("krab_operation")
+        self.assertEqual(len(ops), 65)
+        self.assertEqual(
+            [row["event_seq"] for row in ops if treatment(row) == "settle"], [1]
+        )
+        self.f.route.claims = [fixture.claim(version=99)]
+        self.f.observe()
+        with self.assertRaisesRegex(ConflictError, "work inventory exceeds"):
+            self.f.records("krab_operation")
+
+    def pending_ack(self):
+        self.client.ack_inbox = Mock(side_effect=KrabError("lost"))
+        with self.assertRaises(KrabError):
+            self.control.ack_krab_inbox(
+                **self.args, through=7, idempotency_key="mgb.ack:lost"
+            )
+        (op,) = self.f.records("krab_operation")
+        return op["id"]
+
+    def test_inbox_read_can_confirm_a_cursor_without_replaying_the_request(self):
+        from magic_glass_box.cli import _dispatch, build_parser
+        from magic_glass_box.krab import InboxPage
+
+        op = self.pending_ack()
+        self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 9, False, ()))
+        self.control.krab_inbox(**self.args)
+        self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+        args = build_parser().parse_args(
+            [
+                "krab",
+                "inbox",
+                "Local Krab",
+                KEY,
+                "--as-user",
+                AGENT.handle,
+                "--reconcile-ack",
+                op,
+            ]
+        )
+        self.assertEqual(_dispatch(args, self.control)["acked_through"], 9)
+        self.db.initialize()
+        (row,) = self.f.records("krab_operation")
+        self.assertEqual(
+            (row["state"], row["through"], row["observed_through"]), ("observed", 7, 9)
+        )
+        self.assertEqual(treatment(row), "archive")
+        # A late genuine return agrees with the recorded postcondition.
+        self.db.finish_krab_operation(op, through=7)
+        with self.assertRaises(ConflictError):
+            self.db.finish_krab_operation(op, through=8)
+        with self.assertRaises(ConflictError):
+            self.control.ack_krab_inbox(
+                **self.args, through=7, idempotency_key="mgb.ack:lost"
+            )
+        self.client.ack_inbox.assert_called_once()
+        self.client.ack_inbox = Mock(return_value=InboxAck(KEY, 10, "now"))
+        self.control.ack_krab_inbox(
+            **self.args, through=10, idempotency_key="mgb.ack:next"
+        )
+        self.client.ack_inbox.assert_called_once()
+
+    def test_cursor_needs_own_inbox_exact_route_and_positive_evidence(self):
+        from magic_glass_box.krab import InboxPage
+
+        op = self.pending_ack()
+        self.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
+        high = InboxPage(KEY, 0, 0, 7, False, ())
+        self.client.inbox = Mock(return_value=high)
+        other = self.args | {"krab_handle": HUMAN.handle}
+        with self.assertRaises(ConflictError):
+            self.control.krab_inbox(**other, reconcile_ack=op)
+        self.client.identity = KrabIdentity(AGENT.user_id, AGENT.handle, 1)
+        for page in (
+            replace(high, acked_through=6),
+            replace(high, project_key="other"),
+            replace(high, acked_through=True),
+        ):
+            self.client.inbox.return_value = page
+            with self.assertRaises((KrabError, ConflictError)):
+                self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+        self.client.inbox.return_value = high
+        self.f.route.project = replace(
+            self.f.route.project, project_id="prj_" + "8" * 32
+        )
+        with self.assertRaises(KrabError):
+            self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+        self.client.ack_inbox.assert_called_once()
+
+    def test_an_inbox_cursor_can_only_settle_a_pending_ack(self):
+        from magic_glass_box.krab import InboxPage
+
+        self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 7, False, ()))
+        self.client.change_session_item_status = Mock(side_effect=KrabError("lost"))
+        with self.assertRaises(KrabError):
+            self.status("mgb.status:missing")
+        (status,) = self.f.records("krab_operation")
+        with self.assertRaisesRegex(ConflictError, "no pending acknowledgement"):
+            self.control.krab_inbox(**self.args, reconcile_ack=status["id"])
+        self.client.ack_inbox = Mock(return_value=InboxAck(KEY, 7, "now"))
+        self.control.ack_krab_inbox(
+            **self.args, through=7, idempotency_key="mgb.ack:ok"
+        )
+        (ack,) = [
+            r for r in self.f.records("krab_operation") if r["operation"] == "ack"
+        ]
+        with self.assertRaisesRegex(ConflictError, "no pending acknowledgement"):
+            self.control.krab_inbox(**self.args, reconcile_ack=ack["id"])
+        self.assertEqual(
+            {r["operation"]: r["state"] for r in self.f.records("krab_operation")},
+            {"status": "uncertain", "ack": "received"},
+        )
+
+    def test_cursor_cannot_cross_cutover_during_read(self):
+        from magic_glass_box.krab import InboxPage
+
+        op = self.pending_ack()
+        route = self.db.krab_route(KEY)
+
+        def cutover(*args, **kwargs):
+            self.f.next_scope()
+            return InboxPage(KEY, 0, 0, 7, False, ())
+
+        self.client.inbox = cutover
+        with self.assertRaisesRegex(
+            ConcurrentUpdateError, "Krab project generation changed"
+        ):
+            self.control.krab_inbox(**self.args, reconcile_ack=op)
+        with closing(self.db.connect()) as db:
+            (row,) = [
+                r
+                for r in work_records(db, route.scope)
+                if r["kind"] == "krab_operation"
+            ]
+            self.assertEqual((row["id"], row["state"]), (op, "uncertain"))
+
     def append_acks(self, begin, end):
         route = self.db.krab_route(KEY)
 
@@ -468,7 +724,7 @@ class SettlementTests(TestCase):
 
 
 class ReminderTests(TestCase):
-    def test_an_unconfirmed_reminder_stays_visible_until_its_retry_budget_expires(self):
+    def escalation(self):
         t = supervision.SupervisionDatabaseTests()
         self.addCleanup(t.doCleanups)
         t.setUp()
@@ -476,7 +732,6 @@ class ReminderTests(TestCase):
         claim, due = t.create_claimed_escalation()
         client = transport.FakeInteractionClient()
         fixture.Route(client, project="prj_" + "2" * 32)
-        client.remind_session_item = Mock(side_effect=KrabError("simulated timeout"))
         ctrl = ControlPlane(
             db, credential_resolver=Mock(), client_factory=lambda *a, **kw: client
         )
@@ -489,6 +744,11 @@ class ReminderTests(TestCase):
         )
         self.addCleanup(s.close)
         clock = due.isoformat(timespec="microseconds")
+        return db, client, claim, s, clock
+
+    def test_an_unconfirmed_reminder_stays_visible_until_its_retry_budget_expires(self):
+        db, client, claim, s, clock = self.escalation()
+        client.remind_session_item = Mock(side_effect=KrabError("simulated timeout"))
         for i, state in enumerate(("pending", "pending", "exhausted")):
             with patch.object(db, "now", return_value=clock):
                 if i:
@@ -502,3 +762,75 @@ class ReminderTests(TestCase):
                 )
         self.assertEqual(client.remind_session_item.call_count, 1)
         self.assertEqual(after["last_error_code"], "KrabUnsettledError")
+
+    def test_only_a_proven_capacity_refusal_rotates_the_scheduled_reminder_key(self):
+        from magic_glass_box.krab import SessionItemReminder
+
+        db, client, claim, s, clock = self.escalation()
+
+        def result(key, session, item, **kwargs):
+            return SessionItemReminder(
+                9,
+                key,
+                session,
+                item,
+                db.get_interaction(claim["subject_id"])["recipient"]["krab_user_id"],
+            )
+
+        client.remind_session_item = Mock(
+            side_effect=KrabHTTPError(429, "queue_limit", "full")
+        )
+        with patch.object(db, "now", return_value=clock):
+            s._run_escalation(claim)
+        pending = db.get_supervisor_escalation(claim["id"])
+        self.assertEqual(pending["state"], "pending")
+        db.initialize()
+        client.remind_session_item.side_effect = result
+        with patch.object(db, "now", return_value=pending["available_at"]):
+            retry = db.claim_supervisor_escalation(owner_id="supervisor-one")
+            s._run_escalation(retry)
+        final = db.get_supervisor_escalation(claim["id"])
+        self.assertEqual((final["state"], final["attempt_count"]), ("delivered", 2))
+        self.assertEqual(claim["idempotency_key"], retry["idempotency_key"])
+        self.assertEqual(
+            [
+                c.kwargs["idempotency_key"]
+                for c in client.remind_session_item.call_args_list
+            ],
+            [claim["idempotency_key"], claim["idempotency_key"] + ":2"],
+        )
+        self.assertEqual(final["krab_event_seq"], 9)
+
+    def test_after_a_refusal_then_a_timeout_the_derived_key_is_held(self):
+        db, client, claim, s, clock = self.escalation()
+        client.remind_session_item = Mock(
+            side_effect=[KrabHTTPError(429, "queue_limit", "full"), KrabError("lost")]
+        )
+        original = claim["idempotency_key"]
+        for i in range(3):
+            with patch.object(db, "now", return_value=clock):
+                if i:
+                    claim = db.claim_supervisor_escalation(owner_id="supervisor-one")
+                    self.assertEqual(db.supervisor_reminder_key(claim), original + ":2")
+                s._run_escalation(claim)
+                after = db.get_supervisor_escalation(claim["id"])
+                clock = after["available_at"]
+        self.assertEqual(
+            (after["state"], after["last_error_code"]),
+            ("exhausted", "KrabUnsettledError"),
+        )
+        self.assertEqual(client.remind_session_item.call_count, 2)
+
+    def test_denial_without_capacity_evidence_cannot_rotate_a_reminder_key(self):
+        db, client, claim, s, clock = self.escalation()
+        client.remind_session_item = Mock(
+            side_effect=KrabHTTPError(403, "forbidden", "no")
+        )
+        with patch.object(db, "now", return_value=clock):
+            s._run_escalation(claim)
+        pending = db.get_supervisor_escalation(claim["id"])
+        with patch.object(db, "now", return_value=pending["available_at"]):
+            retry = db.claim_supervisor_escalation(owner_id="supervisor-one")
+            self.assertEqual(retry["idempotency_key"], claim["idempotency_key"])
+            s._run_escalation(retry)
+        client.remind_session_item.assert_called_once()

@@ -168,6 +168,15 @@ def record_receipt(
         (operation_id,),
     ).fetchone()
     if prior:
+        stored = json.loads(prior["metadata_json"])
+        # A matching response can arrive after an operator has already
+        # verified the inbox cursor. Preserve that independent evidence.
+        if (
+            "observed_through" in stored
+            and item_id is None
+            and metadata == {"through": stored["through"]}
+        ):
+            return
         if (item_id, canonical_json(metadata)) != tuple(prior):
             raise ConflictError("Krab replay differs from the recorded receipt")
         return
@@ -274,6 +283,57 @@ class KrabStorage:
             db.commit()
         return result
 
+    def supervisor_reminder_key(self, escalation: Record) -> str:
+        """Keep the escalation identity immutable across scheduled deliveries."""
+        original = key = escalation["idempotency_key"]
+        # Follow only durable capacity refusals, never attempt numbers alone.
+        # An unknown outcome or a lost lease must keep the exact previous key.
+        with self._read_snapshot() as db:
+            for n in range(2, escalation["attempt_count"] + 1):
+                if not db.execute(
+                    "SELECT 1 FROM krab_operations o JOIN krab_receipts r "
+                    "ON r.operation_id=o.id WHERE o.operation='reminder' "
+                    "AND o.key_sha256=? "
+                    "AND json_extract(o.metadata_json,'$.interaction_id')=? "
+                    "AND json_extract(o.metadata_json,'$.run_id')=? "
+                    "AND json_extract(r.metadata_json,'$.refused')=1 "
+                    "AND json_extract(r.metadata_json,'$.http_status')=429",
+                    (
+                        content_sha256(key),
+                        escalation["subject_id"],
+                        escalation["run_id"],
+                    ),
+                ).fetchone():
+                    break
+                key = f"{original}:{n}"
+        return key
+
+    def observe_krab_ack(
+        self, route: Route, actor_id: str, operation_id: str, cursor: int
+    ) -> None:
+        """The authenticated monotonic cursor can prove the requested effect."""
+        with self._connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            check_route(db, route)
+            row = db.execute(
+                "SELECT o.metadata_json FROM krab_operations o LEFT JOIN "
+                "krab_receipts r ON r.operation_id=o.id WHERE o.id=? "
+                "AND o.project_id=? AND o.instance_id=? AND o.actor_id=? "
+                "AND o.operation='ack' AND r.operation_id IS NULL",
+                (operation_id, route.scope, route.instance, actor_id),
+            ).fetchone()
+            if row is None:
+                raise ConflictError("no pending acknowledgement for this Krab inbox")
+            through = json.loads(row["metadata_json"])["through"]
+            if type(cursor) is not int or cursor < through:
+                raise ConflictError(
+                    "Krab inbox cursor has not reached this acknowledgement"
+                )
+            record_receipt(
+                db, operation_id, self.now(), through=through, observed_through=cursor
+            )
+            db.commit()
+
     def begin_krab_operation(
         self,
         route: Route,
@@ -324,6 +384,10 @@ class KrabStorage:
                 if result.get("refused"):
                     raise ConflictError(
                         "Krab refused this key, correct the request and use a new key"
+                    )
+                if "observed_through" in result:
+                    raise ConflictError(
+                        "Krab cursor already verified, key cannot be reused"
                     )
                 if result.get("unlinked"):
                     raise KrabUnsettledError("delivered Krab question is on hold")

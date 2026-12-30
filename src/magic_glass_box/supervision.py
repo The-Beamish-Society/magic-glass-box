@@ -744,9 +744,12 @@ class Supervisor:
                     expected_version=escalation["version"],
                 )
                 return
+            key = escalation["idempotency_key"]
+            if escalation.get("attempt_count", 1) > 1:
+                key = self.database.supervisor_reminder_key(escalation)
             event_seq = self.escalation_transport.remind_interaction(
                 escalation["subject_id"],
-                idempotency_key=escalation["idempotency_key"],
+                idempotency_key=key,
                 timeout=self.escalation_timeout,
             )
             self.database.complete_supervisor_escalation(

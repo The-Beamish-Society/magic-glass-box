@@ -87,6 +87,25 @@ Krab 0.8.1 and later may add bounded `capacity_warnings` to ordinary inbox
 metadata. MGB validates and returns those trusted route-capacity facts without
 persisting private inbox content or treating a warning as workflow authority.
 
+## Verify an inbox acknowledgement
+
+For an uncertain inbox acknowledgement on a registered project, take
+the operation ID from the recovery work review. Use the same account
+in a private terminal. Like every inbox read, this can display private
+content.
+
+```console
+magic-glass-box krab inbox local-krab magic-glass-box \
+  --as-user coordinator --limit 1 --reconcile-ack "$operation_id"
+```
+
+This option records local evidence only when Krab's monotonic cursor
+has reached or passed the requested position. MGB verifies the project
+identity, generation, operation and account. The outcome is `observed`.
+It establishes the cursor position without attributing it to a particular
+request. The original key stays closed. If the cursor is behind, the hold
+remains. Ordinary inbox reads leave the operation untouched.
+
 ## Explicit mutations
 
 Every mutation requires a caller-chosen idempotency key. For a project

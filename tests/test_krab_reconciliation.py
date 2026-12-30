@@ -506,7 +506,7 @@ class RouteTests(TestCase):
                 "recipient_id": HUMAN.user_id,
             },
         ]
-        reconcile_records(records, {"claims": {}, "deliveries": {}})
+        records = list(reconcile_records(records, {"claims": {}, "deliveries": {}}, ()))
         self.assertEqual([r["state"] for r in records], ["received", "uncertain"])
 
     def test_identity_scope_cursor_and_changes_between_pages(self):
@@ -1235,6 +1235,14 @@ class RouteTests(TestCase):
         ops = self.records("krab_operation")
         self.assertEqual({o["action"] for o in ops}, {"submitted", "approved"})
         self.assertEqual([treatment(o) for o in ops], ["archive", "archive"])
+        # The exact claim chain must still explain the pin even when both
+        # transitions are older than the review's individual receipt window.
+        with patch("magic_glass_box.storage.recovery_records._RECENT_KRAB_OUTCOMES", 0):
+            (history,) = self.records("krab_history")
+            self.assertEqual(
+                history["counts"], {"submit.received": 1, "review.received": 1}
+            )
+            self.assertEqual(treatment(self.records("krab_pin")[0]), "archive")
         self.route.claims = [replace(done, version=7)]
         self.observe()
         changed = self.records("krab_operation")

@@ -494,7 +494,8 @@ operation state and the proposed treatment together.
 | Krab explicitly refused a request | Retain the refusal. Once the cause is fixed, use a new key for the corrected request on the unfrozen project. |
 | A verified notification is missing from the observed activity | Recheck the account, route and event. Record a new observation and repeat the review. Only a match on the exact delivery clears this discrepancy. |
 | A delivery arrived after the local transition became impossible | Keep the `unlinked` receipt on hold with its original generation. It cannot start a new interaction. Ambiguous late replies also stay on hold. |
-| A receipt is missing, a legacy claim has no binding or an assignment change cannot be explained | Stop. Collect the original service evidence. Recording another inventory cannot manufacture a receipt or grant ownership. |
+| An inbox acknowledgement has no receipt | Read the [same inbox with the original operation ID](krab-coordinator.md#verify-an-inbox-acknowledgement) using `inbox --reconcile-ack`. An authenticated cursor at or beyond the requested position resolves the effect locally. A lower cursor leaves it blocked. |
+| Another receipt is missing, a legacy claim has no binding or an assignment change cannot be explained | Stop. Collect the original service evidence. Recording another inventory cannot manufacture a receipt or grant ownership. |
 
 Never resend to test whether a request succeeded. A truly unknown outcome
 blocks the affected operation and any future activation. There is no manual
@@ -503,12 +504,13 @@ does not clear the intent. MGB never claims, reassigns or closes another
 participant's work during reconciliation. An offline confirmation cannot
 authorize activation.
 
-The review lists the 64 most recent routine outcomes individually. Older
-refusals and successful operations without a pinned claim share a
-`krab_history` record with counts and a digest. SQLite keeps every original
-row. After an observation, missing deliveries surface individually even
-when old. Claim evidence, unknown effects and holds remain separate and
-can still reach the work review limits.
+The review lists the 64 most recent settled outcomes individually. Older
+ones share a `krab_history` record with counts and a digest. SQLite keeps
+every original row. After an observation, MGB checks each delivery and
+claim transition before grouping older records. Missing events and gaps
+in the chain surface individually even when old. Claim pins, unknown
+effects and holds stay separate and can still reach the work review
+limits. Refresh the work review after recording new evidence.
 
 ### Review and confirm a successor plan
 

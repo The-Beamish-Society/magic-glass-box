@@ -525,6 +525,11 @@ def build_parser() -> argparse.ArgumentParser:
     inbox_cursor.add_argument("--unread", action="store_true")
     inbox.add_argument("--limit", type=int, default=50)
     inbox.add_argument("--wait", type=int, default=0)
+    inbox.add_argument(
+        "--reconcile-ack",
+        metavar="OPERATION_ID",
+        help="verify a pending acknowledgement against the inbox cursor",
+    )
     inbox_ack = krab_commands.add_parser(
         "inbox-ack", help="acknowledge handled inbox events"
     )
@@ -2205,6 +2210,11 @@ def _dispatch(
                     unread=args.unread,
                     limit=args.limit,
                     wait=args.wait,
+                    **(
+                        {"reconcile_ack": args.reconcile_ack}
+                        if args.reconcile_ack is not None
+                        else {}
+                    ),
                 )
             )
         if args.krab_command == "inbox-ack":

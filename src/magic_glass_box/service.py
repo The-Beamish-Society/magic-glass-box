@@ -4042,8 +4042,17 @@ class ControlPlane:
         unread: bool = False,
         limit: int = 50,
         wait: int = 0,
+        reconcile_ack: str | None = None,
     ) -> InboxPage:
-        instance, _, client = self._authenticated_client(instance_name, krab_handle)
+        instance, actor, client = self._authenticated_client(instance_name, krab_handle)
+        route = None
+        if reconcile_ack is not None:
+            route = self.database.krab_route(project_key)
+            if route is None or route.instance != actor["krab_instance_id"]:
+                raise ConflictError(
+                    "Krab inbox requires the registered project instance"
+                )
+            krab_scope.verify_project(client, route)
         page = client.inbox(
             project_key,
             after=after,
@@ -4054,6 +4063,13 @@ class ControlPlane:
         if instance["schema_contract"] >= 8:
             for event in page.events:
                 self._require_private_reply_binding(event)
+        if route is not None:
+            if page.project_key != route.key:
+                raise KrabError("Krab inbox belongs to a different project")
+            krab_scope.verify_project(client, route)
+            self.database.observe_krab_ack(
+                route, actor["krab_user_id"], reconcile_ack, page.acked_through
+            )
         return page
 
     def ack_krab_inbox(

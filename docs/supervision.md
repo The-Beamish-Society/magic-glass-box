@@ -356,8 +356,11 @@ Local conditions become delivered control-room records immediately. Open
 interactions use Imitation Krab's item-reminder endpoint with an empty JSON
 object and a durable idempotency key. Before delivery, Magic Glass Box verifies
 that the interaction is still open. An answer that wins the race causes the
-reminder to be dismissed. If a send times out, later attempts check the
-existing intent and stop before another send. As long as the question stays
+reminder to be dismissed. After a recognized Krab capacity refusal (HTTP 429), the next
+scheduled attempt derives a fresh delivery key. The escalation identity
+and retry budget stay fixed. A timeout or lost lease alone never rotates
+the key. If a send times out, later attempts check the existing intent
+and stop before another send. As long as the question stays
 open, a conflict counts as a failed attempt. After the configured delays the
 escalation stays visible as `exhausted`. Check the question and the
 [Krab recovery record](baseline-observations.md#reconcile-the-shared-krab-project)

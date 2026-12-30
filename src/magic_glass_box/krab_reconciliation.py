@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from typing import Any
@@ -15,6 +15,14 @@ from .storage.errors import ConflictError
 MAX_CLAIMS = 4096
 MAX_PAGES = 64
 PAGE_SIZE = 100
+_CAPACITY_REFUSALS = {
+    "queue_limit",
+    "session_limit",
+    "claim_limit",
+    "event_limit",
+    "rate_limit",
+    "reminder_rate_limit",
+}
 
 
 class PreparedWrite:
@@ -49,8 +57,10 @@ class PreparedWrite:
             # does not rule out an effect. Never store server-provided text.
             if (
                 self._operation_id is not None
-                and exc.status
-                in {400, 401, 403, 404, 405, 409, 412, 413, 415, 422, 429}
+                and (
+                    exc.status in {400, 401, 403, 404, 405, 409, 412, 413, 415, 422}
+                    or (exc.status == 429 and exc.code in _CAPACITY_REFUSALS)
+                )
                 and re.fullmatch("[a-z][a-z0-9_]*", exc.code)
                 and exc.code != "http_error"
                 and "idempoten" not in exc.code
@@ -209,34 +219,39 @@ def delivery_digest(kind, session, item, actor, recipient, claim):
     )
 
 
-def reconcile_records(records: list[dict[str, Any]], observed: dict[str, Any]) -> None:
-    """Compare only locally attributed work. Never adopt a visible third-party claim."""
+def _delivered(row: dict[str, Any], observed: dict[str, Any]) -> bool:
+    operation = row["operation"]
+    if operation in ("session_create", "session_close", "ack"):
+        return True
+    kind = {"reminder": "item.reminded", "status": "status.changed"}.get(
+        operation, "item.created"
+    )
+    claim = row.get("claim")
+    expected = delivery_digest(
+        kind,
+        row["session_id"],
+        row["item_id"],
+        row["actor_id"],
+        row["recipient_id"],
+        claim["claim_id"] if claim else row.get("linked_claim_id"),
+    )
+    return observed["deliveries"].get(str(row["event_seq"])) == expected
+
+
+def reconcile_records(
+    records: Iterable[dict[str, Any]],
+    observed: dict[str, Any],
+    transition_rows: Iterable[dict[str, Any]],
+) -> Iterator[dict[str, Any]]:
+    """Verify every delivery before reducing older receipts to a digest."""
     claims = observed["claims"]
-    # A submitted claim may legitimately have changed disposition since
-    # admission. Follow only version-by-version transitions MGB witnessed.
-    transitions = {}
-    for row in records:
-        if row["kind"] != "krab_operation" or row["state"] != "received":
-            continue
-        operation = row["operation"]
-        if operation in ("session_create", "session_close", "ack"):
-            continue
-        kind = {"reminder": "item.reminded", "status": "status.changed"}.get(
-            operation, "item.created"
-        )
-        claim = row.get("claim")
-        expected = delivery_digest(
-            kind,
-            row["session_id"],
-            row["item_id"],
-            row["actor_id"],
-            row["recipient_id"],
-            claim["claim_id"] if claim else row.get("linked_claim_id"),
-        )
-        if observed["deliveries"].get(str(row["event_seq"])) != expected:
-            row["state"] = "uncertain"
-        elif operation in ("submit", "review"):
-            transitions[Assignment(**claim)] = Assignment(**row["result_claim"])
+    # Build a version chain only from witnessed submissions and reviews.
+    # Ordinary messages and reminders can then be verified one at a time.
+    transitions = {
+        Assignment(**row["claim"]): Assignment(**row["result_claim"])
+        for row in transition_rows
+        if row["state"] == "received" and _delivered(row, observed)
+    }
 
     def matches(claim: Assignment) -> bool:
         while claim in transitions:
@@ -262,10 +277,9 @@ def reconcile_records(records: list[dict[str, Any]], observed: dict[str, Any]) -
                 )
             ):
                 row["state"] = "unresolved"
-        elif (
-            row["kind"] == "krab_operation"
-            and row["state"] == "received"
-            and row.get("claim")
-            and not matches(Assignment(**row["claim"]))
-        ):
-            row["state"] = "uncertain"
+        elif row["kind"] == "krab_operation" and row["state"] == "received":
+            if not _delivered(row, observed) or (
+                row.get("claim") and not matches(Assignment(**row["claim"]))
+            ):
+                row["state"] = "uncertain"
+        yield row
