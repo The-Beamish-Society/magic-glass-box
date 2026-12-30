@@ -550,11 +550,13 @@ class CatalogStorage:
         project_key = validate_project_key(project_key)
         with self._connection() as connection:
             row = connection.execute(
-                "SELECT p.id, p.krab_instance_id, p.krab_project_id, "
+                "SELECT p.public_id AS id, p.id AS scope_id, "
+                "p.scope_generation AS generation, "
+                "p.krab_instance_id, p.krab_project_id, "
                 "p.krab_project_key, p.display_name, p.active, p.created_at, "
                 "p.updated_at, c.id AS context_version_id, "
                 "c.version AS context_version, c.context_json, c.content_sha256 "
-                "FROM projects p JOIN project_context_versions c "
+                "FROM current_projects p JOIN project_context_versions c "
                 "ON c.project_id = p.id "
                 "WHERE p.krab_project_key = ? "
                 "ORDER BY c.version DESC LIMIT 1",
@@ -577,7 +579,7 @@ class CatalogStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 self._active_user(connection, created_by, role="context creator")
                 project = connection.execute(
-                    "SELECT id FROM projects WHERE krab_project_key = ?",
+                    "SELECT id FROM current_projects WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None:

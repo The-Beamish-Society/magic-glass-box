@@ -42,6 +42,7 @@ from magic_glass_box.storage.worker_storage import (
     MAX_POOL_BYTES,
     MAX_POOL_INODES,
 )
+from tests.schema_helpers import LegacyProjectWriter
 
 OWNER_ID = "orchestrator-test-owner"
 IMAGE_ID = "sha256:" + "c" * 64
@@ -2331,7 +2332,7 @@ class AttemptMigrationTests(unittest.TestCase):
                 connection.commit()
             os.chmod(path, 0o600)
 
-            database = Database(path)
+            database = LegacyProjectWriter(path)
             user = database.create_user("operator", "Operator")
             instance = {"id": "ksi_" + "0" * 32}
             with closing(database.connect()) as connection:
@@ -2480,6 +2481,7 @@ class AttemptMigrationTests(unittest.TestCase):
                     )
                 ]
 
+            database = Database(path)
             first = database.initialize()
             second = database.initialize()
 

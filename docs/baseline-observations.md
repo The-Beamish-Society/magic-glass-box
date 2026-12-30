@@ -109,6 +109,15 @@ Use `--revoke` with the current version to withdraw the permission. The
 controller checks the active user and project, and the exact grant version,
 again when recording a decision. Revocation leaves past decisions intact.
 
+A grant or revocation names a project generation as well as a version.
+The original generation is 1. Omitting `--generation` always means 1,
+including on retry. For a successor, inspect the generation with
+`project recovery-authority "$project" --user "$owner"` and pass that
+reviewed number explicitly to `project baseline-authority` or
+`capability bind`. A stale request cannot grant permissions to a new
+generation just because its version has restarted. Confirming a recovery
+plan alone keeps the original generation in place.
+
 Take `sequence` from the newest observation of this source and branch.
 If it is incomplete or belongs to an earlier context, repair the source
 and observe again. An older complete observation cannot replace it.

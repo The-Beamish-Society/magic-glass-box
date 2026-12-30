@@ -30,7 +30,7 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
-from .recovery_freeze import require_unfrozen
+from .recovery_freeze import check_generation, require_unfrozen
 from .workflow_plans import require_candidate_plan, require_workflow_plan
 
 MIN_SERVICE_OPERATION_LEASE_SECONDS = 5
@@ -400,6 +400,7 @@ class ServiceSidecarStorage:
         sidecar_name: str,
         mapping_name: str,
         bound_by: str,
+        generation: int = 1,
     ) -> dict[str, Any]:
         project_key = validate_project_key(project_key)
         capability = core_service_capability(capability_name, capability_version)
@@ -417,13 +418,15 @@ class ServiceSidecarStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 self._active_user(connection, bound_by, role="capability binder")
                 project = connection.execute(
-                    "SELECT id, active FROM projects WHERE krab_project_key = ?",
+                    "SELECT id, active, scope_generation FROM current_projects "
+                    "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None:
                     raise NotFoundError(f"project not found: {project_key}")
                 if not project["active"]:
                     raise ConflictError("project capability is unavailable")
+                check_generation(generation, current=project["scope_generation"])
                 sidecar = connection.execute(
                     "SELECT id, state, spec_json AS sidecar_spec_json, "
                     "content_sha256 AS sidecar_content_sha256 "
@@ -543,17 +546,18 @@ class ServiceSidecarStorage:
             project_id: str | None = None
             if project_key is not None:
                 project = connection.execute(
-                    "SELECT id FROM projects WHERE krab_project_key = ?",
+                    "SELECT id FROM current_projects WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()
                 if project is None:
                     raise NotFoundError(f"project not found: {project_key}")
                 project_id = project["id"]
             rows = connection.execute(
-                "SELECT id FROM project_capability_bindings "
-                "WHERE (? IS NULL OR project_id = ?) "
-                "AND (? = 1 OR state = 'active') "
-                "ORDER BY created_at, id",
+                "SELECT b.id FROM project_capability_bindings b "
+                "JOIN current_projects p ON p.id = b.project_id "
+                "WHERE (? IS NULL OR b.project_id = ?) "
+                "AND (? = 1 OR b.state = 'active') "
+                "ORDER BY b.created_at, b.id",
                 (project_id, project_id, int(include_unbound)),
             ).fetchall()
             return [
@@ -573,7 +577,7 @@ class ServiceSidecarStorage:
             row = connection.execute(
                 "SELECT b.id, p.active AS project_active, "
                 "s.state AS sidecar_state "
-                "FROM projects p LEFT JOIN project_capability_bindings b "
+                "FROM current_projects p LEFT JOIN project_capability_bindings b "
                 "ON b.project_id = p.id AND b.capability_name = ? "
                 "AND b.capability_version = ? AND b.state = 'active' "
                 "LEFT JOIN service_sidecars s ON s.id = b.service_sidecar_id "

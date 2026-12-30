@@ -33,7 +33,7 @@ class BaselineStorage:
             field="default_branch",
             allow_short=True,
         )
-        stream = (project["id"], observer.source_id, ref)
+        stream = (project["scope_id"], observer.source_id, ref)
         latest = (
             "SELECT sequence, facts_json FROM project_observations "
             "WHERE project_id = ? AND source_id = ? AND ref = ? "
@@ -64,7 +64,7 @@ class BaselineStorage:
                 "SELECT c.id FROM project_context_versions c "
                 "JOIN projects p ON p.id = c.project_id "
                 "WHERE p.id = ? AND p.active = 1 ORDER BY c.version DESC LIMIT 1",
-                (project["id"],),
+                (project["scope_id"],),
             ).fetchone()
             tip = connection.execute(latest, stream).fetchone()
             expected_sequence = None if prior is None else prior["sequence"]
@@ -96,6 +96,6 @@ class BaselineStorage:
             rows = connection.execute(
                 "SELECT * FROM project_observations WHERE project_id = ? "
                 "ORDER BY sequence DESC LIMIT ?",
-                (project["id"], limit),
+                (project["scope_id"], limit),
             ).fetchall()
         return [_record(row) for row in rows]

@@ -237,7 +237,7 @@ class RunStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 self._active_user(connection, requested_by, role="run requester")
                 project = connection.execute(
-                    "SELECT id, active, krab_instance_id FROM projects "
+                    "SELECT id, active, krab_instance_id FROM current_projects "
                     "WHERE krab_project_key = ?",
                     (project_key,),
                 ).fetchone()

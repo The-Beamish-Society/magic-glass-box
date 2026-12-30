@@ -2,6 +2,24 @@ from __future__ import annotations
 
 import sqlite3
 
+from magic_glass_box.db import Database
+
+
+class LegacyProjectWriter(Database):
+    """Seed pre-v65 fixtures with the old single-scope project lookup.
+
+    TEMP views belong only to the writer connection. The migration sees the
+    original schema on a fresh connection, without any compatibility objects.
+    """
+
+    def connect(self) -> sqlite3.Connection:
+        connection = super().connect()
+        connection.execute(
+            "CREATE TEMP VIEW current_projects AS "
+            "SELECT *, id AS public_id, 1 AS scope_generation FROM projects"
+        )
+        return connection
+
 
 def downgrade_workflow_policy_activation(connection: sqlite3.Connection) -> None:
     work_planning = connection.execute(

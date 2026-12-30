@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 64
+SCHEMA_VERSION = 65
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8243,7 +8243,65 @@ BEGIN
     SELECT RAISE(ABORT, 'recovery confirmation is immutable');
 END;
 """
-SCHEMA = SCHEMA_V63 + RECOVERY_CONFIRMATION_SCHEMA
+SCHEMA_V64 = SCHEMA_V63 + RECOVERY_CONFIRMATION_SCHEMA
+
+RECOVERY_SCOPE_SCHEMA = """
+-- Work, plans, grants and evidence retain their original project FK.
+-- Public identity and recovery decisions stay with the first generation.
+DROP VIEW IF EXISTS current_projects;
+DROP VIEW frozen_projects;
+CREATE TABLE projects_v65 (
+    id TEXT PRIMARY KEY,
+    krab_instance_id TEXT NOT NULL REFERENCES krab_instances(id) ON DELETE RESTRICT,
+    krab_project_id TEXT NOT NULL,
+    krab_project_key TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    root_id TEXT,
+    scope_generation INTEGER NOT NULL DEFAULT 1,
+    archived_at TEXT,
+    public_id TEXT GENERATED ALWAYS AS (COALESCE(root_id, id)) VIRTUAL,
+    CHECK ((root_id IS NULL AND scope_generation = 1)
+        OR (root_id IS NOT NULL AND root_id <> id AND scope_generation > 1)),
+    CHECK (archived_at IS NULL OR active = 0),
+    UNIQUE (public_id, scope_generation),
+    FOREIGN KEY (root_id, scope_generation)
+        REFERENCES project_generations(project_id, generation)
+) STRICT;
+INSERT INTO projects_v65 (id, krab_instance_id, krab_project_id, krab_project_key,
+                           display_name, active, created_at, updated_at)
+    SELECT id, krab_instance_id, krab_project_id, krab_project_key, display_name,
+           active, created_at, updated_at FROM projects;
+DROP TABLE projects;
+ALTER TABLE projects_v65 RENAME TO projects;
+CREATE UNIQUE INDEX current_project_identity ON projects(public_id)
+    WHERE archived_at IS NULL;
+CREATE UNIQUE INDEX current_project_key ON projects(krab_project_key)
+    WHERE archived_at IS NULL;
+CREATE UNIQUE INDEX current_project_route ON projects(krab_instance_id, krab_project_id)
+    WHERE archived_at IS NULL;
+CREATE VIEW current_projects AS SELECT * FROM projects WHERE archived_at IS NULL;
+
+CREATE TRIGGER project_first_generation AFTER INSERT ON projects
+WHEN NEW.root_id IS NULL
+BEGIN
+    INSERT INTO project_generations (project_id, generation, started_at)
+        VALUES (NEW.id, 1, NEW.created_at);
+END;
+
+-- A new generation cannot lift a freeze on the original scope. Archived
+-- scopes remain ineligible even when the successor has no freeze event.
+CREATE VIEW frozen_projects AS
+    SELECT p.id AS project_id FROM projects p
+    WHERE p.archived_at IS NOT NULL OR (
+        SELECT e.frozen FROM project_recovery_events e
+        WHERE e.project_id = p.public_id AND e.generation = p.scope_generation
+        ORDER BY e.version DESC LIMIT 1
+    ) = 1;
+"""
+SCHEMA = SCHEMA_V64 + RECOVERY_SCOPE_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8308,4 +8366,5 @@ MIGRATIONS = {
     61: PROJECT_RECOVERY_SCHEMA,
     62: RECOVERY_FREEZE_SCHEMA,
     63: RECOVERY_CONFIRMATION_SCHEMA,
+    64: RECOVERY_SCOPE_SCHEMA,
 }

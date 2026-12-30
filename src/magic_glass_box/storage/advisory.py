@@ -150,7 +150,8 @@ class AdvisoryStorage:
                     project = connection.execute(
                         "SELECT project.id, project.active, "
                         "context.id AS context_version_id "
-                        "FROM projects project JOIN project_context_versions context "
+                        "FROM current_projects project "
+                        "JOIN project_context_versions context "
                         "ON context.project_id = project.id "
                         "WHERE project.krab_project_key = ? "
                         "ORDER BY context.version DESC LIMIT 1",

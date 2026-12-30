@@ -31,6 +31,7 @@ from magic_glass_box.work_planning import (
     WorkReadinessAssessment,
 )
 from magic_glass_box.workflows import WorkflowConfigurationSpec
+from tests.schema_helpers import LegacyProjectWriter
 
 
 def readiness_value(*, rationale: str = "The work is sufficiently bounded.") -> dict:
@@ -114,6 +115,7 @@ def build_schema_57_planning_database(
             legacy._initialize_schema(connection)
             if connection.execute("PRAGMA user_version").fetchone()[0] != 57:
                 raise AssertionError("the legacy fixture must start at schema 57")
+        legacy = LegacyProjectWriter(path)
         operator = legacy.create_user("legacy-operator", "Legacy Operator")
         instance = legacy.create_krab_instance("Legacy Krab", "http://127.0.0.1:9765")
 

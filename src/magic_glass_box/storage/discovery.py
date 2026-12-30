@@ -172,7 +172,7 @@ class DiscoveryStorage:
                 else:
                     project = connection.execute(
                         "SELECT p.id, p.active, p.krab_instance_id, "
-                        "context.id AS context_version_id FROM projects p "
+                        "context.id AS context_version_id FROM current_projects p "
                         "JOIN project_context_versions context "
                         "ON context.project_id = p.id "
                         "WHERE p.krab_project_key = ? "
