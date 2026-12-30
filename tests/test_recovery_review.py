@@ -956,16 +956,21 @@ class ReviewBoundsTests(unittest.TestCase):
     def test_published_record_limits_on_the_complete_inventory(self):
         from magic_glass_box.recovery_review import review_page
         from magic_glass_box.storage import recovery_records
+        from magic_glass_box.storage.schema import SCHEMA
 
         rows = [{"kind": "log", "sequence": i + 1} for i in range(4096)]
-        with patch.object(recovery_records, "_records", return_value=rows):
-            self.assertEqual(recovery_records.work_records(None, "project"), rows)
+        with (
+            closing(sqlite3.connect(":memory:")) as db,
+            patch.object(recovery_records, "_records", return_value=rows),
+        ):
+            db.executescript(SCHEMA)
+            self.assertEqual(recovery_records.work_records(db, "project"), rows)
             view = review_page("a" * 64, rows, {}, "first")
             self.assertEqual(len(view["records"]), 64)
             self.assertEqual(view["page"]["count"], 64)
             rows.append({"kind": "log", "sequence": 4097})
             with self.assertRaisesRegex(ConflictError, "inventory.*4096 records"):
-                recovery_records.work_records(None, "project")
+                recovery_records.work_records(db, "project")
 
     def test_published_byte_limits_include_array_delimiters(self):
         from magic_glass_box.recovery_review import review_page

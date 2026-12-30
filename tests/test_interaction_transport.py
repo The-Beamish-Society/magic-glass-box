@@ -27,10 +27,13 @@ from magic_glass_box.domain import (
 from magic_glass_box.krab import (
     KrabError,
     KrabIdentity,
+    KrabProject,
     KrabUserRef,
     SessionItem,
     SessionItemHistoryEvent,
     SessionItemReminder,
+    WorkClaim,
+    WorkClaimPage,
     WorkClaimRef,
 )
 from magic_glass_box.service import AcceptedInteractionResponse, ControlPlane
@@ -112,6 +115,25 @@ class FakeInteractionClient:
             item_id=REQUEST_ITEM_ID,
             recipient_id=REVIEWER_USER_ID,
         )
+
+    def projects(self):
+        return (KrabProject(PROJECT_ID, "box-project", "coordinator", "local", ()),)
+
+    def work_claims(self, key, *, kind):
+        claim = WorkClaim(
+            CLAIM_ID,
+            key,
+            "issue",
+            "owner/repository#42",
+            "claimed",
+            2,
+            0,
+            self.request_item.creator,
+            self.request_item.recipient,
+            "then",
+            "now",
+        )
+        return WorkClaimPage(key, kind, (claim,) if kind == "issue" else ())
 
     def whoami(self) -> KrabIdentity:
         return self.identity
@@ -237,14 +259,16 @@ class InteractionTransportTests(unittest.TestCase):
             run["id"], target=RunState.RUNNING, expected_version=2
         )
 
-    def open_interaction(self, run: dict[str, Any]) -> dict[str, Any]:
+    def open_interaction(
+        self, run: dict[str, Any], key: str = "mgb.request:1234"
+    ) -> dict[str, Any]:
         return self.control.open_interaction(
             run["id"],
             kind=InteractionKind.APPROVAL,
             recipient_krab_handle="reviewer",
             title="Approval needed",
             body="SECRET QUESTION BODY",
-            idempotency_key="mgb.request:1234",
+            idempotency_key=key,
             expected_run_version=run["version"],
         )
 
@@ -445,10 +469,14 @@ class InteractionTransportTests(unittest.TestCase):
                 "interaction request has no event sequence",
             ),
         )
-        for candidate, message in cases:
+        # Each bad receipt leaves that run's dispatch uncertain. Exercise
+        # independent requests instead of replaying a possibly delivered one.
+        for index, (candidate, message) in enumerate(cases):
+            if index:
+                run = self.running_run()
             with self.subTest(message=message), self.assertRaises(KrabError) as caught:
                 self.client.request_item = candidate
-                self.open_interaction(run)
+                self.open_interaction(run, f"mgb.request:case-{index}")
             self.assertEqual(str(caught.exception), message)
             current = self.database.get_run(run["id"])
             self.assertEqual((current["state"], current["version"]), ("running", 3))
@@ -591,7 +619,7 @@ class InteractionTransportTests(unittest.TestCase):
             reply_binding_present=True,
             in_reply_to_item_id=None,
         )
-        opened = self.open_interaction(run)
+        opened = self.open_interaction(self.running_run(), "mgb.request:separate")
         with self.assertRaisesRegex(KrabError, "required reply binding"):
             self.control.accept_interaction_response(
                 opened["id"],
@@ -742,7 +770,7 @@ class InteractionTransportTests(unittest.TestCase):
             work_claim=WorkClaimRef(other_claim, "pull_request", "owner/repository#43"),
         )
         with self.assertRaisesRegex(KrabError, "work-claim link"):
-            self.open_interaction(second_run)
+            self.open_interaction(second_run, "mgb.request:second")
         self.assertEqual(self.database.get_run(second_run["id"])["interactions"], [])
 
     def test_response_preflight_rejects_invalid_stale_and_closed_without_reading(

@@ -62,8 +62,8 @@ eight entries and is bounded to 30 days. Its fields are:
 | Field | Meaning |
 | --- | --- |
 | `auto_execute` | Permit the supervisor to claim a queued run and invoke its pinned runtime. |
-| `retry_backoff_seconds` | Finite delays after dispatcher or reminder failure. One initial attempt plus these delays is allowed. |
-| `interaction_escalation_seconds` | Ages at which an open interaction receives an idempotent Krab reminder. |
+| `retry_backoff_seconds` | Finite delays between attempts to process a failed dispatch or reminder. The schedule allows one initial attempt and one per delay. A delivery hold can prevent another network request. |
+| `interaction_escalation_seconds` | Ages at which an open interaction becomes eligible for a Krab reminder. |
 | `attempt_idle_escalation_seconds` | Ages since the latest owner heartbeat that become control-room escalation records. |
 | `attempt_lease_expired_escalation_seconds` | Ages since lease expiry that become control-room escalation records. |
 | `other_attention_escalation_seconds` | Ages for orphaned active runs, waiting runs without an interaction, and unavailable provider authority. Authority age begins at its first real revocation, expiry, missing/revoked connector, or unsupported historical-direct condition. |
@@ -355,8 +355,18 @@ Each escalation is unique by condition, subject, and configured threshold.
 Local conditions become delivered control-room records immediately. Open
 interactions use Imitation Krab's item-reminder endpoint with an empty JSON
 object and a durable idempotency key. Before delivery, Magic Glass Box verifies
-that the interaction is still open; an answer that wins the race causes the
-reminder to be dismissed. Reminder delivery runs in a separate bounded worker
+that the interaction is still open. An answer that wins the race causes the
+reminder to be dismissed. After a recognized Krab capacity refusal (HTTP 429), the next
+scheduled attempt derives a fresh delivery key. The escalation identity
+and retry budget stay fixed. A timeout or lost lease alone never rotates
+the key. If a send times out, later attempts check the existing intent
+and stop before another send. As long as the question stays
+open, a conflict counts as a failed attempt. After the configured delays the
+escalation stays visible as `exhausted`. Check the question and the
+[Krab recovery record](baseline-observations.md#reconcile-the-shared-krab-project)
+before taking action. Exhaustion never answers the question.
+
+Reminder delivery runs in a separate bounded worker
 pool, carries an explicit HTTP timeout shorter than its renewable claim lease,
 and therefore cannot stall the supervisor's action-discovery loop.
 

@@ -87,10 +87,52 @@ Krab 0.8.1 and later may add bounded `capacity_warnings` to ordinary inbox
 metadata. MGB validates and returns those trusted route-capacity facts without
 persisting private inbox content or treating a warning as workflow authority.
 
+## Verify an inbox acknowledgement
+
+For an uncertain inbox acknowledgement on a registered project, take
+the operation ID from the recovery work review. Use the same account
+in a private terminal. Like every inbox read, this can display private
+content.
+
+```console
+magic-glass-box krab inbox local-krab magic-glass-box \
+  --as-user coordinator --limit 1 --reconcile-ack "$operation_id"
+```
+
+This option records local evidence only when Krab's monotonic cursor
+has reached or passed the requested position. MGB verifies the project
+identity, generation, operation and account. The outcome is `observed`.
+It establishes the cursor position without attributing it to a particular
+request. The original key stays closed. If the cursor is behind, the hold
+remains. Ordinary inbox reads leave the operation untouched.
+
 ## Explicit mutations
 
-Every mutation requires a caller-chosen idempotency key. Repeating a request
-after an ambiguous transport failure must reuse that exact key and payload.
+Every mutation requires a caller-chosen idempotency key. For a project
+registered in MGB, writes target generation 1 unless you pass
+`--generation N`. A freeze blocks new writes. MGB records the intent
+before sending. Use the recorded outcome to choose what to do next.
+
+- After a verified success, only an exact replay with the same key and
+  payload can use the existing receipt.
+- After a definite refusal, such as a stale version or a full queue,
+  address the cause and use a new key. The refusal stays in the audit
+  record. A later refusal cannot replace an earlier success.
+- After a timeout, invalid return, conflicting idempotency key or lost
+  receipt, stop. Both the key and affected operation stay blocked across
+  restarts. Do not switch keys or send a probe. An inbox hold applies to
+  that account. A session creation hold applies to the same creator,
+  label and participant set.
+
+See [Krab recovery](baseline-observations.md#reconcile-the-shared-krab-project).
+
+A successor needs fresh evidence for a claim. The same external reference,
+claim ID or assignee cannot establish ownership. A reply or status change
+needs a delivery in the current scope. Shared inbox acknowledgement and
+session closure remain blocked on successor generations.
+
+The standalone coordinator can still serve projects outside MGB. For
+those projects, retries must reuse the exact key and payload.
 
 ```console
 magic-glass-box krab session-create local-krab magic-glass-box \

@@ -2054,13 +2054,18 @@ class SupervisionDatabaseTests(unittest.TestCase):
             mock.patch.object(
                 self.database,
                 "get_interaction",
-                side_effect=ConflictError("PRIVATE ESCALATION RACE"),
+                # The recheck must see a closed question before attempting
+                # dismissal. A conflict on its own cannot establish that.
+                side_effect=[
+                    ConflictError("PRIVATE ESCALATION RACE"),
+                    {"state": "answered"},
+                ],
             ),
             mock.patch.object(
                 self.database,
                 "dismiss_supervisor_escalation",
                 side_effect=ConcurrentUpdateError("PRIVATE DISMISS RACE"),
-            ),
+            ) as dismiss,
             self.assertLogs("magic_glass_box.supervision", level="WARNING") as logs,
         ):
             supervisor._run_action(action)
@@ -2074,6 +2079,11 @@ class SupervisionDatabaseTests(unittest.TestCase):
         self.assertNotIn("PRIVATE ACTION RACE", rendered)
         self.assertNotIn("PRIVATE ESCALATION RACE", rendered)
         self.assertNotIn("PRIVATE DISMISS RACE", rendered)
+        dismiss.assert_called_once_with(
+            escalation["id"],
+            owner_id=supervisor.supervisor_id,
+            expected_version=escalation["version"],
+        )
 
         coordinator.release.set()
         self.assertTrue(supervisor.drain(timeout=1))

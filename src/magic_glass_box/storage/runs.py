@@ -20,12 +20,14 @@ from ..domain import (
     validate_project_key,
     validate_transition,
 )
+from ..krab_reconciliation import ClaimRead
 from .errors import (
     ConcurrentUpdateError,
     ConflictError,
     NotFoundError,
     StorageError,
 )
+from .krab import pin_claim
 from .recovery_freeze import require_unfrozen
 from .workflow_plans import (
     require_bound_run_plan,
@@ -45,6 +47,7 @@ class RunStorage:
         source_revision: str | None = None,
         krab_session_id: str | None = None,
         krab_claim_id: str | None = None,
+        claim_read: ClaimRead | None = None,
         supervision_policy: SupervisionPolicy | None = None,
         gate_policy_id: str | None = None,
         change_policy_id: str | None = None,
@@ -243,6 +246,8 @@ class RunStorage:
                 ).fetchone()
                 if project is None or not project["active"]:
                     raise NotFoundError(f"active project not found: {project_key}")
+                if claim_read is not None and claim_read.route.scope != project["id"]:
+                    raise ConcurrentUpdateError("Krab project generation changed")
                 workflow = None
                 if workflow_execution_id is not None:
                     workflow = connection.execute(
@@ -878,6 +883,15 @@ class RunStorage:
                     connection, profile_spec
                 )
                 require_unfrozen(connection, project["id"])
+                pin_claim(
+                    connection,
+                    project["id"],
+                    run_id,
+                    krab_claim_id,
+                    profile_version["krab_identity_id"],
+                    claim_read,
+                    predecessor=discovery_execution_id,
+                )
                 connection.execute(
                     "INSERT INTO runs "
                     "(id, project_id, context_version_id, profile_version_id, "
@@ -1817,6 +1831,15 @@ class RunStorage:
                         )
 
                 require_unfrozen(connection, source["project_id"])
+                pin_claim(
+                    connection,
+                    source["project_id"],
+                    replacement_run_id,
+                    source["krab_claim_id"],
+                    profile_identity_id,
+                    None,
+                    predecessor=run_id,
+                )
                 connection.execute(
                     "INSERT INTO runs "
                     "(id, project_id, context_version_id, profile_version_id, "

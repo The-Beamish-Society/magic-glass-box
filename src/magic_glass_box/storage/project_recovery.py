@@ -14,6 +14,7 @@ from ..recovery_review import review_page, settlement_counts
 from . import recovery_confirmation as succession
 from .baseline_admission import _project, comparison_inputs
 from .errors import ConcurrentUpdateError, ConflictError
+from .krab import current_route, inventory_summary, latest_inventory
 from .recovery_freeze import check_generation, current_event, record_event
 from .recovery_records import work_records
 
@@ -289,6 +290,7 @@ class ProjectRecoveryStorage:
         reason: str | None,
         restoration_attempts: str | None,
         work_page: str | None = None,
+        inventory_reader=None,
     ) -> dict[str, Any]:
         validate_cursor(work_page)
         check_generation(generation)
@@ -310,7 +312,9 @@ class ProjectRecoveryStorage:
                 connection, project_id, user_id, generation
             )
             event = current_event(connection, project_id, generation)
+            inventory = latest_inventory(connection, context["project_id"])
             snapshot = {
+                "krab_inventory": inventory_summary(inventory) if inventory else None,
                 "authority": grant,
                 "freeze_version": event["version"],
                 "frozen": event["frozen"],
@@ -333,6 +337,9 @@ class ProjectRecoveryStorage:
 
         with self._read_snapshot() as connection:
             before = inputs(connection)
+            route = current_route(connection, project_key)
+            inventory = latest_inventory(connection, route.scope)
+
         if choices is None and decision_digest is not None and before["frozen"]:
             raise ConflictError("project is already frozen")
         observed = before["observation"]
@@ -405,6 +412,20 @@ class ProjectRecoveryStorage:
                 previous=Revision(**before["prior"]["revision"]),
                 proposed=Revision(**observed["remote"]),
             )
+
+        # A prior offline freeze stays reviewable. Only a new, witnessed
+        # inventory can establish whether the shared route was actually empty.
+        if inventory and work_page is not None:
+            if inventory_reader is None:
+                raise ConflictError("Krab inventory needs an authenticated recheck")
+            actor, fresh = inventory_reader(route, inventory["handle"])
+            if (
+                actor != inventory["actor_id"]
+                or content_sha256(canonical_json(fresh)) != inventory["sha256"]
+            ):
+                raise ConcurrentUpdateError(
+                    "Krab inventory changed, observe and review again"
+                )
 
         # No Git commands inside the write transaction. Serialize the complete
         # authority and inventory recheck with all starts and dispatch decisions.

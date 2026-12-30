@@ -21,6 +21,7 @@ from magic_glass_box.domain import (
 from magic_glass_box.service import ControlPlane
 from tests import test_recovery_freeze as freeze
 from tests import test_recovery_review as review
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_project_recovery import RecoveryFixture
 
 
@@ -491,11 +492,12 @@ class ConfirmationTests(RecoveryFixture):
     def test_upgrade_frozen_v63_without_creating_a_decision(self):
         original = self.freeze()
         with closing(self.db.connect()) as db:
+            drop_krab_recovery(db)
             db.executescript(
                 "DROP TABLE IF EXISTS project_recovery_confirmations; "
                 "PRAGMA user_version=63;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 65)
+        self.assertEqual(self.db.initialize()["schema_version"], 66)
         self.assertEqual(self.status(), original | {"settlement": {}})
         self.confirm(self.plan()["plan_sha256"])
 

@@ -27,6 +27,7 @@ from .domain import (
 from .gates import GateError, GatePolicyManifest
 from .inference import InferenceGrantSpec
 from .krab import KrabClient, KrabError, WorkClaim
+from .krab_reconciliation import Assignment
 from .planning_view import planning_summary
 from .results import ResultError, ResultManifest
 from .storage.workflow_plans import workflow_plan_blocker
@@ -3069,12 +3070,24 @@ class ControlRoom:
                         }
                     )
                     continue
+                verified = self.database.successor_claim_items(project_key)
                 for claim in page.claims:
-                    item = work_item_by_claim.get((project_key, claim.claim_id))
-                    if item is None:
-                        item = work_item_by_reference.get(
-                            (project_key, claim.external_id)
+                    if verified is not None:
+                        work_id = verified.get(Assignment.from_claim(claim))
+                        item = next(
+                            (
+                                row
+                                for row in local["work_items"]
+                                if row["id"] == work_id
+                            ),
+                            None,
                         )
+                    else:
+                        item = work_item_by_claim.get((project_key, claim.claim_id))
+                        if item is None:
+                            item = work_item_by_reference.get(
+                                (project_key, claim.external_id)
+                            )
                     work_claims.append(
                         {
                             **self._claim_metadata(claim),

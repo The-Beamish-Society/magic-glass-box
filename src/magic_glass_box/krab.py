@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 from collections.abc import Callable, Mapping
+from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -929,6 +930,13 @@ class KrabClient:
         self._token = token
         self.timeout = float(timeout)
         self._connection_factory = connection_factory or self._new_connection
+        self._before_write: Callable[[], None] | None = None
+
+    def for_write(self, before_write: Callable[[], None]) -> KrabClient:
+        """Attach a reservation to this request without modifying a shared client."""
+        client = copy(self)
+        client._before_write = before_write
+        return client
 
     @staticmethod
     def _new_connection(
@@ -976,6 +984,8 @@ class KrabClient:
             )
         if idempotency_key is not None:
             headers["Idempotency-Key"] = idempotency_key
+        if method != "GET" and self._before_write is not None:
+            self._before_write()
         deadline = time.monotonic() + self.timeout
         connection = self._connection_factory(self.host, self.port, self.timeout)
         watchdog = threading.Timer(
@@ -1011,12 +1021,14 @@ class KrabClient:
         except KrabError:
             raise
         except (OSError, TimeoutError, http.client.HTTPException) as exc:
-            retry = (
-                "; mutation outcome may be unknown; retry with Idempotency-Key "
-                + idempotency_key
-                if idempotency_key is not None
-                else ""
-            )
+            retry = ""
+            if self._before_write is not None:
+                retry = ". The Krab outcome is unknown. Stop for reconciliation."
+            elif idempotency_key is not None:
+                retry = (
+                    "; mutation outcome may be unknown; retry with Idempotency-Key "
+                    + idempotency_key
+                )
             raise KrabError(f"Krab is unavailable: {exc}{retry}") from None
         finally:
             watchdog.cancel()

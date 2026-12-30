@@ -4442,7 +4442,7 @@ with another project. No milestone depends on outside participation.
 
 ## Milestone 21: project baseline drift awareness
 
-**Delivery snapshot after PR #23 (29 December 2026).** Read the rows in
+**Delivery snapshot after PR #25 (29 December 2026).** Read the rows in
 delivery order. Confirmation leaves a project frozen. Only a separate
 activation can start its successor. The [operator guide](baseline-observations.md)
 describes the commands available in this revision.
@@ -4456,7 +4456,7 @@ describes the commands available in this revision.
 | M21B.2b | [PR #21](https://github.com/The-Beamish-Society/magic-glass-box/pull/21) merged | [Compare the replacement with the work record](baseline-observations.md#compare-replacement-code-with-the-work-record). Preserve uncertainty and closed work. |
 | M21B.2c | [PR #22](https://github.com/The-Beamish-Society/magic-glass-box/pull/22) merged | [Freeze starts and publication](baseline-observations.md#freeze-starts-and-publication), settle active work or explicitly reopen the original generation. |
 | M21B.2d | [PR #23](https://github.com/The-Beamish-Society/magic-glass-box/pull/23) merged | [Confirm the exact successor plan](https://github.com/The-Beamish-Society/magic-glass-box/blob/4d21507bb6eab30c7fe597d3a5c53744a4c1db43/docs/baseline-observations.md#review-and-confirm-a-successor-plan) with justification. The project stays frozen. |
-| M21B.2e | Next after M21B.2d | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
+| M21B.2e | Generation isolation merged in [PR #25](https://github.com/The-Beamish-Society/magic-glass-box/pull/25). This revision adds Krab reconciliation. Activation remains disabled. | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
 | M21C | Planned after M21B.2e | Route admitted changes through planning and dispatch. An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
 | M21D | Planned after M21C | Invalidate affected review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof. |
 
@@ -4486,6 +4486,12 @@ grants, plans, validation, reviews and landing decisions. Route late results
 back to their original generation. Keep the message carrier unchanged.
 
 #### Work on the shared Krab project
+
+[Recovery inventory and reconciliation](baseline-observations.md#reconcile-the-shared-krab-project)
+cover local operation records and an explicit authenticated observation.
+A freeze is local and can be recorded offline. The separate activation
+step must require a positive, freshly rechecked inventory even when
+there are no local claims or operations.
 
 Bind MGB's use of each claim, submission, review and delivery to its
 original project generation and exact Krab identifiers. At freeze,

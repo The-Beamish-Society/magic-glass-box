@@ -50,7 +50,7 @@ class RoadmapTests(unittest.TestCase):
         roadmap = self.guide("roadmap.md")
         self.check_decisions(
             "roadmap.md",
-            "**Delivery snapshot after PR #23 (29 December 2026).** Read the "
+            "**Delivery snapshot after PR #25 (29 December 2026).** Read the "
             "rows in delivery order. Confirmation leaves a project frozen. "
             "Only a separate activation can start its successor.",
         )
@@ -68,7 +68,12 @@ class RoadmapTests(unittest.TestCase):
         ]
         expected.extend(
             [
-                ("M21B.2e", "Next after M21B.2d"),
+                (
+                    "M21B.2e",
+                    f"Generation isolation merged in [PR #25]({REPO}/pull/25). "
+                    "This revision adds Krab reconciliation. "
+                    "Activation remains disabled.",
+                ),
                 ("M21C", "Planned after M21B.2e"),
                 ("M21D", "Planned after M21C"),
             ]
@@ -89,14 +94,17 @@ class RoadmapTests(unittest.TestCase):
         )
         self.check_decisions(
             "workflow-decisions.md",
-            f"Through [PR #23]({REPO}/pull/23), the CLI on main supports "
+            f"Through [PR #25]({REPO}/pull/25), the CLI on main supports "
             "[observation and admission]"
             "(baseline-observations.md#decide-on-a-baseline), "
             "[paged comparisons]"
             "(baseline-observations.md#review-a-comparison-in-pages), "
             "[recovery freezes]"
             "(baseline-observations.md#freeze-starts-and-publication) "
-            "and successor plan confirmation. Activation is planned for M21B.2e.",
+            "and successor plan confirmation. This revision adds a "
+            "[Krab inventory]"
+            "(baseline-observations.md#reconcile-the-shared-krab-project). "
+            "Recording it grants no authority to activate a successor.",
             f"| Confirm a successor plan ([M21B.2d]({REPO}/pull/23)) | The receipt "
             "preserves the evidence and justification. The project stays frozen. "
             "A newer confirmation supersedes the older proposal for activation. |",
@@ -223,6 +231,12 @@ class RoadmapTests(unittest.TestCase):
         self.assertTrue(separator, "missing Krab recovery rule or activation proof")
         self.assertEqual(
             " ".join(rule.split()),
+            "[Recovery inventory and reconciliation]"
+            "(baseline-observations.md#reconcile-the-shared-krab-project) "
+            "cover local operation records and an explicit authenticated observation. "
+            "A freeze is local and can be recorded offline. The separate activation "
+            "step must require a positive, freshly rechecked inventory even when "
+            "there are no local claims or operations. "
             "Bind MGB's use of each claim, submission, review and delivery to its "
             "original project generation and exact Krab identifiers. At freeze, "
             "inventory open operations. For a freeze recorded before MGB tracked "

@@ -360,10 +360,12 @@ project-activity projection.
   same-session routing alone is insufficient to distinguish an answer from
   unrelated conversation.
 
-The Krab POST and the local SQLite transition cannot be one transaction. The
-caller must retain and reuse its stable idempotency key until local correlation
-succeeds. A retry then resolves to the same Krab item rather than sending a
-duplicate private request.
+The Krab POST and the local SQLite transition cannot be one transaction.
+MGB records the intent before the POST. A verified delivery normally commits
+with its local interaction. If a freeze or a concurrent run change wins, MGB
+keeps the verified delivery on hold in the original generation. If the process
+dies before it can save a receipt, the intent stays uncertain. Neither case
+permits a replacement question. See [Krab recovery](baseline-observations.md#reconcile-the-shared-krab-project).
 
 ## Persistence boundary
 

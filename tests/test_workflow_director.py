@@ -76,6 +76,7 @@ from magic_glass_box.workflows import (
     IMPLEMENTATION_TEMPLATE_REVISION,
     WorkflowConfigurationSpec,
 )
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_github_provider import (
     FakeGitHubAPI,
     FakeGitPublisher,
@@ -3693,6 +3694,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             proof, digest = connection.execute(query, (execution_id,)).fetchone()
             self.assertNotIn("plan_binding", json.loads(proof))
             self.assertEqual(content_sha256(proof), digest)
+            drop_krab_recovery(connection)
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "
@@ -6842,6 +6844,7 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         # An unbound historical execution cannot acquire a plan via an owner decision.
         with closing(self.database.connect()) as connection, connection:
+            drop_krab_recovery(connection)
             connection.executescript(
                 "DROP TRIGGER project_first_generation; "
                 "DROP VIEW frozen_projects; "

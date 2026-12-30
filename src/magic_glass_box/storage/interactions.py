@@ -35,6 +35,8 @@ from .errors import (
     NotFoundError,
     StorageError,
 )
+from .krab import record_receipt
+from .recovery_freeze import require_unfrozen
 
 RUN_ID_RE = re.compile(r"^run_[0-9a-f]{32}$")
 PROVIDER_GRANT_ID_RE = re.compile(r"^pgr_[0-9a-f]{32}$")
@@ -53,6 +55,8 @@ class InteractionStorage:
         recipient_krab_identity_id: str,
         request_item_id: str,
         expected_run_version: int,
+        operation_id: str | None = None,
+        event_seq: int | None = None,
     ) -> dict[str, Any]:
         if not isinstance(kind, InteractionKind):
             raise ValidationError("interaction kind is invalid")
@@ -76,7 +80,7 @@ class InteractionStorage:
                 connection.execute("BEGIN IMMEDIATE")
                 run = connection.execute(
                     "SELECT r.state, r.version, r.krab_session_id, "
-                    "p.krab_instance_id FROM runs r "
+                    "p.krab_instance_id, r.project_id FROM runs r "
                     "JOIN projects p ON p.id = r.project_id WHERE r.id = ?",
                     (run_id,),
                 ).fetchone()
@@ -117,6 +121,16 @@ class InteractionStorage:
                         "recipient Krab identity has no active bound local user"
                     )
 
+                require_unfrozen(connection, run["project_id"])
+                if operation_id is not None:
+                    record_receipt(
+                        connection,
+                        operation_id,
+                        now,
+                        item_id=request_item_id,
+                        event_seq=event_seq,
+                        interaction_id=interaction_id,
+                    )
                 connection.execute(
                     "INSERT INTO interactions "
                     "(id, run_id, kind, state, version, "
@@ -180,6 +194,8 @@ class InteractionStorage:
         *,
         response_item_id: str,
         expected_version: int,
+        reply_to: str | None = None,
+        reply_seq: int | None = None,
     ) -> dict[str, Any]:
         response_item_id = validate_krab_id(response_item_id, "itm")
         if (
@@ -196,6 +212,7 @@ class InteractionStorage:
                 interaction = connection.execute(
                     "SELECT i.state, i.version, i.request_item_id, i.run_id, "
                     "r.state AS run_state, r.version AS run_version, "
+                    "p.archived_at,p.scope_generation, "
                     "u.active AS recipient_active, "
                     "EXISTS (SELECT 1 FROM run_attempts ra "
                     "WHERE ra.run_id = r.id "
@@ -204,6 +221,7 @@ class InteractionStorage:
                     "WHERE pr.run_id = r.id AND pr.state = 'active') "
                     "AS active_provider_recovery "
                     "FROM interactions i JOIN runs r ON r.id = i.run_id "
+                    "JOIN projects p ON p.id=r.project_id "
                     "JOIN krab_identities ki "
                     "ON ki.id = i.recipient_krab_identity_id "
                     "JOIN user_krab_bindings ub "
@@ -240,6 +258,20 @@ class InteractionStorage:
                         + interaction["run_state"]
                     )
 
+                archived = interaction["archived_at"] is not None
+                if reply_to != interaction["request_item_id"] and (
+                    archived
+                    or interaction["scope_generation"] > 1
+                    or reply_to is not None
+                ):
+                    connection.execute(
+                        "INSERT OR IGNORE INTO krab_reply_holds VALUES (?,?,?)",
+                        (interaction_id, response_item_id, now),
+                    )
+                    connection.commit()
+                    raise ConflictError(
+                        "uncorrelated Krab reply requires reconciliation"
+                    )
                 changed = connection.execute(
                     "UPDATE interactions SET state = 'answered', "
                     "version = version + 1, response_item_id = ?, updated_at = ?, "
@@ -266,7 +298,12 @@ class InteractionStorage:
                         now,
                     ),
                 )
-                if not interaction["active_attempt"] and waiting:
+                if reply_seq is not None:
+                    connection.execute(
+                        "INSERT INTO krab_interaction_replies VALUES (?,?,?)",
+                        (interaction_id, reply_to, reply_seq),
+                    )
+                if not archived and not interaction["active_attempt"] and waiting:
                     run_changed = connection.execute(
                         "UPDATE runs SET state = 'queued', version = version + 1, "
                         "updated_at = ? WHERE id = ? AND version = ?",

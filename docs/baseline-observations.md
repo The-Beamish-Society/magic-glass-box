@@ -460,6 +460,58 @@ means the inventory exceeded a review limit and all counts are unavailable.
 The freeze version remains available. Even an empty summary cannot
 authorize a successor.
 
+### Reconcile the shared Krab project
+
+A freeze stops new managed Krab writes and preserves earlier requests.
+It cannot stop other participants on the same Krab project. For a fresh
+observation, use an operator with recovery authority and an authenticated
+Krab coordinator or admin on the registered instance.
+
+```console
+magic-glass-box --db "$db" project recovery-krab "$project" \
+  --generation 1 --recorded-by "$reviewer" --krab-handle "$coordinator"
+```
+
+This reads issue and pull request claims before and after reading activity
+to an empty page. It records a local observation only. The limits are
+4,096 claims across both lists and 64 activity pages of up to 100 events,
+including the final empty page. Incomplete reads or conflicting assignments
+fail without replacing the last observation. Krab can change assignments
+without advancing the message cursor.
+
+Check the sequence, digest, actor, claim and event counts and cursor.
+A null `krab_inventory` means no observation, including for an older
+offline freeze. Only a successful observation can establish an empty
+inventory. Restart the work review at `first` after recording one. Work
+pages recheck the observation with the same account. A change requires
+a fresh observation and review, including a new plan digest.
+
+Inspect the work review before proceeding. In particular, check the
+operation state and the proposed treatment together.
+
+| Evidence | Action |
+| --- | --- |
+| Krab explicitly refused a request | Retain the refusal. Once the cause is fixed, use a new key for the corrected request on the unfrozen project. |
+| A verified notification is missing from the observed activity | Recheck the account, route and event. Record a new observation and repeat the review. Only a match on the exact delivery clears this discrepancy. |
+| A delivery arrived after the local transition became impossible | Keep the `unlinked` receipt on hold with its original generation. It cannot start a new interaction. Ambiguous late replies also stay on hold. |
+| An inbox acknowledgement has no receipt | Read the [same inbox with the original operation ID](krab-coordinator.md#verify-an-inbox-acknowledgement) using `inbox --reconcile-ack`. An authenticated cursor at or beyond the requested position resolves the effect locally. A lower cursor leaves it blocked. |
+| Another receipt is missing, a legacy claim has no binding or an assignment change cannot be explained | Stop. Collect the original service evidence. Recording another inventory cannot manufacture a receipt or grant ownership. |
+
+Never resend to test whether a request succeeded. A truly unknown outcome
+blocks the affected operation and any future activation. There is no manual
+release or receipt import in this release. Reopening the original project
+does not clear the intent. MGB never claims, reassigns or closes another
+participant's work during reconciliation. An offline confirmation cannot
+authorize activation.
+
+The review lists the 64 most recent settled outcomes individually. Older
+ones share a `krab_history` record with counts and a digest. SQLite keeps
+every original row. After an observation, MGB checks each delivery and
+claim transition before grouping older records. Missing events and gaps
+in the chain surface individually even when old. Claim pins, unknown
+effects and holds stay separate and can still reach the work review
+limits. Refresh the work review after recording new evidence.
+
 ### Review and confirm a successor plan
 
 **Confirmation records a decision. The original project stays frozen.**
