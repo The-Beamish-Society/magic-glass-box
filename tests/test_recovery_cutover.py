@@ -40,6 +40,8 @@ def interrupt_upgrade():
             def at_statement(sql):
                 if sql.startswith("ALTER TABLE projects_v65") and sys.argv[2] == "drop":
                     os._exit(81)
+                if sql.startswith("PRAGMA user_version =") and sys.argv[2] == "version":
+                    os._exit(83)
 
             connection.set_trace_callback(at_statement)
             Database._execute_statements(connection, script)
@@ -303,11 +305,13 @@ class CutoverTests(RecoveryFixture):
             "--bound-by",
             t.user["handle"],
         ]
-        err = io.StringIO()
-        with redirect_stdout(io.StringIO()), redirect_stderr(err):
-            self.assertNotEqual(cli.main(args), 0)
-        self.assertIn("generation", err.getvalue())
-        self.assertEqual(db.list_project_capability_bindings(), [])
+        for flags in ([], ["--generation", "3"]):
+            with self.subTest(flags=flags):
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    self.assertNotEqual(cli.main([*args, *flags]), 0)
+                self.assertIn("generation", err.getvalue())
+                self.assertEqual(db.list_project_capability_bindings(), [])
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(cli.main([*args, "--generation", "2"]), 0)
@@ -557,6 +561,8 @@ class CutoverTests(RecoveryFixture):
         self.successor_fixture(self.db, "sample")
         with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
             self.db.set_baseline_authority("sample", **args)
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_baseline_authority("sample", **args, generation=3)
         self.assertFalse(self.db.baseline_authority("sample", "operator")["enabled"])
         command = [
             "baseline-authority",
@@ -608,6 +614,8 @@ class CutoverTests(RecoveryFixture):
         self.successor_fixture(self.db, "sample")
         with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
             self.db.set_work_planning_authority(**args)
+        with self.assertRaisesRegex(ConcurrentUpdateError, "generation"):
+            self.db.set_work_planning_authority(**args, generation=3)
         for value in (True, 0, 2.0, 2**63):
             with self.subTest(value=value), self.assertRaises(ValidationError):
                 self.db.set_work_planning_authority(**args, generation=value)
@@ -630,7 +638,11 @@ class CutoverTests(RecoveryFixture):
             )
 
     def test_restart_after_interrupted_project_migration(self):
-        for stage, code, version in (("drop", 81, 64), ("commit", 82, 65)):
+        for stage, code, version in (
+            ("drop", 81, 64),
+            ("version", 83, 64),
+            ("commit", 82, 65),
+        ):
             with self.subTest(stage=stage):
                 old, charter = self.legacy_store(stage + ".db")
                 child = subprocess.run(  # noqa: S603 - fixed local fixture
@@ -654,6 +666,10 @@ class CutoverTests(RecoveryFixture):
                     self.assertEqual(
                         conn.execute("SELECT id FROM projects").fetchall(), [("p",)]
                     )
+                    columns = {
+                        row[1] for row in conn.execute("PRAGMA table_info(projects)")
+                    }
+                    self.assertEqual("scope_generation" in columns, version == 65)
                     self.assertEqual(
                         conn.execute("PRAGMA foreign_key_check").fetchall(), []
                     )
