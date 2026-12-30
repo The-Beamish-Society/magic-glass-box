@@ -294,7 +294,7 @@ class FreezeTests(RecoveryFixture):
                 DROP TABLE IF EXISTS project_recovery_events;
                 PRAGMA user_version=62;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 66)
+        self.assertEqual(self.db.initialize()["schema_version"], 67)
         self.assertEqual(self.db.recovery_authority("sample", "operator"), before)
         self.assertFalse(self.status()["frozen"])
         self.assertEqual(self.freeze(self.review())["authority_version"], 1)

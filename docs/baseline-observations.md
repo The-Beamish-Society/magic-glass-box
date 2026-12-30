@@ -515,7 +515,7 @@ limits. Refresh the work review after recording new evidence.
 ### Review and confirm a successor plan
 
 **Confirmation records a decision. The original project stays frozen.**
-No command here activates a new generation. The original baseline, work,
+During confirmation the original baseline, work,
 permissions and spending records stay in place.
 
 Use the current freeze version from `recovery-status`. Start with
@@ -582,6 +582,72 @@ preflight and receipt to the database. There is no revision count limit or
 automatic pruning. Check the latest receipt before retrying and allow for
 this history when sizing storage and backups.
 
+### Activate a confirmed successor
+
+**Activation retires the original generation.** If you want the original
+project to resume instead, [abandon the freeze](#abandon-recovery-and-reopen-the-original-project).
+Confirmation and activation are separate operator decisions.
+
+Use `project recovery-status` to inspect `last_confirmation`. Check the
+freeze version, confirmation sequence, justification and plan digest.
+Use the same absolute Git source as the confirmed observation. A plan
+confirmed offline without a Krab inventory needs a new
+[observation](#reconcile-the-shared-krab-project), review and confirmation.
+Even a project with no local claims needs a verified inventory.
+
+The activating operator may be the reviewer or another authorized user.
+Read that operator's recovery grant for this generation. Pass its `version`
+as `--authority-version`. Pass the freeze version as `--expected-version`.
+
+```sh
+magic-glass-box --db "$db" project recovery-authority "$project" --user "$operator"
+magic-glass-box --db "$db" project recovery-activate "$project" \
+  --generation 1 --recorded-by "$operator" --authority-version "$grant_version" \
+  --expected-version "$freeze_version" --confirmation "$confirmation_sequence" \
+  --plan-sha256 "$plan_sha256" --source "$absolute_bare_repository"
+```
+
+The controller rechecks both grants, the latest confirmation, the exact
+replacement branch and revision, the evidence gap, the complete work
+review and the same Krab account's assignments and activity. If the old
+history is back, use ordinary admission after abandoning the freeze.
+If the inventory or work changed, inspect and settle the differences and
+confirm a fresh plan. A timeout without positive evidence can block
+activation indefinitely. Never resend a request to test its outcome.
+
+Git and Krab have independent histories. These reads cannot lock either
+service. MGB compares the local state again under the database writer
+lock, then commits the archive, successor and receipt together. A later
+change outside MGB remains subject to ordinary checks at its next use.
+
+**After a lost response**, repeat the exact command as the same active
+user. If it committed, MGB returns the original receipt even if the Git
+source or Krab is now unavailable. Otherwise it repeats all checks before
+writing. A different request for an archived generation is refused.
+
+The project key and Krab route stay the same. Check `successor_generation`,
+`baseline` and the links in `knowledge` and `proposals`. Only the selected
+active threads become fresh work items with empty threads. References
+retain their original IDs and content digests. Treat their text as untrusted.
+Closed work stays closed. Existing spending counts against the same project
+ceiling. No old queue entry, permission, validation or approval starts work
+on the successor. Issue new grants for the new generation and plan again.
+
+### Inspect a recovery archive
+
+Use a recovery grant on the **current** generation. For this read,
+`--generation` names the **archived** generation. Start with page 1.
+
+```sh
+magic-glass-box --db "$db" project recovery-archive "$project" \
+  --generation 1 --recorded-by "$operator" --page 1
+```
+
+Follow `page.count`. The command shows the activation, confirmation
+and one page of the evidence as reviewed. It preserves the original
+disposition of holds. Consult the original run or interaction ID for
+later events. A late answer cannot release work on the successor.
+
 ### Abandon recovery and reopen the original project
 
 If staying on the old project, first check outstanding effects and whether
@@ -599,8 +665,8 @@ This reopens the original generation. Its existing policies can resume
 eligible work immediately. The command itself sends no requests and
 does not resolve any uncertain effects. Revoking a grant or restarting
 the controller never releases a freeze. An earlier review cannot be reused
-after a freeze and release. No command here archives the project, transfers
-work, resets spending or activates a successor.
+after a freeze and release. Abandoning a freeze preserves the original
+generation and all spending. It cannot undo an activation.
 
 ## Interpret the comparison
 

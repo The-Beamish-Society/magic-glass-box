@@ -186,6 +186,12 @@ def _pages(records: list[Record]) -> list[list[Record]]:
     return pages
 
 
+def review_cursor(digest: str, number: int) -> str:
+    if number == 1:
+        return "first"
+    return content_sha256(f"recovery-page-v1:{digest}:{number}")
+
+
 def review_page(
     preflight_sha256: str,
     records: list[Record],
@@ -229,13 +235,10 @@ def review_page(
     reviewed = {"reconciliation_v1": summary, "pages": pages}
     digest = content_sha256(canonical_json(reviewed))
 
-    def token(number: int) -> str:
-        return content_sha256(f"recovery-page-v1:{digest}:{number}")
-
     number = 1
     if cursor != "first":
         for number in range(2, len(pages) + 1):
-            if token(number) == cursor:
+            if review_cursor(digest, number) == cursor:
                 break
         else:
             raise ConcurrentUpdateError("work review changed, restart at first")
@@ -245,7 +248,7 @@ def review_page(
         "page": {
             "number": number,
             "count": len(pages),
-            "next": None if final else token(number + 1),
+            "next": None if final else review_cursor(digest, number + 1),
         },
     }
     if final:

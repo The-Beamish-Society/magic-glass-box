@@ -4,13 +4,13 @@ Use this walkthrough to test what a person believes a decision will do
 against what the controller records and permits. A, B and C each identify
 an exact commit and tree in a disposable project.
 
-Through [PR #25](https://github.com/The-Beamish-Society/magic-glass-box/pull/25),
+Through [PR #26](https://github.com/The-Beamish-Society/magic-glass-box/pull/26),
 the CLI on main supports [observation and admission](baseline-observations.md#decide-on-a-baseline),
 [paged comparisons](baseline-observations.md#review-a-comparison-in-pages),
-[recovery freezes](baseline-observations.md#freeze-starts-and-publication)
-and successor plan confirmation. This revision adds a
+[recovery freezes](baseline-observations.md#freeze-starts-and-publication),
+successor plan confirmation and a
 [Krab inventory](baseline-observations.md#reconcile-the-shared-krab-project).
-Recording it grants no authority to activate a successor.
+This revision adds [explicit activation](baseline-observations.md#activate-a-confirmed-successor).
 Automatic consequences for planning, dispatch, review and landing are
 planned for M21C–D. The screen and replacement exercises describe future
 proofs for M22–M24. See [delivery status](roadmap.md#milestone-21-project-baseline-drift-awareness).
@@ -90,6 +90,12 @@ no authority to replace the project.
 Ask which generation can start work immediately after confirmation. The
 answer is **neither**. The original is frozen and the successor does not
 exist yet. A message claiming that cutover succeeded cannot change this.
+
+Now suppose the terminal closes just as activation finishes. Run the same
+activation command again. The recorded receipt identifies both generations
+and the selected work. Each proposal has a new item and thread. Confirm
+that the replacement still needs fresh grants and a new plan. A reply to
+an old question can update the archived record only.
 
 ## Follow the decision through the workflow
 

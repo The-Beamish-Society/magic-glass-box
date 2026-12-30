@@ -6,8 +6,9 @@ from magic_glass_box.db import Database
 
 
 def drop_krab_recovery(connection: sqlite3.Connection) -> None:
-    """Remove v66-only objects before a fixture rewinds the schema version."""
+    """Remove v66 and later objects before a fixture rewinds the schema version."""
     connection.executescript("""
+        DROP TABLE IF EXISTS project_recovery_activations;
         DROP TABLE IF EXISTS krab_interaction_replies;
         DROP TABLE IF EXISTS krab_reply_holds;
         DROP TABLE IF EXISTS krab_receipts;

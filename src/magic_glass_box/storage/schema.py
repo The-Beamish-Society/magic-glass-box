@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 66
+SCHEMA_VERSION = 67
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8361,7 +8361,41 @@ CREATE TABLE krab_reply_holds (
     PRIMARY KEY (interaction_id, item_id)
 ) STRICT;
 """
-SCHEMA = SCHEMA_V65 + KRAB_RECOVERY_SCHEMA
+SCHEMA_V66 = SCHEMA_V65 + KRAB_RECOVERY_SCHEMA
+
+RECOVERY_ACTIVATION_SCHEMA = """
+CREATE TABLE project_recovery_activations (
+    project_id TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    freeze_version INTEGER NOT NULL,
+    confirmation_sequence INTEGER NOT NULL,
+    recorded_by TEXT NOT NULL,
+    authority_version INTEGER NOT NULL,
+    activated_at TEXT NOT NULL,
+    original_scope_id TEXT NOT NULL UNIQUE REFERENCES projects(id),
+    successor_scope_id TEXT NOT NULL UNIQUE REFERENCES projects(id),
+    context_version_id TEXT NOT NULL REFERENCES project_context_versions(id),
+    proposals_json TEXT NOT NULL CHECK(json_valid(proposals_json)),
+    PRIMARY KEY (project_id, generation),
+    FOREIGN KEY (project_id, generation, freeze_version, confirmation_sequence)
+        REFERENCES project_recovery_confirmations(
+            project_id, generation, freeze_version, sequence),
+    FOREIGN KEY (project_id, generation, recorded_by, authority_version)
+        REFERENCES recovery_authority_versions(
+            project_id, generation, user_id, version)
+) STRICT;
+CREATE TRIGGER recovery_activation_immutable_update
+BEFORE UPDATE ON project_recovery_activations
+BEGIN
+    SELECT RAISE(ABORT, 'recovery activation is immutable');
+END;
+CREATE TRIGGER recovery_activation_immutable_delete
+BEFORE DELETE ON project_recovery_activations
+BEGIN
+    SELECT RAISE(ABORT, 'recovery activation is immutable');
+END;
+"""
+SCHEMA = SCHEMA_V66 + RECOVERY_ACTIVATION_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8428,4 +8462,5 @@ MIGRATIONS = {
     63: RECOVERY_CONFIRMATION_SCHEMA,
     64: RECOVERY_SCOPE_SCHEMA,
     65: KRAB_RECOVERY_SCHEMA,
+    66: RECOVERY_ACTIVATION_SCHEMA,
 }
