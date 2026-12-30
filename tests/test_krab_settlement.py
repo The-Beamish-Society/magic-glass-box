@@ -306,6 +306,19 @@ class SettlementTests(TestCase):
         with closing(self.db.connect()) as db:
             self.assertNotIn("private first", "".join(db.iterdump()))
         self.assertEqual(self.client.create_session.call_count, 2)
+        self.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
+        expected = replace(result, created_by_id=HUMAN.user_id)
+        self.client.create_session = Mock(return_value=expected)
+        self.assertEqual(
+            self.control.create_krab_session(
+                **(self.args | {"krab_handle": HUMAN.handle}),
+                label="private first",
+                participant_handles=(AGENT.handle, HUMAN.handle),
+                idempotency_key="mgb.session:other-creator",
+            ),
+            expected,
+        )
+        self.client.create_session.assert_called_once()
 
     def test_unknown_ack_is_scoped_to_the_authenticated_inbox(self):
         self.client.ack_inbox = Mock(
@@ -392,6 +405,9 @@ class SettlementTests(TestCase):
         self.assertEqual(delivery["state"], "unlinked")
         self.assertEqual(delivery["event_seq"], 7)
         self.assertEqual(treatment(delivery), "hold")
+        from magic_glass_box.recovery_review import settlement_counts
+
+        self.assertEqual(settlement_counts([delivery]), {"krab_reconciliation": 1})
         self.assertFalse(self.f.records("krab_operation"))
         self.assertFalse(self.db.get_run(run["id"])["interactions"])
 
