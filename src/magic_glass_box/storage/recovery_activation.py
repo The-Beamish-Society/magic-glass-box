@@ -150,7 +150,8 @@ class Activation:
         if row is None:
             raise ConcurrentUpdateError("need the exact recovery confirmation")
         preview = json.loads(row["preview_json"])
-        if preview["krab_inventory"] is None:
+        # Confirmations made before schema 66 omit the inventory entirely.
+        if preview.get("krab_inventory") is None:
             raise ConflictError(
                 "record a Krab inventory and confirm a new plan before activation"
             )

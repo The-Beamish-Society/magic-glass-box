@@ -5,17 +5,20 @@ from __future__ import annotations
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, redirect_stderr
+from io import StringIO
 from threading import Barrier
 from unittest.mock import Mock, patch
 
-from magic_glass_box.cli import _dispatch, build_parser
+from magic_glass_box.cli import _dispatch, build_parser, main
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError, Database
-from magic_glass_box.domain import ValidationError
+from magic_glass_box.domain import ValidationError, canonical_json
 from magic_glass_box.service import ControlPlane
+from magic_glass_box.storage import project_recovery
 from tests import test_krab_reconciliation as krab
 from tests import test_recovery_freeze as freeze
 from tests import test_recovery_review as review
+from tests.schema_helpers import drop_krab_recovery
 from tests.test_interaction_transport import FakeInteractionClient
 from tests.test_krab_reconciliation import InventoryRecoveryFixture, claim
 from tests.test_project_recovery import RecoveryFixture
@@ -81,6 +84,8 @@ class ActivationTests(InventoryRecoveryFixture):
             (new["id"], new["generation"], new["active"]), (old["id"], 2, 1)
         )
         self.assertNotEqual(new["scope_id"], old["scope_id"])
+        self.assertTrue(new["scope_id"].startswith("boxp_"))
+        self.assertTrue(new["context_version_id"].startswith("ctx_"))
         self.assertEqual(new["context"], old["context"])
         self.assertNotEqual(new["context_version_id"], old["context_version_id"])
         self.assertEqual(new["krab_project_id"], old["krab_project_id"])
@@ -101,10 +106,17 @@ class ActivationTests(InventoryRecoveryFixture):
         self.assertEqual(self.db.baseline_anchor(old["scope_id"]), self.first["remote"])
         state = self.db.project_baseline("sample")
         self.assertEqual(state["decisions"], [])
-        self.assertEqual(state["admitted"]["decision"], "recover")
+        admitted = state["admitted"]
+        self.assertEqual(admitted["decision"], "recover")
+        self.assertIsNone(admitted["sequence"])
+        self.assertEqual(admitted["activation"], result)
+        self.assertEqual(admitted["project_id"], new["scope_id"])
+        self.assertEqual(admitted["preview"]["proposed"], self.current["remote"])
         self.assertEqual(
-            state["admitted"]["preview"]["proposed"], self.current["remote"]
+            admitted["preview"]["observation"]["project_id"], old["scope_id"]
         )
+        baseline = build_parser().parse_args(["project", "baseline", "sample"])
+        self.assertEqual(_dispatch(baseline, self.service), state)
         with self.db._read_snapshot() as db:
             self.assertEqual(
                 db.execute("SELECT project_id FROM frozen_projects").fetchone()[0],
@@ -155,6 +167,9 @@ class ActivationTests(InventoryRecoveryFixture):
         self.assertEqual(link["thread_id"], thread)
         self.assertEqual(link["work_item_id"], original["id"])
         self.assertEqual(link["work_item_version_id"], original["work_item_version_id"])
+        self.assertTrue(link["new_work_item_id"].startswith("wki_"))
+        self.assertTrue(link["new_work_item_version_id"].startswith("wiv_"))
+        self.assertTrue(link["new_thread_id"].startswith("wth_"))
         fresh = self.db.get_work_item(link["new_work_item_id"])
         self.assertEqual(fresh["work_thread"]["thread_id"], link["new_thread_id"])
         self.assertEqual(
@@ -262,6 +277,18 @@ class ActivationTests(InventoryRecoveryFixture):
             self.activate()
         self.assert_original(frozen=False)
 
+    def test_deactivating_the_operator_blocks_even_an_exact_receipt_retry(self):
+        self.prepare()
+        receipt = self.activate()
+        self.assertEqual(self.activate(), receipt)
+        with closing(self.db.connect()) as db:
+            db.execute("UPDATE users SET active=0 WHERE id=?", (self.user,))
+            db.commit()
+        before = review.dump(self.db)
+        with self.assertRaisesRegex(ConflictError, "inactive"):
+            self.activate()
+        self.assertEqual(review.dump(self.db), before)
+
     def test_retry_after_restart_uses_exact_receipt_without_reading_remote_state(self):
         self.prepare()
         receipt = self.activate()
@@ -276,6 +303,7 @@ class ActivationTests(InventoryRecoveryFixture):
         for bad in (
             dict(source=self.root / "unavailable"),
             dict(authority_version=2),
+            dict(authority_version=2**63 - 1),
             dict(expected_version=3),
             dict(confirmation=2),
             dict(plan_sha256="b" * 64),
@@ -347,6 +375,69 @@ class ActivationTests(InventoryRecoveryFixture):
                 1,
             )
 
+    def test_confirmation_from_before_krab_inventory_needs_a_new_review(self):
+        # Before v66, offline previews omitted the field entirely. Recreate
+        # that shape at serialization time, including the signed-off digest.
+        def legacy_preview(value):
+            if isinstance(value, dict) and "krab_inventory" in value:
+                value = value.copy()
+                self.assertIsNone(value.pop("krab_inventory"))
+            return canonical_json(value)
+
+        with patch.object(project_recovery, "canonical_json", legacy_preview):
+            self.prepare(inventory=False)
+        with closing(self.db.connect()) as db:
+            preview = db.execute(
+                "SELECT preview_json FROM project_recovery_confirmations"
+            ).fetchone()[0]
+            self.assertNotIn("krab_inventory", json.loads(preview))
+            drop_krab_recovery(db)
+            db.execute("PRAGMA user_version=65")
+
+        self.db.initialize()
+        before = review.dump(self.db)
+        with redirect_stderr(StringIO()) as errors:
+            rc = main(
+                [
+                    "--db",
+                    str(self.db.path),
+                    "project",
+                    "recovery-activate",
+                    "sample",
+                    "--recorded-by",
+                    "operator",
+                    "--generation",
+                    "1",
+                    "--authority-version",
+                    "1",
+                    "--expected-version",
+                    "1",
+                    "--confirmation",
+                    "1",
+                    "--plan-sha256",
+                    self.request["plan_sha256"],
+                    "--source",
+                    str(self.source),
+                ]
+            )
+        self.assertEqual(rc, 2)
+        self.assertEqual(
+            json.loads(errors.getvalue())["error"],
+            {
+                "type": "ConflictError",
+                "message": (
+                    "record a Krab inventory and confirm a new plan before activation"
+                ),
+            },
+        )
+        self.assertEqual(review.dump(self.db), before)
+        self.assert_original()
+        self.capture()
+        with self.assertRaisesRegex(ConflictError, "Krab inventory"):
+            self.activate()
+        self.confirm()
+        self.assertEqual(self.activate()["confirmation_sequence"], 2)
+
     def test_upgrade_preserves_confirmation_without_starting_a_generation(self):
         self.prepare()
         with closing(self.db.connect()) as db, db:
@@ -361,6 +452,25 @@ class ActivationTests(InventoryRecoveryFixture):
         self,
     ):
         self.prepare()
+        self.db.abandon_project_recovery(
+            "sample",
+            generation=1,
+            recorded_by="operator",
+            expected_version=1,
+            reason="Reconsider the replacement",
+        )
+        self.freeze(self.preview(work_page="first"))
+        with self.assertRaisesRegex(ConcurrentUpdateError, "latest confirmation"):
+            self.activate()
+        self.assert_original()
+
+        # Distinct pins make swapped options visible in a real CLI round trip.
+        for version in range(1, 5):
+            self.grant(enabled=version % 2 == 0, version=version)
+        self.options["expected_version"] = 3
+        self.confirm()
+        self.confirm()
+        self.request.update(expected_version=3, authority_version=5)
         parser = build_parser()
         activate = parser.parse_args(
             [
@@ -372,11 +482,11 @@ class ActivationTests(InventoryRecoveryFixture):
                 "--generation",
                 "1",
                 "--authority-version",
-                "1",
+                "5",
                 "--expected-version",
-                "1",
+                "3",
                 "--confirmation",
-                "1",
+                "2",
                 "--plan-sha256",
                 self.request["plan_sha256"],
                 "--source",
@@ -385,6 +495,10 @@ class ActivationTests(InventoryRecoveryFixture):
         )
         receipt = _dispatch(activate, self.service)
         self.assertEqual(receipt, self.activate())
+        self.assertEqual(receipt["generation"], 1)
+        self.assertEqual(receipt["authority_version"], 5)
+        self.assertEqual(receipt["freeze_version"], 3)
+        self.assertEqual(receipt["confirmation_sequence"], 2)
 
         def archive(page):
             args = parser.parse_args(
@@ -411,8 +525,12 @@ class ActivationTests(InventoryRecoveryFixture):
         self.assertEqual(info["records"], self.plan["review"]["records"])
         self.assertEqual(info["page"], {"number": 1, "count": 1})
         self.assertNotIn("evidence_json", json.dumps(info))
-        with self.assertRaises(ConflictError):
-            archive(2)
+        for missing in (2, 2**63 - 1):
+            with (
+                self.subTest(page=missing),
+                self.assertRaisesRegex(ConflictError, "no such archive page"),
+            ):
+                archive(missing)
 
     def test_current_actor_must_have_its_own_unchanged_grant(self):
         self.db.create_user("second", "Second")
@@ -450,6 +568,41 @@ class ActivationTests(InventoryRecoveryFixture):
         ):
             self.activate()
         self.assert_original()
+
+    def test_no_writer_can_enter_between_final_review_and_archive(self):
+        self.prepare()
+        read = project_recovery.work_records
+        reads = 0
+        attempts = []
+
+        def contend(statement):
+            # SQLite invokes this before each statement. A COMMIT followed by
+            # a second BEGIN would let the other connection acquire the writer.
+            try:
+                other.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as exc:
+                attempts.append((statement.split()[0], exc.sqlite_errorcode))
+            else:
+                other.rollback()
+                attempts.append((statement.split()[0], None))
+
+        def observe(db, scope):
+            nonlocal reads
+            records = read(db, scope)
+            reads += 1
+            if reads == 2:  # First read is preflight, second is the final check.
+                db.set_trace_callback(contend)
+            return records
+
+        with closing(self.db.connect()) as other:
+            other.execute("PRAGMA busy_timeout=0")
+            with patch.object(project_recovery, "work_records", observe):
+                receipt = self.activate()
+            self.assertEqual(receipt["successor_generation"], 2)
+            self.assertIn(("INSERT", sqlite3.SQLITE_BUSY), attempts)
+            self.assertEqual({result for _, result in attempts}, {sqlite3.SQLITE_BUSY})
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
 
     def test_last_local_check_rejects_new_evidence_that_arrives_during_remote_io(self):
         self.prepare()
