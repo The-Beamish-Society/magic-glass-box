@@ -125,6 +125,32 @@ class SettlementTests(TestCase):
                 db.execute("SELECT count(*) FROM krab_operations").fetchone()[0], 0
             )
 
+    def test_review_checks_claim_version_and_kind_before_dispatch(self):
+        self.db.select_krab_schema_contract(
+            "Local Krab", schema_contract=9, expected_version=1
+        )
+        self.f.route.claims = [fixture.claim(status="under_review", version=4)]
+        self.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
+        self.client.review_work_claim = Mock(
+            side_effect=AssertionError("sent review with wrong kind or version")
+        )
+        for kind, version in (("issue", 5), ("pull_request", 4)):
+            with self.assertRaisesRegex(ConflictError, "version or kind changed"):
+                self.control.review_krab_work_claim(
+                    instance_name="Local Krab",
+                    project_key=KEY,
+                    krab_handle=HUMAN.handle,
+                    session_id=transport.SESSION_ID,
+                    claim_id=transport.CLAIM_ID,
+                    kind=kind,
+                    expected_version=version,
+                    body="fixture",
+                    action="approved",
+                    idempotency_key="mgb.review:wrong",
+                )
+        self.client.review_work_claim.assert_not_called()
+        self.assertFalse(self.f.records("krab_operation"))
+
     def test_matching_final_delivery_does_not_bridge_a_missing_claim_version(self):
         before = Assignment.from_claim(fixture.claim())
         after = replace(
@@ -319,6 +345,31 @@ class SettlementTests(TestCase):
         self.assertNotIn("retry", str(error.exception))
         self.assertEqual(len(wire.requests), 1)
         self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+
+    def test_unlinked_delivery_blocks_both_keys_after_reopening(self):
+        # Keep the run active. A freeze or a new run version would also
+        # stop a second send and could hide a broken receipt check.
+        worker = self.f.t
+        run = worker.running_run()
+        key = "mgb.request:original"
+        with (
+            patch.object(
+                self.db,
+                "open_interaction",
+                side_effect=ConflictError("lost local transition"),
+            ),
+            self.assertRaisesRegex(ConflictError, "lost local transition"),
+        ):
+            worker.open_interaction(run, key=key)
+        self.assertEqual(len(self.client.create_calls), 1)
+        self.db.initialize()
+        for retry in (key, "mgb.request:distinct"):
+            with self.assertRaises(ConflictError):
+                worker.open_interaction(run, key=retry)
+            self.assertEqual(len(self.client.create_calls), 1)
+        (row,) = self.f.records("krab_operation")
+        self.assertEqual((row["state"], row["event_seq"]), ("unlinked", 7))
+        self.assertFalse(self.db.get_run(run["id"])["interactions"])
 
     def test_freeze_keeps_the_verified_return_on_the_original_scope(self):
         run = self.f.t.running_run()
