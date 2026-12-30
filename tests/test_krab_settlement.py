@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 from magic_glass_box.db import ConcurrentUpdateError, ConflictError
 from magic_glass_box.krab import (
     InboxAck,
+    InboxPage,
     KrabClient,
     KrabError,
     KrabHTTPError,
@@ -17,6 +18,7 @@ from magic_glass_box.krab import (
 )
 from magic_glass_box.krab_reconciliation import (
     Assignment,
+    PreparedWrite,
     delivery_digest,
     read_claim,
     reconcile_records,
@@ -223,8 +225,6 @@ class SettlementTests(TestCase):
         self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
 
     def test_ambiguous_http_errors_never_release_an_intent(self):
-        from magic_glass_box.krab_reconciliation import PreparedWrite
-
         for status, code in (
             (408, "timeout"),
             (429, "unknown"),
@@ -242,6 +242,24 @@ class SettlementTests(TestCase):
                 ):
                     raise KrabHTTPError(status, code, "no details")
                 record.assert_not_called()
+
+    def test_each_documented_capacity_refusal_is_definitive(self):
+        for code in (
+            "queue_limit",
+            "session_limit",
+            "claim_limit",
+            "event_limit",
+            "rate_limit",
+            "reminder_rate_limit",
+        ):
+            with self.subTest(code=code):
+                record = Mock()
+                with (
+                    self.assertRaises(KrabHTTPError),
+                    PreparedWrite(self.client, lambda: "reserved").sending(record),
+                ):
+                    raise KrabHTTPError(429, code, "full")
+                record.assert_called_once_with("reserved", 429)
 
     def test_definitive_refusals_cover_policy_validation_and_queue_limits(self):
         for i, (status, code) in enumerate(
@@ -550,7 +568,6 @@ class SettlementTests(TestCase):
 
     def test_inbox_read_can_confirm_a_cursor_without_replaying_the_request(self):
         from magic_glass_box.cli import _dispatch, build_parser
-        from magic_glass_box.krab import InboxPage
 
         op = self.pending_ack()
         self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 9, False, ()))
@@ -590,9 +607,23 @@ class SettlementTests(TestCase):
         )
         self.client.ack_inbox.assert_called_once()
 
-    def test_cursor_needs_own_inbox_exact_route_and_positive_evidence(self):
-        from magic_glass_box.krab import InboxPage
+    def test_cursor_exactly_at_the_requested_position_settles_without_resending(self):
+        op = self.pending_ack()
+        self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 7, False, ()))
+        self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.db.initialize()
+        (row,) = self.f.records("krab_operation")
+        self.assertEqual(
+            (row["id"], row["state"], row["through"], row["observed_through"]),
+            (op, "observed", 7, 7),
+        )
+        with self.assertRaises(ConflictError):
+            self.control.ack_krab_inbox(
+                **self.args, through=7, idempotency_key="mgb.ack:lost"
+            )
+        self.client.ack_inbox.assert_called_once()
 
+    def test_cursor_needs_own_inbox_exact_route_and_positive_evidence(self):
         op = self.pending_ack()
         self.client.identity = KrabIdentity(HUMAN.user_id, HUMAN.handle, 1)
         high = InboxPage(KEY, 0, 0, 7, False, ())
@@ -610,18 +641,55 @@ class SettlementTests(TestCase):
             with self.assertRaises((KrabError, ConflictError)):
                 self.control.krab_inbox(**self.args, reconcile_ack=op)
         self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+        self.client.inbox.reset_mock()
         self.client.inbox.return_value = high
         self.f.route.project = replace(
             self.f.route.project, project_id="prj_" + "8" * 32
         )
-        with self.assertRaises(KrabError):
+        with self.assertRaisesRegex(KrabError, "project identity changed"):
             self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.client.inbox.assert_not_called()
+        self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+        self.client.ack_inbox.assert_called_once()
+
+    def test_reconciliation_requires_a_registered_route_before_reading_krab(self):
+        op = self.pending_ack()
+        other = self.db.create_krab_instance("Other Krab", "http://127.0.0.1:8766")
+        self.db.store_krab_identity(
+            other["id"], self.client.identity, "file:" + str(self.f.t.agent_token_path)
+        )
+        self.client.projects = Mock(side_effect=AssertionError("read projects"))
+        self.client.inbox = Mock(side_effect=AssertionError("read inbox"))
+        for wrong in (
+            {"instance_name": "Other Krab"},
+            {"project_key": "unregistered"},
+        ):
+            with (
+                self.subTest(wrong=wrong),
+                self.assertRaisesRegex(ConflictError, "registered project instance"),
+            ):
+                self.control.krab_inbox(**(self.args | wrong), reconcile_ack=op)
+        self.client.projects.assert_not_called()
+        self.client.inbox.assert_not_called()
+        self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
+
+    def test_project_replaced_during_inbox_read_cannot_supply_evidence(self):
+        op = self.pending_ack()
+
+        def replace_project(*args, **kwargs):
+            self.f.route.project = replace(
+                self.f.route.project, project_id="prj_" + "8" * 32
+            )
+            return InboxPage(KEY, 0, 0, 9, False, ())
+
+        self.client.inbox = Mock(side_effect=replace_project)
+        with self.assertRaisesRegex(KrabError, "project identity changed"):
+            self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.client.inbox.assert_called_once()
         self.assertEqual(self.f.records("krab_operation")[0]["state"], "uncertain")
         self.client.ack_inbox.assert_called_once()
 
     def test_an_inbox_cursor_can_only_settle_a_pending_ack(self):
-        from magic_glass_box.krab import InboxPage
-
         self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 7, False, ()))
         self.client.change_session_item_status = Mock(side_effect=KrabError("lost"))
         with self.assertRaises(KrabError):
@@ -643,9 +711,16 @@ class SettlementTests(TestCase):
             {"status": "uncertain", "ack": "received"},
         )
 
-    def test_cursor_cannot_cross_cutover_during_read(self):
-        from magic_glass_box.krab import InboxPage
+    def test_successor_cursor_cannot_settle_a_predecessor_ack(self):
+        op = self.pending_ack()
+        route = self.db.krab_route(KEY)
+        self.f.next_scope()
+        self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 9, False, ()))
+        with self.assertRaisesRegex(ConflictError, "no pending acknowledgement"):
+            self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.assert_pending_ack(route.scope, op)
 
+    def test_cursor_cannot_cross_cutover_during_read(self):
         op = self.pending_ack()
         route = self.db.krab_route(KEY)
 
@@ -658,11 +733,12 @@ class SettlementTests(TestCase):
             ConcurrentUpdateError, "Krab project generation changed"
         ):
             self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.assert_pending_ack(route.scope, op)
+
+    def assert_pending_ack(self, scope, op):
         with closing(self.db.connect()) as db:
             (row,) = [
-                r
-                for r in work_records(db, route.scope)
-                if r["kind"] == "krab_operation"
+                r for r in work_records(db, scope) if r["kind"] == "krab_operation"
             ]
             self.assertEqual((row["id"], row["state"]), (op, "uncertain"))
 
@@ -691,6 +767,29 @@ class SettlementTests(TestCase):
                     "INSERT INTO krab_receipts VALUES (?,?,?,?)",
                     (str(i), None, json.dumps({"through": i}), now),
                 )
+
+    def test_observed_and_refused_acks_share_the_received_history_window(self):
+        op = self.pending_ack()
+        self.client.inbox = Mock(return_value=InboxPage(KEY, 0, 0, 9, False, ()))
+        self.control.krab_inbox(**self.args, reconcile_ack=op)
+        self.client.ack_inbox = Mock(
+            side_effect=KrabHTTPError(409, "version_conflict", "not applied")
+        )
+        with self.assertRaises(KrabHTTPError):
+            self.control.ack_krab_inbox(
+                **self.args, through=10, idempotency_key="mgb.ack:again"
+            )
+        self.append_acks(1, 65)
+        (history,) = self.f.records("krab_history")
+        self.assertEqual(history["count"], 2)
+        self.assertEqual(history["counts"], {"ack.observed": 1, "ack.refused": 1})
+        recent = self.f.records("krab_operation")
+        self.assertEqual(len(recent), 64)
+        self.assertEqual({row["state"] for row in recent}, {"received"})
+        with closing(self.db.connect()) as db:
+            self.assertEqual(
+                db.execute("SELECT COUNT(*) FROM krab_receipts").fetchone()[0], 66
+            )
 
     def test_check_old_delivery_before_summarizing_it(self):
         self.f.t.open_interaction(self.f.t.running_run())
@@ -794,13 +893,15 @@ class ReminderTests(TestCase):
             )
 
         client.remind_session_item = Mock(
-            side_effect=KrabHTTPError(429, "queue_limit", "full")
+            side_effect=KrabHTTPError(429, "reminder_rate_limit", "full")
         )
         with patch.object(db, "now", return_value=clock):
             s._run_escalation(claim)
         pending = db.get_supervisor_escalation(claim["id"])
         self.assertEqual(pending["state"], "pending")
         db.initialize()
+        # A refusal permits a new key only on a new scheduled attempt.
+        self.assertEqual(db.supervisor_reminder_key(claim), claim["idempotency_key"])
         client.remind_session_item.side_effect = result
         with patch.object(db, "now", return_value=pending["available_at"]):
             retry = db.claim_supervisor_escalation(owner_id="supervisor-one")
