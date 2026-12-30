@@ -1669,6 +1669,53 @@ class KrabClientTests(unittest.TestCase):
             ),
         )
 
+    def test_reviewer_membership_preserves_other_projects_and_local_roles(self):
+        other = "prj_" + "7" * 32
+
+        def project(key, project_id, role):
+            return {
+                "trusted_metadata": {
+                    "project_id": project_id,
+                    "project_key": key,
+                    "role": role,
+                },
+                "untrusted_text": {"label": key},
+                "content_risk_flags": [],
+            }
+
+        entries = [
+            project("box-project", PROJECT_ID, "coordinator"),
+            project("other", other, "reviewer"),
+            project("administration", "prj_" + "8" * 32, "admin"),
+        ]
+        client, connection = client_for(FakeResponse(200, {"projects": entries}))
+        self.assertEqual(
+            [(p.project_id, p.project_key, p.role) for p in client.projects()],
+            [
+                (PROJECT_ID, "box-project", "coordinator"),
+                (other, "other", "reviewer"),
+                ("prj_" + "8" * 32, "administration", "admin"),
+            ],
+        )
+        self.assertEqual(connection.requests[0][:2], ("GET", "/v1/projects"))
+
+    def test_filtered_activity_allows_gaps_and_retains_the_last_visible_cursor(self):
+        visible = activity_response([valid_event(3), valid_event(7)], after=1)
+        client, connection = client_for(FakeResponse(200, visible))
+        page = client.activity("box-project", after=1)
+        self.assertEqual(
+            connection.requests[0][:2],
+            ("GET", "/v1/projects/box-project/activity?after=1&limit=50&wait=0"),
+        )
+        self.assertEqual([e.event_seq for e in page.events], [3, 7])
+        self.assertEqual(page.next_cursor, 7)
+        client, _ = client_for(FakeResponse(200, activity_response([], after=7)))
+        self.assertEqual(client.activity("box-project", after=7).next_cursor, 7)
+        duplicate = activity_response([valid_event(7), valid_event(7)], after=1)
+        client, _ = client_for(FakeResponse(200, duplicate))
+        with self.assertRaisesRegex(KrabError, "strictly ordered"):
+            client.activity("box-project", after=1)
+
     def test_work_claim_queue_is_typed_metadata_only_and_filterable(self) -> None:
         payload = work_claim_response()
         payload["claims"][0]["trusted_metadata"]["external_id"] = "Owner/repository#42"

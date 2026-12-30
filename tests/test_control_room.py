@@ -1903,70 +1903,55 @@ class ControlRoomTests(unittest.TestCase):
         )
 
     def test_live_krab_claims_use_the_highest_role_available(self) -> None:
-        admin_krab_identity = KrabIdentity(
-            "usr_" + "a" * 32,
-            "z_admin_agent",
-            1,
+        second = KrabIdentity("usr_" + "a" * 32, "z_agent", 1)
+        stored = self.database.store_krab_identity(
+            self.instance["id"], second, "file:/private/second-secret"
         )
-        admin_identity = self.database.store_krab_identity(
-            self.instance["id"],
-            admin_krab_identity,
-            "file:/private/admin-secret",
-        )
-        member_client = FakeKrabClient(
-            self.krab_identity,
-            (
-                KrabProject(
-                    project_id=self.project["krab_project_id"],
-                    project_key="box-project",
-                    role="member",
-                    label="Member",
-                    content_risk_flags=(),
-                ),
-            ),
-            {
-                "issue": WorkClaimPage("box-project", "issue", ()),
-                "pull_request": WorkClaimPage("box-project", "pull_request", ()),
-            },
-        )
-        admin_client = FakeKrabClient(
-            admin_krab_identity,
-            (
-                KrabProject(
-                    project_id=self.project["krab_project_id"],
-                    project_key="box-project",
-                    role="admin",
-                    label="Admin",
-                    content_risk_flags=(),
-                ),
-            ),
-            {
-                "issue": WorkClaimPage("box-project", "issue", ()),
-                "pull_request": WorkClaimPage("box-project", "pull_request", ()),
-            },
-        )
-        factory = mock.Mock(side_effect=[member_client, admin_client])
+        calls = [("box-project", "issue"), ("box-project", "pull_request")]
 
-        snapshot = ControlRoom(
-            self.database,
-            credential_resolver=FakeResolver(),
-            client_factory=factory,
-        ).snapshot(refresh_krab=True)
+        def client(identity, role):
+            project = KrabProject(
+                project_id=self.project["krab_project_id"],
+                project_key="box-project",
+                role=role,
+                label="Project",
+                content_risk_flags=(),
+            )
+            return FakeKrabClient(
+                identity,
+                (project,),
+                {kind: WorkClaimPage(key, kind, ()) for key, kind in calls},
+            )
 
-        self.assertEqual(snapshot["krab"]["status"], "refreshed")
-        self.assertEqual(
-            [role["role"] for role in snapshot["krab"]["roles"]],
-            ["member", "admin"],
-        )
-        self.assertEqual(member_client.claim_calls, [])
-        self.assertEqual(
-            admin_client.claim_calls,
-            [("box-project", "issue"), ("box-project", "pull_request")],
-        )
-        self.assertEqual(
-            {role["identity_id"] for role in snapshot["krab"]["roles"]},
-            {self.identity["id"], admin_identity["id"]},
-        )
+        for first_role, second_role, selected in (
+            ("member", "admin", 1),
+            ("member", "coordinator", 1),
+            ("coordinator", "member", 0),
+            ("coordinator", "admin", 1),
+            ("admin", "coordinator", 0),
+            ("reviewer", "member", 1),
+            ("member", "reviewer", 0),
+            ("coordinator", "reviewer", 0),
+            ("reviewer", "reviewer", 0),
+        ):
+            with self.subTest(roles=(first_role, second_role)):
+                clients = [
+                    client(self.krab_identity, first_role),
+                    client(second, second_role),
+                ]
+                snapshot = ControlRoom(
+                    self.database,
+                    credential_resolver=FakeResolver(),
+                    client_factory=mock.Mock(side_effect=clients),
+                ).snapshot(refresh_krab=True)
+                overlay = snapshot["krab"]
+                self.assertEqual(overlay["status"], "refreshed")
+                self.assertEqual(
+                    [(row["identity_id"], row["role"]) for row in overlay["roles"]],
+                    [(self.identity["id"], first_role), (stored["id"], second_role)],
+                )
+                self.assertEqual(clients[selected].claim_calls, calls)
+                self.assertEqual(clients[1 - selected].claim_calls, [])
 
     def test_snapshot_rejects_invalid_limits_and_corrupt_stored_content(self) -> None:
         room = ControlRoom(self.database)

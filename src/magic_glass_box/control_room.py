@@ -3026,7 +3026,7 @@ class ControlRoom:
                     }
                 )
                 current = project_clients.get(project.project_key)
-                rank = {"member": 0, "coordinator": 1, "admin": 2}
+                rank = {"reviewer": 0, "member": 1, "coordinator": 2, "admin": 3}
                 if current is None or rank[project.role] > rank[current[0]["role"]]:
                     project_clients[project.project_key] = (
                         {"role": project.role, "identity_id": route["id"]},

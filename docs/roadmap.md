@@ -3502,6 +3502,15 @@ status/version checks, and required-null reply binding. The checkpoint is
 therefore closed with unit, migration, CLI, service-gating, cross-version,
 exact-tag live, coverage, and mutation evidence.
 
+### Krab 0.8.5 reviewer compatibility
+
+Krab 0.8.5 uses database schema 11 and preserves MGB wire contract 9.
+The [pinned compatibility proof](krab-coordinator.md#cross-version-compatibility-proof)
+covers separate reviewer conversations on a shared claim and mixed roles
+across projects. A reviewer can read claim metadata. A project-wide recovery
+inventory still requires a coordinator or admin. Reviewer assignment stays
+with the Krab administrator.
+
 ### Compatibility through M24
 
 **Krab carries project messages through M24.** Use the existing

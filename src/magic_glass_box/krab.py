@@ -1102,6 +1102,7 @@ class KrabClient:
             role = metadata["role"]
             if not isinstance(role, str) or role not in {
                 "member",
+                "reviewer",
                 "coordinator",
                 "admin",
             }:

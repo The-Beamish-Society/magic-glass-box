@@ -7,10 +7,27 @@ worker workspace, or command output. The control plane retains only a
 `whoami`. Every later command resolves the private file, authenticates again,
 and rejects a token that now belongs to a different user ID.
 
-Krab remains authoritative for project membership, coordinator/member/admin
-roles, session participation, item transitions, optimistic versions, and inbox
-cursors. These hooks do not recreate that authority in MGB and do not shell out
+Krab remains authoritative for project membership and roles, session
+participation, item transitions, optimistic versions and inbox cursors.
+These hooks do not recreate that authority in MGB and do not shell out
 to Krab's raw CLI.
+
+## Independent reviewers
+
+Use a distinct Krab user for each independent reviewer. An administrator
+assigns the role on each project. Rotating a token preserves the same
+identity and history. Put findings in the body of a message
+to the coordinator. Keep titles neutral because members and coordinators
+can see them across the project.
+
+A project may report the `reviewer` role alongside `member`, `coordinator`
+and `admin`. A reviewer can see shared claim status, assignment, version and
+round. Their messages and review notifications are limited to conversations
+they took part in. Gaps between visible activity sequence numbers are normal.
+Keep the last returned cursor. A reviewer on one project can still
+coordinate another. Only a coordinator or administrator on the target
+project can approve a claim or supply its recovery inventory. MGB checks
+the role again after the inventory read.
 
 ## One-time binding
 
@@ -46,13 +63,13 @@ magic-glass-box krab instance-contract local-krab \
 
 Each selection increments `contract_version` and appends an immutable audit
 event. The current contract and version are visible in the control-room
-snapshot. Selecting schema 8 or 9 is a promise by the operator, not a capability
-probe: affected reads and writes fail visibly if the server does not honor the
-selected contract, and MGB never retries them under an earlier contract.
-Contract 9 names the atomic claim-review wire surface introduced with Krab
-0.8. It is not inferred from the Krab version or database schema; stable Krab
-0.8.3 currently serves database schema 10 while MGB deliberately selects only
-the contract-9 operations it consumes.
+snapshot. Select the contract explicitly. If the server cannot honor it,
+the operation fails visibly and MGB never retries under an earlier contract.
+
+**Krab 0.8.5 uses database schema 11. MGB still uses contract 9** for the
+atomic claim-review operations introduced with Krab 0.8. Existing contract-9
+instances need no configuration change for reviewer roles. Krab 0.8.3
+uses database schema 10 and supports the same atomic operations.
 
 ## Read-only operations
 
@@ -207,25 +224,33 @@ another contract.
 ```console
 PYTHONPATH=src python scripts/check_live_krab_transport.py \
   --krab-source ../imitation-krab/src \
-  --krab-schema 7 \
-  --expected-source-commit <full-clean-commit>
+  --krab-schema 11 \
+  --expected-source-commit 24824ff7dd604873b3decb7d2f4a9ed911dc5426
 ```
 
-When an expected commit is supplied, the checkout must resolve to that exact
-40-character commit and be clean. The proof also reads Krab's published
+This example expects a clean checkout of Krab `v0.8.5`. To exercise the
+pinned release without switching the sister checkout, run
+`PYTHONPATH=src python -m unittest tests.test_live_krab_transport` with
+the Krab commits available locally. The tests create temporary detached
+checkouts. When an expected commit is supplied, the proof checks the exact
+40-character commit and a clean checkout. The proof also reads Krab's published
 resource schema and verifies that reply metadata is absent under schema 7 or
 required, nullable, and private-surface-only under schema 8 or later. It then exercises
 the live HTTP transport, idempotent replay, private inbox, project activity,
 and interaction acceptance. Schema 8 additionally proves exact reply binding,
 missing/wrong-link rejection, and exact/no-match/project/kind work-claim
-filtering. Against database schema 9 or 10 it additionally verifies the exact
-published submission/review schemas and drives a live submit, idempotent replay,
-changes request, resubmission, and approval through MGB contract 9.
+filtering. Database schemas 9 through 11 also exercise the published
+submission and review schemas, submission replay, changes requested,
+resubmission and approval through MGB contract 9.
 
-The proof creates only a temporary instance with the matching explicit MGB
-contract. Running it with `--krab-schema 8`, `9`, or `10` does not activate or
-modify any registered instance. Release evidence must pin an exact clean Krab
-commit; a planning-branch pass is provisional evidence only.
+The schema 11 proof checks two reviewers in the same session on the same
+claim. It compares their filtered activity to the coordinator's view and
+checks that an empty page preserves the cursor. Both reviewers see the same
+claim metadata. The control room still reads shared claims through the
+coordinator, who is a reviewer on a different project.
+
+Release evidence must pin an exact clean Krab commit. The proof only uses
+its temporary instance and leaves registered instances unchanged.
 
 ## Intended use
 
