@@ -9,8 +9,14 @@ from io import StringIO
 from unittest import mock
 
 from magic_glass_box import cli
+from magic_glass_box.control_room import ControlRoom
 from magic_glass_box.db import ConflictError, Database, NotFoundError
-from magic_glass_box.domain import RunState, ValidationError
+from magic_glass_box.domain import (
+    ProjectContext,
+    RunState,
+    ValidationError,
+    WorkItemEnvelope,
+)
 from magic_glass_box.gateway import RunGateway
 from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
@@ -130,6 +136,16 @@ class DispatchTests(DispatchFixture):
         self.assertEqual(stale["stale_reasons"], ["project_baseline"])
         self.assertEqual(stale["current_disposition"], plan["current_disposition"])
         self.assertEqual(stale["events"], plan["events"])
+        (visible,) = ControlRoom(restarted).snapshot()["planning_selections"]
+        for field in (
+            "source_revision",
+            "selected_baseline",
+            "admitted_baseline",
+            "approval_effective",
+            "stale_reasons",
+        ):
+            self.assertIn(field, visible)
+            self.assertEqual(visible[field], stale[field])
         self.assertEqual(stale["selected_baseline"]["head"], self.a)
         self.assertEqual(stale["selected_baseline"]["tree"], self.tree)
         self.assertEqual(stale["admitted_baseline"]["head"], self.b)
@@ -245,6 +261,51 @@ class RunDriftTests(DispatchFixture):
             requested_by=self.operator["id"],
             source_revision=revision,
         )
+
+    def test_same_checkout_in_two_projects_only_receives_its_own_changes(self):
+        self.database.create_project(
+            instance_id=self.instance["id"],
+            krab_project_id="prj_" + "8" * 32,
+            krab_project_key="other-project",
+            display_name="Other project",
+            context=ProjectContext(purpose="Separate admission history"),
+            created_by=self.operator["id"],
+        )
+        item = self.database.import_work_item(
+            project_key="other-project",
+            imported_by=self.operator["id"],
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": "manual",
+                    "external_id": "OTHER-1",
+                    "title": "Separate change",
+                    "brief": "Use the same repository independently",
+                    "source_updated_at": "2026-12-11T12:00:00Z",
+                }
+            ),
+        )
+        other = self.database.create_run(
+            project_key="other-project",
+            profile_name="Producer",
+            work_item_id=item["id"],
+            requested_by=self.operator["id"],
+            source_revision=self.a,
+        )
+        current = self.standalone(self.a)
+        for run in (current, other):
+            self.launch(self.prepare(run["id"]), self.a)
+        self.decide(self.a)
+        self.assertEqual(self.database.baseline_notices(current["id"]), [])
+        moved = self.decide(self.b)
+        returned = self.decide(self.a)
+        self.assertEqual(self.database.baseline_notices(other["id"]), [])
+        notices = self.database.baseline_notices(current["id"])
+        self.assertEqual(
+            [item["decision_sequence"] for item in notices],
+            [moved["sequence"], returned["sequence"]],
+        )
+        self.assertEqual([item["source_revision"] for item in notices], [self.a] * 2)
 
     def test_unbound_run_defaults_to_admitted_head_and_cannot_switch(self):
         self.decide(self.a)

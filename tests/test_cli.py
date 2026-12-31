@@ -1228,6 +1228,10 @@ class CLITests(unittest.TestCase):
                     ),
                     ("show", "show a run and its event stream"),
                     (
+                        "baseline-notices",
+                        "list up to 100 baseline notices and worker receipts",
+                    ),
+                    (
                         "execute",
                         "execute one queued run in its pinned sandbox",
                     ),
@@ -3561,6 +3565,9 @@ class CLITests(unittest.TestCase):
                 "retry": ("create an audited successor with the same pinned profile"),
                 "reassign": "create an audited successor for another profile",
                 "show": "show a run and its event stream",
+                "baseline-notices": (
+                    "list up to 100 baseline notices and worker receipts"
+                ),
                 "execute": "execute one queued run in its pinned sandbox",
                 "reconcile": (
                     "clean and fail runs interrupted by an orchestrator restart"

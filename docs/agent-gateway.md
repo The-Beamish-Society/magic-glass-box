@@ -189,8 +189,9 @@ Send exactly `decision_sequence`, `head` and `tree` from the notice. The
 gateway supplies the run identity. Only a running attempt may acknowledge.
 The response echoes the three fields and records the original `attempt_id`
 and `acknowledged_at` timestamp, including on retry. Read again until
-there are no more pending receipts. A missing capability leaves the notice
-pending. The controller never grants it automatically.
+there are no more pending receipts. The [example worker profile](../examples/agent-profile.json)
+opts in. Existing profiles keep their grants. A missing capability leaves
+the notice pending.
 
 Acknowledgement does not change the worker's instructions, checkout,
 approval or any outstanding ruling. Never fetch or switch to the new
