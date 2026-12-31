@@ -187,11 +187,25 @@ any baseline exists the original source-selection rules apply.
 The controller checks queued work at attempt claim and again before
 launch. An ordinary run created without a revision defaults to the admitted
 commit. An explicit conflicting revision is refused. A correction or review
-still uses its candidate commit and the original workflow plan. Recreate
-stale queued work explicitly. Admission never silently changes a run's source.
+still uses its candidate commit and the original workflow plan.
+
+If admission wins before claim, `run execute` reports `BaselineMismatchError`.
+A change to the pinned project context yields `ProjectContextChangedError`.
+The queued run keeps its source and context. The
+[supervisor](supervision.md#durable-dispatcher-ledger) records the error code
+and exhausts this execution action on the first refusal.
+If admission wins during preparation, the controller cleans up and records
+the failed attempt before reporting the mismatch. Check the current admission
+and cancel stale queued work. Recreate ordinary work at the admitted commit
+or select and approve a new plan for implementation.
 
 If launch wins the race, the worker keeps its original checkout, context
-and environment. The admission and the notices commit together. Use
+and environment. An independent review or correction already assigned to an
+exact candidate also receives notices while queued or preparing. It must
+still launch on that candidate with a current context. A workflow bound to
+an approval still needs that approval to be effective.
+
+The admission and the notices commit together. Use
 `run show` to see the oldest pending notice, pending count and latest change
 under `baseline_drift`. For the history, read up to 100 records per page.
 

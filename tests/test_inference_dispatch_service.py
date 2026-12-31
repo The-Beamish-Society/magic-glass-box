@@ -46,6 +46,7 @@ from magic_glass_box.provider import (
 )
 from magic_glass_box.results import ResultManifest
 from magic_glass_box.service import AcceptedProviderResponse, ControlPlane
+from tests.baseline_source import ProjectSource
 from tests.schema_helpers import downgrade_workflow_policy_activation
 
 
@@ -1206,6 +1207,35 @@ class InferenceDispatchServiceTests(unittest.TestCase):
         with self.assertRaises(ValidationError) as raised:
             self.database.list_provider_recoveries("r" * 65)
         self.assertEqual(str(raised.exception), "run_id exceeds 64 UTF-8 bytes")
+
+    def test_quota_paused_worker_owes_notice_but_cannot_acknowledge_it(self) -> None:
+        source = ProjectSource(self.root, self.database, "box-project")
+        source.decide(source.a)
+        run = self.create_budgeted_run()
+        self.client.outcome = "failed"
+        self.client.error_code = "quota_exhausted"
+        self.client.provider_status = 429
+        self.client.retry_after_seconds = 120
+        with self.assertRaises(ProviderQuotaError):
+            self.control.invoke_provider(
+                run["id"], grant_name="budget-main", request={"input": "pause"}
+            )
+
+        moved = source.decide(source.b)
+        paused = self.database.get_run(run["id"])
+        self.assertEqual(paused["state"], "paused")
+        self.assertEqual(paused["attempts"][-1]["state"], "running")
+        self.assertEqual(paused["baseline_drift"]["pending_count"], 1)
+        with self.assertRaisesRegex(ConflictError, "running worker"):
+            self.database.acknowledge_baseline(
+                run["id"],
+                decision_sequence=moved["sequence"],
+                head=source.b,
+                tree=source.tree,
+            )
+        (notice,) = self.database.baseline_notices(run["id"])
+        self.assertEqual(notice["decision_sequence"], moved["sequence"])
+        self.assertIsNone(notice["acknowledged_at"])
 
     def test_quota_pause_wakes_same_run_with_pinned_authority_and_budget(self) -> None:
         automatic = SupervisionPolicy.from_mapping(

@@ -41,6 +41,7 @@ from magic_glass_box.storage.schema import SCHEMA_V37, SCHEMA_VERSION
 from magic_glass_box.supervision import Supervisor
 from magic_glass_box.workflows import ADVISORY_REVIEW_TEMPLATE_ID
 from magic_glass_box.workspace import GitSnapshotter, WorkspaceManager
+from tests.baseline_source import ProjectSource
 from tests.schema_helpers import downgrade_workflow_policy_activation
 
 OWNER_ID = "advisory-ledger-test"
@@ -389,6 +390,29 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         arguments.update(overrides)
         return self.database.create_run(**arguments)
 
+    def prepare_reviewer(self, run: dict[str, object]) -> dict[str, object]:
+        return self.database.begin_run_attempt(
+            run["id"],
+            runtime_adapter="command",
+            owner_id=OWNER_ID,
+            expected_run_version=run["version"],
+        )
+
+    def launch_reviewer(
+        self, preparing: dict[str, object], *, revision: str | None = None
+    ) -> dict[str, object]:
+        self.attempt_number += 1
+        return self.database.start_run_attempt(
+            preparing["id"],
+            owner_id=OWNER_ID,
+            expected_attempt_version=preparing["version"],
+            expected_run_version=preparing["run_version"],
+            source_revision=revision or self.candidate["head_revision"],
+            container_id=f"{self.attempt_number:064x}",
+            container_name=f"advisory-{self.attempt_number}",
+            image_id=IMAGE_ID,
+        )
+
     def run_attempt(
         self,
         run: dict[str, object],
@@ -396,23 +420,7 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         *,
         exit_code: int = 0,
     ) -> dict[str, object]:
-        preparing = self.database.begin_run_attempt(
-            run["id"],
-            runtime_adapter="command",
-            owner_id=OWNER_ID,
-            expected_run_version=run["version"],
-        )
-        self.attempt_number += 1
-        attempt = self.database.start_run_attempt(
-            preparing["id"],
-            owner_id=OWNER_ID,
-            expected_attempt_version=preparing["version"],
-            expected_run_version=preparing["run_version"],
-            source_revision=self.candidate["head_revision"],
-            container_id=f"{self.attempt_number:064x}",
-            container_name=f"advisory-{self.attempt_number}",
-            image_id=IMAGE_ID,
-        )
+        attempt = self.launch_reviewer(self.prepare_reviewer(run))
         if submit is not None:
             submit(attempt)
         workspace = self.root / f"review-workspace-{self.attempt_number}"
@@ -635,6 +643,65 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
             reason="Service boundary cancellation.",
         )
         self.assertEqual(cancelled["state"], "cancelled")
+
+    def admit_project(self) -> ProjectSource:
+        remote = ProjectSource(
+            self.root, self.database, "advisory-execution", repository=self.repository
+        )
+        remote.decide(self.base_revision)
+        return remote
+
+    def test_independent_review_cannot_switch_to_project_head_or_use_stale_context(
+        self,
+    ) -> None:
+        self.admit_project()
+        execution = self.start()
+        one = self.create_role_run(execution, "blind_review", "reviewer_one")
+        two = self.create_role_run(execution, "blind_review", "reviewer_two")
+        claimed = self.prepare_reviewer(one)
+        with self.subTest("source"), self.assertRaisesRegex(ConflictError, "candidate"):
+            self.launch_reviewer(claimed, revision=self.base_revision)
+
+        self.database.add_project_context(
+            "advisory-execution",
+            ProjectContext(purpose="Updated instructions"),
+            self.user["id"],
+        )
+        with self.subTest("context"), self.assertRaisesRegex(ConflictError, "context"):
+            self.prepare_reviewer(two)
+
+    def test_candidate_reviewers_keep_their_source_and_see_admission_across_launch(
+        self,
+    ) -> None:
+        source = self.admit_project()
+        execution = self.start()
+        running, preparing, queued = [
+            self.create_role_run(execution, "blind_review", role)
+            for role in ("reviewer_one", "reviewer_two", "reviewer_three")
+        ]
+        self.launch_reviewer(self.prepare_reviewer(running))
+        claimed = self.prepare_reviewer(preparing)
+
+        decision = source.decide(source.b)
+        self.launch_reviewer(claimed)
+        self.launch_reviewer(self.prepare_reviewer(queued))
+
+        for run in (running, preparing, queued):
+            with self.subTest(run=run["id"]):
+                stored = self.database.get_run(run["id"])
+                self.assertEqual(stored["state"], "running")
+                self.assertEqual(
+                    stored["source_revision"], self.candidate["head_revision"]
+                )
+                drift = stored["baseline_drift"]
+                self.assertEqual(drift["pending_count"], 1)
+                self.assertEqual(
+                    drift["next"]["decision_sequence"], decision["sequence"]
+                )
+                self.assertEqual(drift["next"]["head"], source.b)
+                self.assertEqual(
+                    drift["next"]["source_revision"], stored["source_revision"]
+                )
 
     def test_phase_run_binding_pins_profile_stage_and_candidate_without_gate(
         self,

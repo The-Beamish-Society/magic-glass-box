@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
+from dataclasses import replace
 from io import StringIO
 from unittest import mock
 
@@ -12,15 +13,24 @@ from magic_glass_box import cli
 from magic_glass_box.control_room import ControlRoom
 from magic_glass_box.db import ConflictError, Database, NotFoundError
 from magic_glass_box.domain import (
+    InteractionKind,
     ProjectContext,
     RunState,
+    SupervisionPolicy,
     ValidationError,
     WorkItemEnvelope,
 )
 from magic_glass_box.gateway import RunGateway
+from magic_glass_box.orchestration import RunCoordinator
 from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
-from tests import test_baseline, test_work_memory, test_workflow_plan_admission
+from magic_glass_box.supervision import Supervisor
+from tests import (
+    test_orchestration,
+    test_work_memory,
+    test_workflow_plan_admission,
+)
+from tests.baseline_source import ProjectSource
 from tests.planning_execution_helpers import (
     PlanningExecutionFixture,
     fail_after_statement,
@@ -31,9 +41,6 @@ PROJECT = "planning-execution"
 
 
 class DispatchFixture(PlanningExecutionFixture):
-    git = test_baseline.BaselineFixture.git
-    commit = test_baseline.BaselineFixture.commit
-    point = test_baseline.BaselineFixture.point
     start = test_workflow_plan_admission.WorkflowPlanAdmissionTests.start
     approved = test_workflow_plan_admission.WorkflowPlanAdmissionTests.approved
     create_producer = (
@@ -49,46 +56,19 @@ class DispatchFixture(PlanningExecutionFixture):
 
     def setUp(self):
         super().setUp()
-        self.source = self.root / "upstream.git"
-        self.git("init", "--bare", "--initial-branch=main", str(self.source))
-        self.tree = self.git("mktree")
-        self.a = self.SOURCE_REVISION = self.commit("A")
-        self.b = self.commit("B", self.a)
-        self.c = self.commit("C", self.b)
-        self.point(self.a)
-        self.control = ControlPlane(self.database)
-        self.database.set_baseline_authority(
-            PROJECT,
-            user_handle="operator",
-            enabled=True,
-            changed_by="operator",
-            expected_version=0,
-        )
+        self.remote = ProjectSource(self.root, self.database, PROJECT)
+        self.a = self.SOURCE_REVISION = self.remote.a
+        self.b, self.c = self.remote.b, self.remote.c
+        self.tree = self.remote.tree
+        self.control = self.remote.control
+        self.decide = self.remote.decide
 
-    def observe(self, head):
-        self.point(head)
-        return self.control.observe_project(
-            PROJECT, source=self.source, baseline=self.a
-        )
-
-    def decide(self, head, choice="admit"):
-        observation = self.observe(head)
-        args = dict(
-            source=self.source,
-            observation=observation["sequence"],
-            recorded_by="operator",
-        )
-        preview = self.control.preview_baseline(PROJECT, **args)
-        return self.control.decide_baseline(
-            PROJECT, **args, decision=choice, preview_sha256=preview["preview_sha256"]
-        )
-
-    def prepare(self, run_id):
+    def prepare(self, run_id, *, version=1):
         return self.database.begin_run_attempt(
             run_id,
             runtime_adapter="command",
             owner_id="planning-director",
-            expected_run_version=1,
+            expected_run_version=version,
         )
 
     def launch(self, attempt, revision):
@@ -115,9 +95,12 @@ class DispatchTests(DispatchFixture):
     def test_observation_decline_and_repeated_admission_preserve_approval(self):
         self.decide(self.a)
         plan = self.approved()
-        self.observe(self.b)
+        self.remote.observe(self.b)
         self.assertTrue(self.current(plan)["approval_effective"])
         self.decide(self.b, "decline")
+        unchanged = self.current(plan)
+        self.assertTrue(unchanged["approval_effective"])
+        self.assertEqual(unchanged["admitted_baseline"]["head"], self.a)
         self.decide(self.a)
         self.assertTrue(self.current(plan)["approval_effective"])
         run = self.create_producer(self.start())
@@ -215,8 +198,9 @@ class DispatchTests(DispatchFixture):
         replay = self.start()
         self.assertEqual(replay["id"], execution["id"])
         self.assertIn("baseline", replay["plan_blocker"] or "")
-        with self.assertRaisesRegex(ConflictError, "baseline"):
+        with self.assertRaisesRegex(ConflictError, "baseline") as exc:
             self.prepare(run["id"])
+        self.assertEqual(type(exc.exception).__name__, "BaselineMismatchError")
         self.assertEqual(self.database.get_run(run["id"])["state"], "queued")
 
     def test_advance_between_attempt_claim_and_launch_blocks_producer(self):
@@ -235,8 +219,9 @@ class DispatchTests(DispatchFixture):
         self.decide(self.a)
         run_id = self.queue_planner()
         self.decide(self.b)
-        with self.assertRaisesRegex(ConflictError, "baseline"):
+        with self.assertRaisesRegex(ConflictError, "baseline") as exc:
             self.prepare(run_id)
+        self.assertEqual(type(exc.exception).__name__, "BaselineMismatchError")
         with self.assertRaisesRegex(ConflictError, "baseline"):
             self.database.transition_run(
                 run_id, target=RunState.PREPARING, expected_version=1
@@ -253,13 +238,15 @@ class DispatchTests(DispatchFixture):
 
 
 class RunDriftTests(DispatchFixture):
-    def standalone(self, revision=None):
+    def standalone(self, revision=None, *, policy=None, session=None):
         return self.database.create_run(
             project_key=PROJECT,
             profile_name="Producer",
             work_item_id=self.work_item["id"],
             requested_by=self.operator["id"],
             source_revision=revision,
+            supervision_policy=policy,
+            krab_session_id=session,
         )
 
     def test_same_checkout_in_two_projects_only_receives_its_own_changes(self):
@@ -309,6 +296,7 @@ class RunDriftTests(DispatchFixture):
 
     def test_unbound_run_defaults_to_admitted_head_and_cannot_switch(self):
         self.decide(self.a)
+        self.decide(self.b, "decline")
         with self.assertRaisesRegex(ConflictError, "baseline"):
             self.standalone(self.b)
         run = self.standalone()
@@ -319,6 +307,97 @@ class RunDriftTests(DispatchFixture):
         self.decide(self.b)
         with self.assertRaisesRegex(ConflictError, "baseline"):
             self.launch(preparing, self.a)
+
+    def assert_claim_refused(self, run_id, code, message):
+        output = StringIO()
+        with redirect_stderr(output):
+            status = cli.main(
+                ["--db", str(self.database_path), "run", "execute", run_id]
+            )
+        self.assertEqual(status, 2)
+        error = json.loads(output.getvalue())["error"]
+        self.assertEqual(error["type"], code)
+        self.assertIn(message, error["message"])
+        self.assertEqual(self.database.get_run(run_id)["state"], "queued")
+
+    def test_cli_explains_stale_queued_work_without_claiming_it(self):
+        self.decide(self.a)
+        run_id = self.standalone()["id"]
+        self.decide(self.b)
+        self.assert_claim_refused(
+            run_id, "BaselineMismatchError", "admitted project baseline"
+        )
+
+    def test_cli_distinguishes_stale_context_on_standalone_and_planning_runs(self):
+        self.decide(self.a)
+        standalone = self.standalone()["id"]
+        planner = self.queue_planner()
+        self.change_project_context()
+        for run_id in (standalone, planner):
+            with self.subTest(run=run_id):
+                self.assert_claim_refused(
+                    run_id, "ProjectContextChangedError", "project context changed"
+                )
+
+    def test_supervisor_stops_after_one_stale_claim_and_keeps_the_reason(self):
+        self.decide(self.a)
+        policy = replace(SupervisionPolicy.disabled(), auto_execute=True)
+        run_id = self.standalone(policy=policy)["id"]
+        self.decide(self.b)
+        executor = test_orchestration.FakeExecutor()
+        workspaces = test_orchestration.FakeWorkspaceManager(self.root)
+        coordinator = RunCoordinator(
+            self.database, executor, workspaces, None, self.results
+        )
+        supervisor = Supervisor(self.database, coordinator, mock.Mock(), max_workers=1)
+        self.addCleanup(supervisor.close)
+        with self.assertLogs("magic_glass_box.supervision", level="WARNING"):
+            supervisor.tick(wait=True)
+            supervisor.tick(wait=True)
+        (action,) = self.database.list_supervisor_actions()
+        self.assertEqual(action["state"], "exhausted")
+        self.assertEqual(action["last_error_code"], "BaselineMismatchError")
+        self.assertEqual(action["attempt_count"], 1)
+        self.assertEqual(workspaces.prepare_calls, [])
+        self.assertEqual(executor.requests, [])
+        self.assertEqual(self.database.get_run(run_id)["state"], "queued")
+
+    def test_admission_during_preparation_reports_the_reason_after_cleanup(self):
+        self.database.add_project_context(
+            PROJECT,
+            ProjectContext.from_mapping(
+                {"purpose": "Race launch", "repository_path": str(self.remote.source)}
+            ),
+            self.operator["id"],
+        )
+        self.decide(self.a)
+        run_id = self.standalone()["id"]
+        executor = test_orchestration.FakeExecutor()
+        workspaces = test_orchestration.FakeWorkspaceManager(self.root)
+        gateway = test_orchestration.FakeGatewayManager(self.root)
+        results = test_orchestration.FakeResultStore(self.root)
+        coordinator = RunCoordinator(
+            self.database, executor, workspaces, gateway, results
+        )
+        prepare = workspaces.prepare
+
+        def advance_while_preparing(*args):
+            prepared = prepare(*args)
+            self.decide(self.b)
+            return replace(prepared, revision=self.a)
+
+        with (
+            mock.patch.object(workspaces, "prepare", advance_while_preparing),
+            self.assertRaisesRegex(ConflictError, "admitted project baseline") as exc,
+        ):
+            coordinator.execute(run_id)
+        self.assertEqual(type(exc.exception).__name__, "BaselineMismatchError")
+        self.assertEqual(self.database.get_run(run_id)["state"], "failed")
+        self.assertEqual(executor.cleanup_calls, [run_id])
+        self.assertEqual(workspaces.cleanup_calls, [run_id])
+        self.assertEqual(gateway.cleanup_calls, [run_id])
+        self.assertEqual(results.capture_calls, [])
+        self.assertEqual(self.database.baseline_notices(run_id), [])
 
     def test_admission_blocks_a_queued_run_and_retry_of_a_cancelled_run(self):
         self.decide(self.a)
@@ -411,7 +490,7 @@ class RunDriftTests(DispatchFixture):
             set(contract["result_schema"]["required"]),
             {"decision_sequence", "head", "tree", "attempt_id", "acknowledged_at"},
         )
-        self.observe(self.b)
+        self.remote.observe(self.b)
         self.decide(self.b, "decline")
         self.decide(self.a)
         self.assertIsNone(self.database.get_run(run_id)["baseline_drift"]["next"])
@@ -428,14 +507,14 @@ class RunDriftTests(DispatchFixture):
         self.assertEqual(notice["context_version_id"], initial["context_version_id"])
         self.decide(self.b)
         second = self.decide(self.c)
-        self.git("update-ref", "-d", "refs/heads/main")
+        self.remote.git("update-ref", "-d", "refs/heads/main")
         gap = ControlPlane(Database(self.database_path)).observe_project(
-            PROJECT, source=self.source, baseline=self.a
+            PROJECT, source=self.remote.source, baseline=self.a
         )
         self.assertEqual(gap["classification"], "unknown")
         self.assertIsNone(gap["remote"])
         self.assertEqual(gap["previous_remote"]["head"], self.c)
-        self.source.rename(self.root / "unavailable")
+        self.remote.source.rename(self.root / "unavailable")
         self.assertEqual(self.current(plan)["admitted_baseline"]["head"], self.c)
         payload = dict(decision_sequence=first["sequence"], head=self.b, tree=self.tree)
         for key, value in (
@@ -531,6 +610,89 @@ class RunDriftTests(DispatchFixture):
         self.assertEqual(still_held["state"], "ruling_required")
         self.assertEqual(still_held["rulings"], held["rulings"])
 
+    def test_replacement_replays_the_prior_receipt_but_signs_its_own(self):
+        self.decide(self.a)
+        run_id = self.standalone(session="ses_" + "4" * 32)["id"]
+        first = self.launch(self.prepare(run_id), self.a)
+        changed = self.decide(self.b)
+        args = dict(decision_sequence=changed["sequence"], head=self.b, tree=self.tree)
+        receipt = self.request(run_id, "baseline.acknowledge", **args)
+        self.assertEqual(receipt["result"]["attempt_id"], first["id"])
+
+        question = self.database.open_interaction(
+            run_id,
+            kind=InteractionKind.QUESTION,
+            recipient_krab_identity_id=self.planner_identity["id"],
+            request_item_id="itm_" + "5" * 32,
+            expected_run_version=first["run_version"],
+        )
+        self.finish_attempt(first, workspace_name="parked")
+        # Returning to A permits this standalone run to resume its pinned
+        # source. No workflow approval is involved.
+        returned = self.decide(self.a)
+        self.database.answer_interaction(
+            question["id"], response_item_id="itm_" + "6" * 32, expected_version=1
+        )
+        queued = self.database.get_run(run_id)
+        self.assertEqual(queued["state"], "queued")
+        claimed = self.prepare(run_id, version=queued["version"])
+        checkpoint = claimed["recovery_checkpoint"]
+        self.assertEqual(checkpoint["source_attempt_id"], first["id"])
+        replacement = self.root / "replacement"
+        replacement.mkdir()
+        (replacement / "README.md").write_text("unchanged\n", encoding="utf-8")
+        self.results.apply(
+            first["id"], replacement, expected_digest=checkpoint["content_sha256"]
+        )
+        self.database.record_recovery_checkpoint_application(
+            claimed["id"], owner_id="planning-director"
+        )
+        second = self.launch(claimed, self.a)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(self.request(run_id, "baseline.acknowledge", **args), receipt)
+        latest = self.request(
+            run_id,
+            "baseline.acknowledge",
+            decision_sequence=returned["sequence"],
+            head=self.a,
+            tree=self.tree,
+        )
+        self.assertEqual(latest["result"]["attempt_id"], second["id"])
+        self.assertEqual(
+            [n["attempt_id"] for n in self.database.baseline_notices(run_id)],
+            [first["id"], second["id"]],
+        )
+
+    def test_parked_run_cannot_acknowledge_even_with_a_running_attempt(self):
+        self.decide(self.a)
+        run_id = self.standalone(session="ses_" + "4" * 32)["id"]
+        attempt = self.launch(self.prepare(run_id), self.a)
+        self.database.open_interaction(
+            run_id,
+            kind=InteractionKind.QUESTION,
+            recipient_krab_identity_id=self.planner_identity["id"],
+            request_item_id="itm_" + "5" * 32,
+            expected_run_version=attempt["run_version"],
+        )
+
+        moved = self.decide(self.b)
+        self.assertEqual(self.database.get_run(run_id)["state"], "waiting_for_input")
+        self.assertEqual(
+            self.database.get_run_attempt(attempt["id"])["state"], "running"
+        )
+        denied = self.request(
+            run_id,
+            "baseline.acknowledge",
+            decision_sequence=moved["sequence"],
+            head=self.b,
+            tree=self.tree,
+        )
+        self.assertFalse(denied["ok"])
+        self.assertEqual(denied["error"]["code"], "conflict")
+        drift = self.database.get_run(run_id)["baseline_drift"]
+        self.assertEqual(drift["pending_count"], 1)
+        self.assertIsNone(drift["latest"]["acknowledged_at"])
+
     def test_manual_state_change_has_no_worker_to_acknowledge(self):
         self.decide(self.a)
         run_id = self.standalone()["id"]
@@ -612,6 +774,8 @@ class RunDriftTests(DispatchFixture):
         run = self.create_producer(self.start())
         self.launch(self.prepare(run["id"]), self.a)
         self.decide(self.b)
+        matching = self.standalone()["id"]
+        self.launch(self.prepare(matching), self.b)
         self.decide(self.c, "decline")
         with closing(self.database.connect()) as db:
             drop_baseline_dispatch(db)
@@ -619,6 +783,7 @@ class RunDriftTests(DispatchFixture):
         restarted = Database(self.database_path)
         for _ in range(2):
             self.assertEqual(restarted.initialize()["schema_version"], 68)
+            self.assertEqual(restarted.baseline_notices(matching), [])
             current = restarted.get_run(run["id"])
             self.assertEqual(current["source_revision"], self.a)
             self.assertEqual(current["baseline_drift"]["pending_count"], 1)
@@ -702,6 +867,45 @@ class RunDriftTests(DispatchFixture):
             acknowledge(decision_sequence=last)
         self.assertEqual(self.database.baseline_notices(run_id), [notice])
         self.assertEqual(acknowledge()["attempt_id"], attempt["id"])
+
+    def test_history_pages_keep_the_first_hundred_and_resume_after_the_cursor(self):
+        self.decide(self.a)
+        run = self.standalone()
+        self.launch(self.prepare(run["id"]), self.a)
+        first = self.decide(self.b)
+        sequences = [first["sequence"]]
+        # Exercise the real history query and cursor. Reuse one Git comparison
+        # to seed volume here. Admission and delivery are tested separately.
+        with closing(self.database.connect()) as db, db:
+            for _ in range(100):
+                decision = db.execute(
+                    "INSERT INTO baseline_decisions "
+                    "(project_id, observation_sequence, recorded_by, "
+                    "authority_version, decision, preview_json, decided_at) "
+                    "SELECT project_id, observation_sequence, recorded_by, "
+                    "authority_version, decision, preview_json, decided_at "
+                    "FROM baseline_decisions "
+                    "WHERE sequence=? RETURNING sequence",
+                    (first["sequence"],),
+                ).fetchone()[0]
+                db.execute(
+                    "INSERT INTO baseline_notices "
+                    "(run_id, decision_sequence, source_revision) VALUES (?, ?, ?)",
+                    (run["id"], decision, self.a),
+                )
+                sequences.append(decision)
+
+        def page(after):
+            return [
+                row["decision_sequence"]
+                for row in self.database.baseline_notices(run["id"], after=after)
+            ]
+
+        initial = page(0)
+        self.assertEqual(initial, sequences[:100])
+        remaining = page(initial[-1])
+        self.assertEqual(remaining, sequences[100:])
+        self.assertEqual(page(remaining[-1]), [])
 
     def test_notice_history_is_private_to_a_run_and_append_only(self):
         _, run_id, _ = self.dispatch()

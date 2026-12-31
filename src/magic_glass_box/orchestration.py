@@ -29,6 +29,10 @@ from .executor import (
 from .gateway import GatewayEndpoint
 from .results import CapturedResult, WorkspaceResultStore
 from .runtime import RuntimeAdapterRegistry, default_runtime_adapters
+from .storage.baseline_dispatch import (
+    BaselineMismatchError,
+    ProjectContextChangedError,
+)
 from .workspace import PreparedWorkspace, WorkspaceManager
 
 logger = logging.getLogger(__name__)
@@ -387,6 +391,9 @@ class RunCoordinator:
                 expected_run_version=inputs["version"],
                 lease_seconds=self.lease_seconds,
             )
+        except (BaselineMismatchError, ProjectContextChangedError):
+            # Only the operator can replace a stale project pin.
+            raise
         except Exception as exc:
             raise RunOrchestrationError(
                 "run could not be claimed for execution"
@@ -929,6 +936,9 @@ class RunCoordinator:
                 raise RunOrchestrationError(
                     "execution failed and its terminal state could not be recorded"
                 ) from exc
+        if isinstance(cause, (BaselineMismatchError, ProjectContextChangedError)):
+            # Surface a lost launch race only once cleanup and failure are durable.
+            raise cause
         raise RunOrchestrationError("run execution failed") from cause
 
     def reconcile(self, run_id: str | None = None) -> list[dict[str, Any]]:

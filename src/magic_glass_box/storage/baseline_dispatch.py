@@ -11,6 +11,14 @@ from .errors import ConflictError, NotFoundError
 from .recovery_activation import initial_baseline
 
 
+class BaselineMismatchError(ConflictError):
+    """Retrying this launch cannot update its pinned source or approval."""
+
+
+class ProjectContextChangedError(ConflictError):
+    """The queued work still names an older project context."""
+
+
 def admitted_pin(db: sqlite3.Connection, project_id: str) -> dict[str, Any] | None:
     """Read compact observation facts, keeping the last actual change across A-B-A."""
     row = db.execute(
@@ -44,9 +52,19 @@ def selection_stale(selection: sqlite3.Row, pin: dict[str, Any] | None) -> bool:
 
 def require_baseline_source(pin: dict[str, Any] | None, source: str | None) -> None:
     if pin is not None and source != pin["head"]:
-        raise ConflictError(
+        raise BaselineMismatchError(
             "source revision does not match the admitted project baseline"
         )
+
+
+# An independent candidate stays launchable after the project moves. Use the
+# same bindings when checking its source and when recording pending notices.
+_CANDIDATE = """(
+    EXISTS (SELECT 1 FROM integration_gate_review_runs WHERE run_id=r.id)
+    OR EXISTS (SELECT 1 FROM integration_gate_change_runs WHERE run_id=r.id)
+    OR EXISTS (SELECT 1 FROM integration_gate_maintainer_change_runs WHERE run_id=r.id)
+    OR EXISTS (SELECT 1 FROM advisory_run_bindings WHERE run_id=r.id)
+)"""
 
 
 def require_run_baseline(
@@ -58,15 +76,13 @@ def require_run_baseline(
     advisory assignment has its own exact candidate, not a project checkout.
     """
     row = db.execute(
-        "SELECT r.project_id, r.source_revision, r.context_version_id "
-        "FROM runs r WHERE r.id=? "
-        "AND NOT EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM work_planning_run_bindings WHERE run_id=r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM integration_gate_review_runs WHERE run_id=r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM integration_gate_change_runs WHERE run_id=r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM integration_gate_maintainer_change_runs "
-        "WHERE run_id=r.id) "
-        "AND NOT EXISTS (SELECT 1 FROM advisory_run_bindings WHERE run_id=r.id)",
+        f"""
+        SELECT r.project_id, r.source_revision, r.context_version_id,
+               {_CANDIDATE} AS candidate
+        FROM runs r WHERE r.id=?
+          AND NOT EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
+          AND NOT EXISTS (SELECT 1 FROM work_planning_run_bindings WHERE run_id=r.id)
+        """,  # noqa: S608 - only the fixed candidate predicate is interpolated
         (run_id,),
     ).fetchone()
     if row is None:
@@ -74,19 +90,23 @@ def require_run_baseline(
     pin = admitted_pin(db, row["project_id"])
     if pin is None:
         return
-    require_baseline_source(pin, row["source_revision"])
-    if source_revision is not None:
-        require_baseline_source(pin, source_revision)
+    if row["candidate"]:
+        if source_revision is not None and source_revision != row["source_revision"]:
+            raise ConflictError("candidate source revision changed")
+    else:
+        require_baseline_source(pin, row["source_revision"])
+        if source_revision is not None:
+            require_baseline_source(pin, source_revision)
     context = db.execute(
         "SELECT id FROM project_context_versions WHERE project_id=? "
         "ORDER BY version DESC LIMIT 1",
         (row["project_id"],),
     ).fetchone()
     if context["id"] != row["context_version_id"]:
-        raise ConflictError("project context changed")
+        raise ProjectContextChangedError("project context changed")
 
 
-def notify_running(
+def notify_affected_runs(
     db: sqlite3.Connection, project_id: str, decision: int, preview: dict[str, Any]
 ) -> None:
     """A launch and an admission serialize on the same writer lock."""
@@ -95,10 +115,16 @@ def notify_running(
     if prior and prior["revision"] == proposed:
         return
     db.execute(
-        "INSERT INTO baseline_notices(run_id, decision_sequence, source_revision) "
-        "SELECT id, ?, source_revision FROM runs WHERE project_id=? "
-        "AND state IN ('running','waiting_for_input','paused') "
-        "AND (? OR source_revision IS NOT ?)",
+        f"""
+        INSERT INTO baseline_notices(run_id, decision_sequence, source_revision)
+        SELECT id, ?, source_revision FROM runs r WHERE project_id=?
+          AND (? OR source_revision IS NOT ?)
+          AND (state IN ('running','waiting_for_input','paused') OR (
+            state IN ('queued','preparing')
+            AND NOT EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
+            AND {_CANDIDATE}
+          ))
+        """,  # noqa: S608 - only the fixed candidate predicate is interpolated
         (decision, project_id, prior is not None, proposed["head"]),
     )
 

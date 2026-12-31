@@ -30,7 +30,13 @@ from ..workflows import (
     IMPLEMENTATION_TEMPLATE_REVISION,
     WorkflowConfigurationSpec,
 )
-from .baseline_dispatch import admitted_pin, require_baseline_source, selection_stale
+from .baseline_dispatch import (
+    BaselineMismatchError,
+    ProjectContextChangedError,
+    admitted_pin,
+    require_baseline_source,
+    selection_stale,
+)
 from .errors import (
     ConcurrentUpdateError,
     ConflictError,
@@ -793,9 +799,13 @@ class WorkPlanningStorage:
         reasons = cls._planning_stale_reasons(connection, selection, pin)
         if not reasons:
             return
+        if reasons[0] == "project_context":
+            # Keep the original planning contract before first admission.
+            error = ConflictError if pin is None else ProjectContextChangedError
+            raise error("project context changed")
+        if reasons[0] == "project_baseline":
+            raise BaselineMismatchError("admitted project baseline changed")
         messages = {
-            "project_context": "project context changed",
-            "project_baseline": "admitted project baseline changed",
             "work_item": "work item version changed",
             "work_thread": "work thread generation or state changed",
             "superseded_selection": "work-planning selection was superseded",
