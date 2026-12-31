@@ -253,9 +253,11 @@ coordinator. The proof checks the roles Krab actually returned for both
 projects and records them in `coordinator_roles`. It fails if the coordinator
 is missing the reviewer role on the second project.
 
-The regular suite checks the fixture roles, participant list, returned
-project roles, activity split, cursor and shared claims without a sibling
-checkout. Only the live HTTP tests require the pinned Krab sources.
+Local tests use an existing sibling checkout. Without it, the role,
+activity and claim checks still run and the live class skips. Both required
+GitHub Actions test lanes fetch the four pinned public Krab snapshots
+into a temporary repository and run the live class. A failed fetch fails
+the check. No token or running daemon is needed.
 
 Release evidence must pin an exact clean Krab commit. The proof only uses
 its temporary instance and leaves registered instances unchanged.

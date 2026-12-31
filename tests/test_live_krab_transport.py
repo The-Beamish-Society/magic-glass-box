@@ -16,6 +16,109 @@ from unittest import mock
 from scripts.check_live_krab_transport import main
 
 
+def _prepare_repository(
+    git: str, sibling: Path, repository: Path, commits: tuple[str, ...]
+) -> None:
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        if not (sibling / ".git").exists():
+            raise unittest.SkipTest(
+                "the optional imitation-krab sister checkout is unavailable"
+            )
+        subprocess.run(  # noqa: S603 - fixed local Git fixture argv
+            [
+                git,
+                "clone",
+                "--quiet",
+                "--shared",
+                "--no-checkout",
+                str(sibling),
+                str(repository),
+            ],
+            check=True,
+            timeout=30,
+        )
+        return
+
+    # CI has no sibling. Fetch only the pinned public snapshots with no
+    # ambient Git credentials, prompts or fallback to a moving branch.
+    env = {
+        "PATH": os.environ.get("PATH", os.defpath),
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+    subprocess.run(  # noqa: S603 - local temporary bare fixture
+        [git, "init", "--bare", "--quiet", str(repository)],
+        check=True,
+        timeout=30,
+        env=env,
+    )
+    subprocess.run(  # noqa: S603 - fixed public URL and source-controlled pins
+        [
+            git,
+            "-C",
+            str(repository),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--depth=1",
+            "https://github.com/The-Beamish-Society/imitation-krab.git",
+            *commits,
+        ],
+        check=True,
+        timeout=90,
+        env=env,
+    )
+
+
+class FixtureSourceTests(unittest.TestCase):
+    def test_ci_fetches_only_the_fixture_commits_without_using_local_git_auth(self):
+        with (
+            mock.patch.dict(
+                os.environ, GITHUB_ACTIONS="true", GIT_ASKPASS="unused-helper"
+            ),
+            mock.patch("subprocess.run") as run,
+        ):
+            _prepare_repository("git", Path("sibling"), Path("target"), ("a", "b"))
+        init, fetch = run.call_args_list
+        self.assertIn("init", init.args[0])
+        self.assertIn("fetch", fetch.args[0])
+        self.assertEqual(
+            fetch.args[0][-3:],
+            ["https://github.com/The-Beamish-Society/imitation-krab.git", "a", "b"],
+        )
+        self.assertIn("--depth=1", fetch.args[0])
+        for command in (init, fetch):
+            self.assertTrue(command.kwargs["check"])
+            self.assertGreater(command.kwargs["timeout"], 0)
+            env = command.kwargs["env"]
+            self.assertNotIn("GIT_ASKPASS", env)
+            self.assertNotIn("GH_TOKEN", env)
+            self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+            self.assertEqual(env["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+
+    def test_failed_ci_fetch_fails_the_suite_instead_of_skipping(self):
+        failure = subprocess.CalledProcessError(1, ["git", "fetch"])
+        with (
+            mock.patch.dict(os.environ, GITHUB_ACTIONS="true"),
+            mock.patch("subprocess.run", side_effect=[None, failure]),
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            _prepare_repository("git", Path("sibling"), Path("target"), ("a",))
+
+    def test_missing_sibling_outside_ci_never_triggers_a_download(self):
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            mock.patch.dict(os.environ, GITHUB_ACTIONS=""),
+            mock.patch("subprocess.run") as run,
+        ):
+            with self.assertRaises(unittest.SkipTest):
+                _prepare_repository("git", Path(temp), Path("target"), ("a",))
+            run.assert_not_called()
+
+
 class ReviewerActivityEvidenceTests(unittest.TestCase):
     def test_schema_11_session_uses_two_reviewers_and_older_sessions_use_a_member(self):
         from scripts.check_live_krab_transport import _configure_participants
@@ -56,6 +159,15 @@ class ReviewerActivityEvidenceTests(unittest.TestCase):
             {"box-project": "coordinator", "other-project": "reviewer"},
         )
         unchanged = SimpleNamespace(project_key="other-project", role="coordinator")
+        agent.projects.return_value = (box,)
+        self.assertEqual(_coordinator_roles(agent, 7), {"box-project": "coordinator"})
+        for schema in (8, 9, 10):
+            with self.subTest(schema=schema):
+                agent.projects.return_value = (box, unchanged)
+                self.assertEqual(
+                    _coordinator_roles(agent, schema),
+                    {"box-project": "coordinator", "other-project": "coordinator"},
+                )
         for projects in ((box,), (box, unchanged), (other,), (box, unchanged, other)):
             with (
                 self.subTest(projects=projects),
@@ -131,41 +243,24 @@ class LiveKrabTransportProofTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         super().setUpClass()
         sister = Path(__file__).resolve().parents[2] / "imitation-krab"
-        if not (sister / ".git").exists():
-            raise unittest.SkipTest(
-                "the optional imitation-krab sister checkout is unavailable"
-            )
         git_raw = shutil.which("git")
         if git_raw is None:
-            raise unittest.SkipTest("Git is required to pin the sister checkout")
+            raise RuntimeError("Git is required to pin the Krab fixtures")
         cls.git = str(Path(git_raw).resolve())
-        cls.fixture_root = tempfile.TemporaryDirectory(prefix="mgb-krab-fixtures-")
-        root = Path(cls.fixture_root.name)
+        temporary = tempfile.TemporaryDirectory(prefix="mgb-krab-fixtures-")
+        cls.addClassCleanup(temporary.cleanup)
+        root = Path(temporary.name)
         repository = root / "repository"
-        clone = subprocess.run(  # noqa: S603 - fixed local Git fixture argv
-            [
-                cls.git,
-                "clone",
-                "--quiet",
-                "--shared",
-                "--no-checkout",
-                str(sister),
-                str(repository),
-            ],
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if clone.returncode != 0:
-            cls.fixture_root.cleanup()
-            raise RuntimeError("could not clone the Krab compatibility fixture")
-        for name, commit in (
+        fixtures = (
             ("legacy", cls.LEGACY_COMMIT),
             ("candidate", cls.CANDIDATE_COMMIT),
             ("stable-083", cls.STABLE_083_COMMIT),
             ("stable-085", cls.STABLE_085_COMMIT),
-        ):
+        )
+        _prepare_repository(
+            cls.git, sister, repository, tuple(commit for _, commit in fixtures)
+        )
+        for name, commit in fixtures:
             checkout = subprocess.run(  # noqa: S603 - fixed local Git fixture argv
                 [
                     cls.git,
@@ -184,17 +279,11 @@ class LiveKrabTransportProofTests(unittest.TestCase):
                 timeout=30,
             )
             if checkout.returncode != 0:
-                cls.fixture_root.cleanup()
                 raise RuntimeError(f"could not materialize the Krab {name} fixture")
         cls.legacy_source = root / "legacy" / "src"
         cls.candidate_source = root / "candidate" / "src"
         cls.stable_083_source = root / "stable-083" / "src"
         cls.stable_085_source = root / "stable-085" / "src"
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.fixture_root.cleanup()
-        super().tearDownClass()
 
     def test_missing_sister_source_fails_before_starting_a_server(self) -> None:
         missing = Path(__file__).parent / "missing-imitation-krab-source"

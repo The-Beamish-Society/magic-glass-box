@@ -1716,6 +1716,18 @@ class KrabClientTests(unittest.TestCase):
         with self.assertRaisesRegex(KrabError, "strictly ordered"):
             client.activity("box-project", after=1)
 
+    def test_activity_cursor_cannot_jump_past_the_last_visible_event(self):
+        for after, sequences, cursor in ((7, (), 12), (1, (3, 7), 9)):
+            with self.subTest(sequences=sequences):
+                page = activity_response(
+                    [valid_event(n) for n in sequences],
+                    after=after,
+                    next_cursor=cursor,
+                )
+                client, _ = client_for(FakeResponse(200, page))
+                with self.assertRaisesRegex(KrabError, "next cursor"):
+                    client.activity("box-project", after=after)
+
     def test_activity_events_must_advance_past_the_requested_cursor(self):
         for sequences in ((3,), (5,), (3, 9), (5, 9), (9, 7)):
             with self.subTest(sequences=sequences):

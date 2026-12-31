@@ -97,6 +97,13 @@ cancels the superseded run. Keep concurrency in the shared workflow.
 | `lint` | Ruff format check and lint on 3.15. |
 | `package` | Build with the locked backend offline. Install only that wheel into a fresh environment, verify the import location and run every declared command with `--help`. |
 | `workflows` | Actionlint and the offline zizmor audit at medium severity and above. |
+
+With `GITHUB_ACTIONS=true`, both test lanes require the
+[Krab transport checks](docs/krab-coordinator.md#cross-version-compatibility-proof).
+They fetch four exact public commits anonymously from GitHub. Fetch failure
+fails the lane. Outside CI these tests use a local `../imitation-krab`
+checkout when available. A missing sibling skips only the live class and
+does not trigger a network fetch.
 | `sealed` | Shared verification of checksum lists present on the base. |
 
 Each `make package` run builds in a fresh temporary directory from the
