@@ -26,7 +26,7 @@ from .domain import (
 )
 from .gates import GateError, GatePolicyManifest
 from .inference import InferenceGrantSpec
-from .krab import KrabClient, KrabError, WorkClaim
+from .krab import PROJECT_ROLES, KrabClient, KrabError, WorkClaim
 from .krab_reconciliation import Assignment
 from .planning_view import planning_summary
 from .results import ResultError, ResultManifest
@@ -2954,6 +2954,7 @@ class ControlRoom:
         known_projects = {
             project["project_key"]: project for project in local["projects"]
         }
+        rank = PROJECT_ROLES.index
         for route in routes:
             try:
                 token = self.credential_resolver.resolve(route["credential_ref"])
@@ -3026,8 +3027,7 @@ class ControlRoom:
                     }
                 )
                 current = project_clients.get(project.project_key)
-                rank = {"reviewer": 0, "member": 1, "coordinator": 2, "admin": 3}
-                if current is None or rank[project.role] > rank[current[0]["role"]]:
+                if current is None or rank(project.role) > rank(current[0]["role"]):
                     project_clients[project.project_key] = (
                         {"role": project.role, "identity_id": route["id"]},
                         client,

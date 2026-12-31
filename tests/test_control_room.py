@@ -1716,21 +1716,43 @@ class ControlRoomTests(unittest.TestCase):
             ),
         )
 
+        second = KrabIdentity("usr_" + "a" * 32, "z_reviewer", 1)
+        stored = self.database.store_krab_identity(
+            self.instance["id"], second, "file:/private/second-secret"
+        )
         for method, failure in failures:
             with self.subTest(method=method, failure=type(failure).__name__):
                 client = mock.Mock()
                 client.whoami.return_value = self.krab_identity
                 getattr(client, method).side_effect = failure
+                reviewer = self.krab_reader(second, "reviewer")
                 snapshot = ControlRoom(
                     self.database,
                     credential_resolver=FakeResolver(),
-                    client_factory=lambda _base_url, _token, client=client: client,
+                    client_factory=mock.Mock(side_effect=[client, reviewer]),
                 ).snapshot(refresh_krab=True)
 
-                self.assertEqual(snapshot["krab"]["status"], "degraded")
+                overlay = snapshot["krab"]
+                self.assertEqual(overlay["status"], "degraded")
                 self.assertEqual(
-                    snapshot["krab"]["errors"][0]["message"],
-                    "Krab identity refresh failed",
+                    overlay["errors"],
+                    [
+                        {
+                            "scope": "identity",
+                            "identity_id": self.identity["id"],
+                            "krab_handle": self.krab_identity.handle,
+                            "error_type": type(failure).__name__,
+                            "message": "Krab identity refresh failed",
+                        }
+                    ],
+                )
+                self.assertEqual(
+                    [(r["identity_id"], r["role"]) for r in overlay["roles"]],
+                    [(stored["id"], "reviewer")],
+                )
+                self.assertEqual(
+                    reviewer.claim_calls,
+                    [("box-project", "issue"), ("box-project", "pull_request")],
                 )
                 encoded = json.dumps(snapshot, sort_keys=True)
                 for private_detail in (
@@ -1760,6 +1782,14 @@ class ControlRoomTests(unittest.TestCase):
             "unexpected_agent",
             1,
         )
+        extra = self.database.create_project(
+            instance_id=self.instance["id"],
+            krab_project_id="prj_" + "9" * 32,
+            krab_project_key="other-project",
+            display_name="Second project",
+            context=ProjectContext.from_mapping({"purpose": "Review"}),
+            created_by=self.user["id"],
+        )
         mismatch_client = FakeKrabClient(
             second_krab_identity,
             (
@@ -1777,8 +1807,18 @@ class ControlRoomTests(unittest.TestCase):
                     label="Mismatched",
                     content_risk_flags=(),
                 ),
+                KrabProject(
+                    project_id=extra["krab_project_id"],
+                    project_key="other-project",
+                    role="reviewer",
+                    label="Visible",
+                    content_risk_flags=(),
+                ),
             ),
-            {},
+            {
+                kind: WorkClaimPage("other-project", kind, ())
+                for kind in ("issue", "pull_request")
+            },
         )
         factory = mock.Mock(side_effect=[wrong_identity_client, mismatch_client])
 
@@ -1790,7 +1830,13 @@ class ControlRoomTests(unittest.TestCase):
 
         self.assertEqual(snapshot["krab"]["status"], "degraded")
         self.assertIsInstance(snapshot["krab"]["refreshed_at"], str)
-        self.assertEqual(snapshot["krab"]["roles"], [])
+        self.assertEqual(
+            [
+                (row["identity_id"], row["project_key"], row["role"])
+                for row in snapshot["krab"]["roles"]
+            ],
+            [(second_identity["id"], "other-project", "reviewer")],
+        )
         self.assertEqual(snapshot["krab"]["work_claims"], [])
         self.assertEqual(
             snapshot["krab"]["errors"],
@@ -1812,7 +1858,10 @@ class ControlRoomTests(unittest.TestCase):
             ],
         )
         wrong_identity_client.projects.assert_not_called()
-        self.assertEqual(mismatch_client.claim_calls, [])
+        self.assertEqual(
+            mismatch_client.claim_calls,
+            [("other-project", "issue"), ("other-project", "pull_request")],
+        )
         encoded = json.dumps(snapshot, sort_keys=True)
         self.assertNotIn("project-mismatch-secret", encoded)
 
@@ -1902,26 +1951,29 @@ class ControlRoomTests(unittest.TestCase):
             ],
         )
 
+    def krab_reader(self, identity: KrabIdentity, role: str) -> FakeKrabClient:
+        project = KrabProject(
+            project_id=self.project["krab_project_id"],
+            project_key="box-project",
+            role=role,
+            label="Project",
+            content_risk_flags=(),
+        )
+        return FakeKrabClient(
+            identity,
+            (project,),
+            {
+                kind: WorkClaimPage("box-project", kind, ())
+                for kind in ("issue", "pull_request")
+            },
+        )
+
     def test_live_krab_claims_use_the_highest_role_available(self) -> None:
         second = KrabIdentity("usr_" + "a" * 32, "z_agent", 1)
         stored = self.database.store_krab_identity(
             self.instance["id"], second, "file:/private/second-secret"
         )
         calls = [("box-project", "issue"), ("box-project", "pull_request")]
-
-        def client(identity, role):
-            project = KrabProject(
-                project_id=self.project["krab_project_id"],
-                project_key="box-project",
-                role=role,
-                label="Project",
-                content_risk_flags=(),
-            )
-            return FakeKrabClient(
-                identity,
-                (project,),
-                {kind: WorkClaimPage(key, kind, ()) for key, kind in calls},
-            )
 
         for first_role, second_role, selected in (
             ("member", "admin", 1),
@@ -1936,8 +1988,8 @@ class ControlRoomTests(unittest.TestCase):
         ):
             with self.subTest(roles=(first_role, second_role)):
                 clients = [
-                    client(self.krab_identity, first_role),
-                    client(second, second_role),
+                    self.krab_reader(self.krab_identity, first_role),
+                    self.krab_reader(second, second_role),
                 ]
                 snapshot = ControlRoom(
                     self.database,

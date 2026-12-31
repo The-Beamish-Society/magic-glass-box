@@ -17,6 +17,53 @@ from scripts.check_live_krab_transport import main
 
 
 class ReviewerActivityEvidenceTests(unittest.TestCase):
+    def test_schema_11_session_uses_two_reviewers_and_older_sessions_use_a_member(self):
+        from scripts.check_live_krab_transport import _configure_participants
+
+        for schema in (7, 8, 9, 10, 11):
+            with self.subTest(schema=schema):
+                database = mock.Mock(spec=["create_user", "add_project_member"])
+                database.create_user.return_value = ({}, "peer-token")
+                role, participants, token = _configure_participants(database, schema)
+                expected_role = "reviewer" if schema == 11 else "member"
+                members = {"agent_one": "coordinator", "reviewer": expected_role}
+                if schema == 11:
+                    members["peer"] = "reviewer"
+                    database.create_user.assert_called_once_with("peer")
+                    self.assertEqual(token, "peer-token")
+                else:
+                    database.create_user.assert_not_called()
+                    self.assertIsNone(token)
+                self.assertEqual(role, expected_role)
+                self.assertCountEqual(participants, members)
+                self.assertCountEqual(
+                    database.add_project_member.call_args_list,
+                    [
+                        mock.call("box-project", handle, assigned)
+                        for handle, assigned in members.items()
+                    ],
+                )
+
+    def test_mixed_roles_must_be_observed_on_the_correct_projects(self):
+        from scripts.check_live_krab_transport import _coordinator_roles
+
+        agent = mock.Mock()
+        box = SimpleNamespace(project_key="box-project", role="coordinator")
+        other = SimpleNamespace(project_key="other-project", role="reviewer")
+        agent.projects.return_value = (other, box)
+        self.assertEqual(
+            _coordinator_roles(agent, 11),
+            {"box-project": "coordinator", "other-project": "reviewer"},
+        )
+        unchanged = SimpleNamespace(project_key="other-project", role="coordinator")
+        for projects in ((box,), (box, unchanged), (other,), (box, unchanged, other)):
+            with (
+                self.subTest(projects=projects),
+                self.assertRaisesRegex(RuntimeError, "project roles"),
+            ):
+                agent.projects.return_value = projects
+                _coordinator_roles(agent, 11)
+
     def test_both_filtered_pages_must_match_the_coordinators_events(self):
         from scripts.check_live_krab_transport import _verify_reviewer_activity
 
@@ -28,24 +75,36 @@ class ReviewerActivityEvidenceTests(unittest.TestCase):
         other = SimpleNamespace(events=(middle,), next_cursor=2)
         tail = SimpleNamespace(events=(), next_cursor=2)
         claim_page = SimpleNamespace(claims=("shared",))
+        missing = SimpleNamespace(claims=())
 
         def check(
             all_events=project,
             mine=visible,
             theirs=other,
             empty=tail,
+            mine_claims=claim_page,
             claims=claim_page,
         ):
             reviewer, peer = mock.Mock(), mock.Mock()
             reviewer.activity.return_value = mine
             peer.activity.side_effect = [theirs, empty]
-            reviewer.work_claims.return_value = claim_page
+            reviewer.work_claims.return_value = mine_claims
             peer.work_claims.return_value = claims
             _verify_reviewer_activity(all_events, reviewer, peer, "two")
-            peer.activity.assert_called_with("box-project", after=2)
+            peer.activity.assert_called_with("box-project", after=theirs.next_cursor)
 
         check()
+        duplicate = SimpleNamespace(item_id="two", event_seq=4)
         for mismatch in (
+            {
+                "all_events": SimpleNamespace(events=(first, middle, last, duplicate)),
+                "theirs": SimpleNamespace(events=(middle, duplicate), next_cursor=4),
+                "empty": SimpleNamespace(events=(), next_cursor=4),
+            },
+            {
+                "all_events": other,
+                "mine": SimpleNamespace(events=()),
+            },
             {"all_events": visible},
             {"mine": project},
             {
@@ -55,7 +114,8 @@ class ReviewerActivityEvidenceTests(unittest.TestCase):
             {"theirs": SimpleNamespace(events=(first, middle), next_cursor=2)},
             {"empty": SimpleNamespace(events=(), next_cursor=3)},
             {"empty": other},
-            {"claims": SimpleNamespace(claims=())},
+            {"claims": missing},
+            {"mine_claims": missing, "claims": missing},
         ):
             with self.subTest(mismatch=mismatch), self.assertRaises(RuntimeError):
                 check(**mismatch)
@@ -229,6 +289,8 @@ class LiveKrabTransportProofTests(unittest.TestCase):
             self.stable_083_source, 10, self.STABLE_083_COMMIT
         )
         self.assertEqual(evidence["participant_role"], "member")
+        self.assertEqual(evidence["krab_schema_contract"], 10)
+        self.assertEqual(evidence["coordinator_roles"]["other-project"], "coordinator")
         self.assertEqual(evidence["reviewer_activity"], "not_available")
 
     def test_085_reviewers_share_claims_but_see_only_their_own_activity(self) -> None:
@@ -237,6 +299,11 @@ class LiveKrabTransportProofTests(unittest.TestCase):
         )
         self.assertEqual(evidence["control_room_role"], "coordinator")
         self.assertEqual(evidence["participant_role"], "reviewer")
+        self.assertEqual(
+            evidence["coordinator_roles"],
+            {"box-project": "coordinator", "other-project": "reviewer"},
+        )
+        self.assertNotIn("krab_schema_contract", evidence)
         self.assertEqual(evidence["reviewer_activity"], "separate_threads_with_gaps")
         self.assertFalse(evidence["private_content_persisted_by_mgb"])
 
@@ -278,7 +345,7 @@ class LiveKrabTransportProofTests(unittest.TestCase):
         )
         return evidence
 
-    def test_schema_contract_mismatch_fails_without_fallback(self) -> None:
+    def test_database_schema_mismatch_fails_without_fallback(self) -> None:
         with (
             mock.patch(
                 "sys.argv",
@@ -290,7 +357,7 @@ class LiveKrabTransportProofTests(unittest.TestCase):
                     "8",
                 ],
             ),
-            self.assertRaisesRegex(RuntimeError, "schema contract mismatch"),
+            self.assertRaisesRegex(RuntimeError, "database schema mismatch"),
         ):
             main()
 

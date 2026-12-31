@@ -1716,6 +1716,15 @@ class KrabClientTests(unittest.TestCase):
         with self.assertRaisesRegex(KrabError, "strictly ordered"):
             client.activity("box-project", after=1)
 
+    def test_activity_events_must_advance_past_the_requested_cursor(self):
+        for sequences in ((3,), (5,), (3, 9), (5, 9), (9, 7)):
+            with self.subTest(sequences=sequences):
+                events = [valid_event(n) for n in sequences]
+                page = activity_response(events, after=5)
+                client, _ = client_for(FakeResponse(200, page))
+                with self.assertRaisesRegex(KrabError, "strictly ordered"):
+                    client.activity("box-project", after=5)
+
     def test_work_claim_queue_is_typed_metadata_only_and_filterable(self) -> None:
         payload = work_claim_response()
         payload["claims"][0]["trusted_metadata"]["external_id"] = "Owner/repository#42"
@@ -2634,7 +2643,7 @@ class KrabClientTests(unittest.TestCase):
                 "content_risk_flags": [],
             }
 
-        for role in ("member", "coordinator", "admin"):
+        for role in ("reviewer", "member", "coordinator", "admin"):
             client, _ = client_for(FakeResponse(200, {"projects": [entry(role)]}))
             self.assertEqual(client.projects()[0].role, role)
 

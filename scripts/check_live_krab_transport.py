@@ -15,6 +15,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from imitation_krab.db import Database as KrabDatabase
+
     from magic_glass_box.krab import ActivityPage, KrabClient
 
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -197,6 +199,33 @@ def _verify_published_atomic_schemas(krab_source: Path, schema: int) -> str:
     return "submission_and_review_exact"
 
 
+def _configure_participants(
+    database: KrabDatabase, schema: int
+) -> tuple[str, list[str], str | None]:
+    database.add_project_member("box-project", "agent_one", "coordinator")
+    role = "reviewer" if schema == 11 else "member"
+    database.add_project_member("box-project", "reviewer", role)
+    participants = ["agent_one", "reviewer"]
+    peer_token = None
+    if schema == 11:
+        _, peer_token = database.create_user("peer")
+        database.add_project_member("box-project", "peer", "reviewer")
+        participants.append("peer")
+    return role, participants, peer_token
+
+
+def _coordinator_roles(agent: KrabClient, schema: int) -> dict[str, str]:
+    roles = sorted((p.project_key, p.role) for p in agent.projects())
+    expected = [("box-project", "coordinator")]
+    if schema >= 8:
+        expected.append(
+            ("other-project", "reviewer" if schema == 11 else "coordinator")
+        )
+    if roles != expected:
+        raise RuntimeError("unexpected coordinator project roles in Krab")
+    return dict(roles)
+
+
 def _verify_reviewer_activity(
     project: ActivityPage,
     reviewer: KrabClient,
@@ -237,7 +266,7 @@ def main() -> int:
 
     if args.krab_schema != SCHEMA_VERSION:
         raise RuntimeError(
-            "Krab schema contract mismatch: "
+            "Krab database schema mismatch: "
             f"requested {args.krab_schema}, source provides {SCHEMA_VERSION}"
         )
     published_reply_schema = _verify_published_reply_schema(
@@ -245,6 +274,10 @@ def main() -> int:
     )
     published_atomic_schemas = _verify_published_atomic_schemas(
         krab_source, args.krab_schema
+    )
+    # Retain the old output alias only for fixtures that already exposed it.
+    legacy_fields = (
+        {"krab_schema_contract": args.krab_schema} if args.krab_schema <= 10 else {}
     )
     mgb_schema_contract = min(args.krab_schema, 9)
 
@@ -270,14 +303,9 @@ def main() -> int:
         krab_project = krab_database.create_project(
             "box-project", "Magic Glass Box live transport"
         )
-        krab_database.add_project_member("box-project", "agent_one", "coordinator")
-        participant_role = "reviewer" if args.krab_schema == 11 else "member"
-        krab_database.add_project_member("box-project", "reviewer", participant_role)
-        participants = ["agent_one", "reviewer"]
-        if args.krab_schema == 11:
-            _, peer_token = krab_database.create_user("peer")
-            krab_database.add_project_member("box-project", "peer", "reviewer")
-            participants.append("peer")
+        participant_role, participants, peer_token = _configure_participants(
+            krab_database, args.krab_schema
+        )
         agent_actor = krab_database.authenticate(agent_token)
         reviewer_actor = krab_database.authenticate(reviewer_token)
         if agent_actor is None:
@@ -347,6 +375,7 @@ def main() -> int:
         agent_client = KrabClient(base_url, agent_token)
         reviewer_client = KrabClient(base_url, reviewer_token)
         try:
+            coordinator_roles = _coordinator_roles(agent_client, args.krab_schema)
             token_directory = root / "tokens"
             token_directory.mkdir(mode=0o700)
             agent_token_path = token_directory / "agent.token"
@@ -483,7 +512,7 @@ def main() -> int:
 
             response_body = "LIVE PRIVATE HUMAN RESPONSE"
             private_texts = [request_body, response_body]
-            if args.krab_schema == 11:
+            if peer_token is not None:
                 peer_client = KrabClient(base_url, peer_token)
                 peer_body = "LIVE PRIVATE SECOND REVIEW"
                 private_texts.append(peer_body)
@@ -695,7 +724,7 @@ def main() -> int:
                 raise RuntimeError("live response is missing from project activity")
             project_activity_reply_binding = "absent"
             reviewer_activity = "not_available"
-            if args.krab_schema == 11:
+            if peer_token is not None:
                 _verify_reviewer_activity(
                     activity, reviewer_client, peer_client, peer_item.item_id
                 )
@@ -886,7 +915,8 @@ def main() -> int:
                         "run_state": accepted.run_state,
                         "idempotency_replay": "same_item",
                         "reminder_idempotency_replay": "same_event",
-                        "krab_schema_contract": args.krab_schema,
+                        **legacy_fields,
+                        "coordinator_roles": coordinator_roles,
                         "krab_database_schema": args.krab_schema,
                         "mgb_schema_contract": mgb_schema_contract,
                         "krab_source_commit": source_commit,

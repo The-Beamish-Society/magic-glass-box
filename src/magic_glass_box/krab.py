@@ -41,6 +41,9 @@ ITEM_STATUS = {
 }
 COMPLETION_POLICIES = {"workflow", "receipt"}
 EVENT_KINDS = {"item.created", "status.changed", "item.reminded"}
+# Lowest to highest preference for reading shared claims. Permissions are
+# checked separately against the role on the specific project.
+PROJECT_ROLES = ("reviewer", "member", "coordinator", "admin")
 WORK_CLAIM_KINDS = {"issue", "pull_request"}
 WORK_CLAIM_STATUSES = {
     "available",
@@ -1100,12 +1103,7 @@ class KrabClient:
             except ValueError as exc:
                 raise KrabError("invalid project identifier") from exc
             role = metadata["role"]
-            if not isinstance(role, str) or role not in {
-                "member",
-                "reviewer",
-                "coordinator",
-                "admin",
-            }:
+            if not isinstance(role, str) or role not in PROJECT_ROLES:
                 raise KrabError("invalid project role")
             projects.append(
                 KrabProject(
@@ -2014,12 +2012,11 @@ class KrabClient:
         if not isinstance(entries, list) or len(entries) > limit:
             raise KrabError("invalid activity event list")
         events = tuple(self._activity_event(entry, key) for entry in entries)
-        if any(
-            current.event_seq <= previous.event_seq
-            for previous, current in zip(events, events[1:], strict=False)
-        ):
-            raise KrabError("activity events are not strictly ordered")
-        expected_cursor = events[-1].event_seq if events else after
+        expected_cursor = after
+        for event in events:
+            if event.event_seq <= expected_cursor:
+                raise KrabError("activity events are not strictly ordered")
+            expected_cursor = event.event_seq
         if next_cursor != expected_cursor:
             raise KrabError("activity next cursor does not match its events")
         return ActivityPage(

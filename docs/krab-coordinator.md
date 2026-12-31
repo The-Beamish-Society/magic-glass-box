@@ -24,7 +24,8 @@ A project may report the `reviewer` role alongside `member`, `coordinator`
 and `admin`. A reviewer can see shared claim status, assignment, version and
 round. Their messages and review notifications are limited to conversations
 they took part in. Gaps between visible activity sequence numbers are normal.
-Keep the last returned cursor. A reviewer on one project can still
+Each event must advance beyond the requested cursor and the previous event.
+An empty page keeps the cursor unchanged. A reviewer on one project can still
 coordinate another. Only a coordinator or administrator on the target
 project can approve a claim or supply its recovery inventory. MGB checks
 the role again after the inventory read.
@@ -216,10 +217,11 @@ session creator or a project admin and only after every item is terminal.
 
 The development proof starts only an ephemeral loopback Krab server and uses
 temporary Krab and MGB databases. It never probes or changes a registered Krab
-instance. The caller must select the exact source database schema explicitly;
-the proof maps only the already-published MGB wire contract for that source,
-does not infer capabilities from a server version, and does not retry under
-another contract.
+instance. Pass the expected database schema with `--krab-schema` (default 7).
+The proof reports the checked schema as `krab_database_schema` and the
+selected wire contract as `mgb_schema_contract`. Schemas 7 through 10 retain
+the legacy `krab_schema_contract` alias for the database schema. The proof
+never retries under another contract.
 
 ```console
 PYTHONPATH=src python scripts/check_live_krab_transport.py \
@@ -247,7 +249,13 @@ The schema 11 proof checks two reviewers in the same session on the same
 claim. It compares their filtered activity to the coordinator's view and
 checks that an empty page preserves the cursor. Both reviewers see the same
 claim metadata. The control room still reads shared claims through the
-coordinator, who is a reviewer on a different project.
+coordinator. The proof checks the roles Krab actually returned for both
+projects and records them in `coordinator_roles`. It fails if the coordinator
+is missing the reviewer role on the second project.
+
+The regular suite checks the fixture roles, participant list, returned
+project roles, activity split, cursor and shared claims without a sibling
+checkout. Only the live HTTP tests require the pinned Krab sources.
 
 Release evidence must pin an exact clean Krab commit. The proof only uses
 its temporary instance and leaves registered instances unchanged.
