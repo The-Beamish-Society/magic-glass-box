@@ -100,13 +100,21 @@ class FixtureSourceTests(unittest.TestCase):
             self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
 
     def test_failed_ci_fetch_fails_the_suite_instead_of_skipping(self):
-        failure = subprocess.CalledProcessError(1, ["git", "fetch"])
-        with (
-            mock.patch.dict(os.environ, GITHUB_ACTIONS="true"),
-            mock.patch("subprocess.run", side_effect=[None, failure]),
-            self.assertRaises(subprocess.CalledProcessError),
+        for failure in (
+            subprocess.CalledProcessError(128, ["git", "fetch"]),
+            subprocess.TimeoutExpired(["git", "fetch"], timeout=90),
         ):
-            _prepare_repository("git", Path("sibling"), Path("target"), ("a",))
+            with self.subTest(failure=type(failure).__name__):
+                # Catch SkipTest explicitly so the guard cannot skip itself.
+                with (
+                    mock.patch.dict(os.environ, GITHUB_ACTIONS="true"),
+                    mock.patch("subprocess.run", side_effect=[None, failure]),
+                    self.assertRaises(
+                        (subprocess.SubprocessError, unittest.SkipTest)
+                    ) as caught,
+                ):
+                    _prepare_repository("git", Path("sibling"), Path("target"), ("a",))
+                self.assertIs(caught.exception, failure)
 
     def test_missing_sibling_outside_ci_never_triggers_a_download(self):
         with (
