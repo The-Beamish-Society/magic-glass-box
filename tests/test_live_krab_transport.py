@@ -116,6 +116,38 @@ class FixtureSourceTests(unittest.TestCase):
                     _prepare_repository("git", Path("sibling"), Path("target"), ("a",))
                 self.assertIs(caught.exception, failure)
 
+    def test_ci_live_class_reports_unavailable_fixtures_as_errors(self):
+        # Exercise unittest's handling of setUpClass, including its skip path.
+        class Probe(LiveKrabTransportProofTests):
+            def runTest(self):
+                self.fail("ran the live test without its required fixtures")
+
+        fetch = ["git", "fetch"]
+        failures = (
+            (subprocess.CalledProcessError(128, fetch), "CalledProcessError"),
+            (subprocess.TimeoutExpired(fetch, timeout=90), "TimeoutExpired"),
+            (None, "could not materialize"),
+        )
+        for fetch_result, expected in failures:
+            with (
+                self.subTest(expected=expected),
+                mock.patch.dict(os.environ, GITHUB_ACTIONS="true"),
+                mock.patch(
+                    "subprocess.run",
+                    side_effect=[
+                        None,  # git init
+                        fetch_result,
+                        subprocess.CompletedProcess(["git", "worktree"], 128),
+                    ],
+                ),
+            ):
+                result = unittest.TestResult()
+                unittest.TestSuite([Probe()]).run(result)
+                self.assertEqual(result.skipped, [])
+                self.assertEqual(result.testsRun, 0)
+                self.assertEqual(len(result.errors), 1)
+                self.assertIn(expected, result.errors[0][1])
+
     def test_missing_sibling_outside_ci_never_triggers_a_download(self):
         with (
             tempfile.TemporaryDirectory() as temp,
