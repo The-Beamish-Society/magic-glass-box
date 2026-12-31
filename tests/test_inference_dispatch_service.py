@@ -46,7 +46,7 @@ from magic_glass_box.provider import (
 )
 from magic_glass_box.results import ResultManifest
 from magic_glass_box.service import AcceptedProviderResponse, ControlPlane
-from tests.baseline_source import ProjectSource
+from tests.baseline_source import ProjectSource, upgrade_from_67
 from tests.schema_helpers import downgrade_workflow_policy_activation
 
 
@@ -1236,6 +1236,8 @@ class InferenceDispatchServiceTests(unittest.TestCase):
         (notice,) = self.database.baseline_notices(run["id"])
         self.assertEqual(notice["decision_sequence"], moved["sequence"])
         self.assertIsNone(notice["acknowledged_at"])
+        upgraded = upgrade_from_67(self.database)
+        self.assertEqual(upgraded.baseline_notices(run["id"]), [notice])
 
     def test_quota_pause_wakes_same_run_with_pinned_authority_and_budget(self) -> None:
         automatic = SupervisionPolicy.from_mapping(

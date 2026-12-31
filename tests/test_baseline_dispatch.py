@@ -30,12 +30,11 @@ from tests import (
     test_work_memory,
     test_workflow_plan_admission,
 )
-from tests.baseline_source import ProjectSource
+from tests.baseline_source import ProjectSource, upgrade_from_67
 from tests.planning_execution_helpers import (
     PlanningExecutionFixture,
     fail_after_statement,
 )
-from tests.schema_helpers import drop_baseline_dispatch
 
 PROJECT = "planning-execution"
 
@@ -294,6 +293,14 @@ class RunDriftTests(DispatchFixture):
         )
         self.assertEqual([item["source_revision"] for item in notices], [self.a] * 2)
 
+        latest = self.decide(self.c)
+        upgraded = upgrade_from_67(self.database)
+        self.assertEqual(upgraded.baseline_notices(other["id"]), [])
+        self.assertEqual(
+            [n["decision_sequence"] for n in upgraded.baseline_notices(current["id"])],
+            [latest["sequence"]],
+        )
+
     def test_unbound_run_defaults_to_admitted_head_and_cannot_switch(self):
         self.decide(self.a)
         self.decide(self.b, "decline")
@@ -326,6 +333,13 @@ class RunDriftTests(DispatchFixture):
         self.decide(self.b)
         self.assert_claim_refused(
             run_id, "BaselineMismatchError", "admitted project baseline"
+        )
+
+    def test_pre_admission_planner_context_refusal_keeps_the_legacy_cli_error(self):
+        planner = self.queue_planner()
+        self.change_project_context()
+        self.assert_claim_refused(
+            planner, "RunOrchestrationError", "run could not be claimed for execution"
         )
 
     def test_cli_distinguishes_stale_context_on_standalone_and_planning_runs(self):
@@ -363,6 +377,20 @@ class RunDriftTests(DispatchFixture):
         self.assertEqual(self.database.get_run(run_id)["state"], "queued")
 
     def test_admission_during_preparation_reports_the_reason_after_cleanup(self):
+        self.assert_launch_refusal_after_cleanup(
+            lambda: self.decide(self.b),
+            "BaselineMismatchError",
+            "admitted project baseline",
+        )
+
+    def test_context_during_preparation_reports_the_reason_after_cleanup(self):
+        self.assert_launch_refusal_after_cleanup(
+            self.change_project_context,
+            "ProjectContextChangedError",
+            "project context changed",
+        )
+
+    def assert_launch_refusal_after_cleanup(self, advance, code, message):
         self.database.add_project_context(
             PROJECT,
             ProjectContext.from_mapping(
@@ -383,15 +411,15 @@ class RunDriftTests(DispatchFixture):
 
         def advance_while_preparing(*args):
             prepared = prepare(*args)
-            self.decide(self.b)
+            advance()
             return replace(prepared, revision=self.a)
 
         with (
             mock.patch.object(workspaces, "prepare", advance_while_preparing),
-            self.assertRaisesRegex(ConflictError, "admitted project baseline") as exc,
+            self.assertRaisesRegex(ConflictError, message) as exc,
         ):
             coordinator.execute(run_id)
-        self.assertEqual(type(exc.exception).__name__, "BaselineMismatchError")
+        self.assertEqual(type(exc.exception).__name__, code)
         self.assertEqual(self.database.get_run(run_id)["state"], "failed")
         self.assertEqual(executor.cleanup_calls, [run_id])
         self.assertEqual(workspaces.cleanup_calls, [run_id])
@@ -419,6 +447,8 @@ class RunDriftTests(DispatchFixture):
             )
         self.assertEqual(self.database.baseline_notices(queued["id"]), [])
         self.assertEqual(self.database.baseline_notices(cancelled["id"]), [])
+        upgraded = upgrade_from_67(self.database)
+        self.assertEqual(upgraded.baseline_notices(cancelled["id"]), [])
         self.assertEqual(self.database.get_run(queued["id"])["state"], "queued")
 
     def test_manual_run_cannot_switch_to_new_baseline_or_launch_on_stale_context(self):
@@ -610,6 +640,15 @@ class RunDriftTests(DispatchFixture):
         self.assertEqual(still_held["state"], "ruling_required")
         self.assertEqual(still_held["rulings"], held["rulings"])
 
+    def open_question(self, run_id, attempt):
+        return self.database.open_interaction(
+            run_id,
+            kind=InteractionKind.QUESTION,
+            recipient_krab_identity_id=self.planner_identity["id"],
+            request_item_id="itm_" + "5" * 32,
+            expected_run_version=attempt["run_version"],
+        )
+
     def test_replacement_replays_the_prior_receipt_but_signs_its_own(self):
         self.decide(self.a)
         run_id = self.standalone(session="ses_" + "4" * 32)["id"]
@@ -619,13 +658,7 @@ class RunDriftTests(DispatchFixture):
         receipt = self.request(run_id, "baseline.acknowledge", **args)
         self.assertEqual(receipt["result"]["attempt_id"], first["id"])
 
-        question = self.database.open_interaction(
-            run_id,
-            kind=InteractionKind.QUESTION,
-            recipient_krab_identity_id=self.planner_identity["id"],
-            request_item_id="itm_" + "5" * 32,
-            expected_run_version=first["run_version"],
-        )
+        question = self.open_question(run_id, first)
         self.finish_attempt(first, workspace_name="parked")
         # Returning to A permits this standalone run to resume its pinned
         # source. No workflow approval is involved.
@@ -667,13 +700,7 @@ class RunDriftTests(DispatchFixture):
         self.decide(self.a)
         run_id = self.standalone(session="ses_" + "4" * 32)["id"]
         attempt = self.launch(self.prepare(run_id), self.a)
-        self.database.open_interaction(
-            run_id,
-            kind=InteractionKind.QUESTION,
-            recipient_krab_identity_id=self.planner_identity["id"],
-            request_item_id="itm_" + "5" * 32,
-            expected_run_version=attempt["run_version"],
-        )
+        self.open_question(run_id, attempt)
 
         moved = self.decide(self.b)
         self.assertEqual(self.database.get_run(run_id)["state"], "waiting_for_input")
@@ -695,8 +722,28 @@ class RunDriftTests(DispatchFixture):
 
     def test_manual_state_change_has_no_worker_to_acknowledge(self):
         self.decide(self.a)
-        run_id = self.standalone()["id"]
-        for version, target in enumerate((RunState.PREPARING, RunState.RUNNING), 1):
+        self.assert_no_manual_receipt(self.standalone()["id"])
+
+    def test_manual_restart_cannot_sign_as_a_finished_attempt(self):
+        self.decide(self.a)
+        run_id = self.standalone(session="ses_" + "4" * 32)["id"]
+        first = self.launch(self.prepare(run_id), self.a)
+        question = self.open_question(run_id, first)
+        self.finish_attempt(first, workspace_name="finished")
+        self.database.answer_interaction(
+            question["id"], response_item_id="itm_" + "6" * 32, expected_version=1
+        )
+        self.assertNotEqual(
+            self.database.get_run_attempt(first["id"])["state"], "running"
+        )
+        self.assert_no_manual_receipt(run_id)
+
+    def assert_no_manual_receipt(self, run_id):
+        queued = self.database.get_run(run_id)
+        self.assertEqual(queued["state"], "queued")
+        for version, target in enumerate(
+            (RunState.PREPARING, RunState.RUNNING), queued["version"]
+        ):
             self.database.transition_run(
                 run_id, target=target, expected_version=version
             )
@@ -770,25 +817,34 @@ class RunDriftTests(DispatchFixture):
     def test_upgrade_from_67_shows_existing_mismatch_once_and_never_invents_receipt(
         self,
     ):
+        self.decide(self.a)
         plan = self.approved()
         run = self.create_producer(self.start())
         self.launch(self.prepare(run["id"]), self.a)
-        self.decide(self.b)
+        queued = self.standalone()["id"]
+        preparing = self.standalone()["id"]
+        self.prepare(preparing)
+        waiting = self.standalone(session="ses_" + "4" * 32)["id"]
+        self.open_question(waiting, self.launch(self.prepare(waiting), self.a))
+        change = self.decide(self.b)
         matching = self.standalone()["id"]
         self.launch(self.prepare(matching), self.b)
         self.decide(self.c, "decline")
-        with closing(self.database.connect()) as db:
-            drop_baseline_dispatch(db)
-            db.execute("PRAGMA user_version=67")
-        restarted = Database(self.database_path)
-        for _ in range(2):
-            self.assertEqual(restarted.initialize()["schema_version"], 68)
-            self.assertEqual(restarted.baseline_notices(matching), [])
-            current = restarted.get_run(run["id"])
+        restarted = upgrade_from_67(self.database)
+        self.assertEqual(restarted.initialize()["schema_version"], 68)
+        for unaffected in (matching, queued, preparing):
+            self.assertEqual(restarted.baseline_notices(unaffected), [])
+        for affected in (run["id"], waiting):
+            current = restarted.get_run(affected)
             self.assertEqual(current["source_revision"], self.a)
+            history = restarted.baseline_notices(affected)
+            self.assertEqual(len(history), 1)
+            notice = history[0]
+            self.assertEqual(notice["decision_sequence"], change["sequence"])
+            self.assertEqual(notice["head"], self.b)
+            self.assertIsNone(notice["acknowledged_at"])
             self.assertEqual(current["baseline_drift"]["pending_count"], 1)
-            self.assertEqual(current["baseline_drift"]["next"]["head"], self.b)
-            self.assertFalse(self.current(plan)["approval_effective"])
+        self.assertFalse(self.current(plan)["approval_effective"])
 
     def test_waiting_run_has_a_durable_obligation_and_cannot_resume_on_an_old_pin(self):
         self.decide(self.a)

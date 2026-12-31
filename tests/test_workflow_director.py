@@ -76,6 +76,7 @@ from magic_glass_box.workflows import (
     IMPLEMENTATION_TEMPLATE_REVISION,
     WorkflowConfigurationSpec,
 )
+from tests.baseline_source import ProjectSource, upgrade_from_67
 from tests.schema_helpers import drop_krab_recovery
 from tests.test_github_provider import (
     FakeGitHubAPI,
@@ -736,6 +737,26 @@ class WorkflowDirectorTests(unittest.TestCase):
             )
         )
         return advanced, gate, reviewer
+
+    def test_stale_workflow_reviewer_is_blocked_without_a_delivery_obligation(self):
+        source = ProjectSource(
+            self.root, self.database, "workflow-project", repository=self.repository
+        )
+        source.decide(self.base)
+        _, _, reviewer = self.drive_build_to_review(
+            self.execution, before="base\n", after="candidate\n"
+        )
+        source.decide(source.b)
+        self.assertEqual(self.database.baseline_notices(reviewer["id"]), [])
+        upgraded = upgrade_from_67(self.database)
+        self.assertEqual(upgraded.baseline_notices(reviewer["id"]), [])
+        with self.assertRaisesRegex(ConflictError, "baseline"):
+            upgraded.begin_run_attempt(
+                reviewer["id"],
+                runtime_adapter="command",
+                owner_id="review",
+                expected_run_version=reviewer["version"],
+            )
 
     def test_retry_preserves_the_directed_workflow_role(self) -> None:
         self.assertFalse(

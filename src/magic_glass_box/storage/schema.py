@@ -8431,15 +8431,34 @@ CREATE TRIGGER baseline_ack_immutable_delete BEFORE DELETE ON baseline_acknowled
 BEGIN
     SELECT RAISE(ABORT, 'baseline acknowledgement is immutable');
 END;
+-- Use the same bindings for launch, live delivery and migration. Independent
+-- candidate work can still start after the project moves. Workflows must
+-- revalidate their bound plan, so a blocked start owes no receipt.
+CREATE VIEW baseline_run_sources AS
+    SELECT r.id, r.project_id, r.source_revision, r.context_version_id, r.state,
+           EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
+               AS workflow_bound,
+           (EXISTS (SELECT 1 FROM integration_gate_review_runs WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM integration_gate_change_runs WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM integration_gate_maintainer_change_runs
+                       WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM advisory_run_bindings WHERE run_id=r.id))
+               AS candidate
+    FROM runs r;
+
+CREATE VIEW baseline_notice_targets AS
+    SELECT id, project_id, source_revision FROM baseline_run_sources
+    WHERE state IN ('running','waiting_for_input','paused')
+       OR (state IN ('queued','preparing') AND candidate AND NOT workflow_bound);
+
 -- Reconcile only the current mismatch on upgrade. Earlier delivery is unknown.
 INSERT INTO baseline_notices(run_id,decision_sequence,source_revision)
-SELECT r.id, d.sequence, r.source_revision FROM runs r
+SELECT r.id, d.sequence, r.source_revision FROM baseline_notice_targets r
 JOIN baseline_decisions d ON d.sequence=(
     SELECT MAX(sequence) FROM baseline_decisions
     WHERE project_id=r.project_id AND decision='admit')
 JOIN project_observations o ON o.sequence=d.observation_sequence
-WHERE r.state IN ('running','waiting_for_input','paused')
-  AND r.source_revision IS NOT json_extract(o.facts_json,'$.remote.head');
+WHERE r.source_revision IS NOT json_extract(o.facts_json,'$.remote.head');
 
 CREATE INDEX baseline_change_history ON baseline_decisions(project_id, sequence)
     WHERE decision='admit'

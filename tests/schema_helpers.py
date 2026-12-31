@@ -10,6 +10,8 @@ def drop_baseline_dispatch(connection: sqlite3.Connection) -> None:
     connection.executescript("""
         DROP TABLE IF EXISTS baseline_acknowledgements;
         DROP TABLE IF EXISTS baseline_notices;
+        DROP VIEW IF EXISTS baseline_notice_targets;
+        DROP VIEW IF EXISTS baseline_run_sources;
         DROP VIEW IF EXISTS baseline_changes;
         DROP INDEX IF EXISTS baseline_change_history;
         DROP INDEX IF EXISTS work_planning_selection_exact;

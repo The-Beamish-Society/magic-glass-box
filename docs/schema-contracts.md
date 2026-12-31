@@ -536,8 +536,11 @@ distinct identities. This interface uses the existing database schema.
 Control-plane schema v68 adds `baseline_notices` and
 `baseline_acknowledgements`. Both are append-only and identify a run and
 an exact admission sequence. Each receipt also identifies the running
-attempt that acknowledged it. The upgrade records a current mismatch for
-in-flight work and never fabricates a receipt. New planning selections
+attempt that acknowledged it. Admission and the v67 upgrade share the
+`baseline_notice_targets` view. It covers running, waiting and paused
+work plus queued or preparing independent candidate assignments.
+The upgrade records only a mismatch with the latest admission and never
+fabricates a receipt. New planning selections
 include the admitted commit and tree in their environment digest when
 available. The exact-selection index includes the latest change sequence,
 so a return to the same commit allows a new plan. Existing selections lack

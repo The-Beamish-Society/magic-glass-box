@@ -41,7 +41,7 @@ from magic_glass_box.storage.schema import SCHEMA_V37, SCHEMA_VERSION
 from magic_glass_box.supervision import Supervisor
 from magic_glass_box.workflows import ADVISORY_REVIEW_TEMPLATE_ID
 from magic_glass_box.workspace import GitSnapshotter, WorkspaceManager
-from tests.baseline_source import ProjectSource
+from tests.baseline_source import ProjectSource, upgrade_from_67
 from tests.schema_helpers import downgrade_workflow_policy_activation
 
 OWNER_ID = "advisory-ledger-test"
@@ -673,6 +673,12 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
     def test_candidate_reviewers_keep_their_source_and_see_admission_across_launch(
         self,
     ) -> None:
+        self.assert_admission_across_launch(upgrade=False)
+
+    def test_upgraded_candidate_reviewers_see_admission_across_launch(self) -> None:
+        self.assert_admission_across_launch(upgrade=True)
+
+    def assert_admission_across_launch(self, *, upgrade: bool) -> None:
         source = self.admit_project()
         execution = self.start()
         running, preparing, queued = [
@@ -683,6 +689,8 @@ class AdvisoryExecutionStorageTests(unittest.TestCase):
         claimed = self.prepare_reviewer(preparing)
 
         decision = source.decide(source.b)
+        if upgrade:
+            upgrade_from_67(self.database)
         self.launch_reviewer(claimed)
         self.launch_reviewer(self.prepare_reviewer(queued))
 

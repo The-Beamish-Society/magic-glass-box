@@ -57,16 +57,6 @@ def require_baseline_source(pin: dict[str, Any] | None, source: str | None) -> N
         )
 
 
-# An independent candidate stays launchable after the project moves. Use the
-# same bindings when checking its source and when recording pending notices.
-_CANDIDATE = """(
-    EXISTS (SELECT 1 FROM integration_gate_review_runs WHERE run_id=r.id)
-    OR EXISTS (SELECT 1 FROM integration_gate_change_runs WHERE run_id=r.id)
-    OR EXISTS (SELECT 1 FROM integration_gate_maintainer_change_runs WHERE run_id=r.id)
-    OR EXISTS (SELECT 1 FROM advisory_run_bindings WHERE run_id=r.id)
-)"""
-
-
 def require_run_baseline(
     db: sqlite3.Connection, run_id: str, source_revision: str | None
 ) -> None:
@@ -76,13 +66,9 @@ def require_run_baseline(
     advisory assignment has its own exact candidate, not a project checkout.
     """
     row = db.execute(
-        f"""
-        SELECT r.project_id, r.source_revision, r.context_version_id,
-               {_CANDIDATE} AS candidate
-        FROM runs r WHERE r.id=?
-          AND NOT EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
-          AND NOT EXISTS (SELECT 1 FROM work_planning_run_bindings WHERE run_id=r.id)
-        """,  # noqa: S608 - only the fixed candidate predicate is interpolated
+        "SELECT project_id, source_revision, context_version_id, candidate "
+        "FROM baseline_run_sources r WHERE id=? AND NOT workflow_bound "
+        "AND NOT EXISTS (SELECT 1 FROM work_planning_run_bindings WHERE run_id=r.id)",
         (run_id,),
     ).fetchone()
     if row is None:
@@ -115,16 +101,9 @@ def notify_affected_runs(
     if prior and prior["revision"] == proposed:
         return
     db.execute(
-        f"""
-        INSERT INTO baseline_notices(run_id, decision_sequence, source_revision)
-        SELECT id, ?, source_revision FROM runs r WHERE project_id=?
-          AND (? OR source_revision IS NOT ?)
-          AND (state IN ('running','waiting_for_input','paused') OR (
-            state IN ('queued','preparing')
-            AND NOT EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
-            AND {_CANDIDATE}
-          ))
-        """,  # noqa: S608 - only the fixed candidate predicate is interpolated
+        "INSERT INTO baseline_notices(run_id, decision_sequence, source_revision) "
+        "SELECT id, ?, source_revision FROM baseline_notice_targets WHERE project_id=? "
+        "AND (? OR source_revision IS NOT ?)",
         (decision, project_id, prior is not None, proposed["head"]),
     )
 
