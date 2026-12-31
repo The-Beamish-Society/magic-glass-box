@@ -594,6 +594,12 @@ class RunGateway:
                 request_id, "internal_error", "gateway operation failed"
             )
 
+    def _acknowledge_baseline(self, payload: object) -> dict[str, Any]:
+        fields = self._operation_payload(
+            GatewayCapability.BASELINE_ACKNOWLEDGE, payload
+        )
+        return self.control.database.acknowledge_baseline(self.run_id, **fields)
+
     def _describe(self, payload: object) -> dict[str, Any]:
         self._operation_payload(GatewayCapability.RUN_DESCRIBE, payload)
         execution = self.control.database.get_run_execution(self.run_id)
@@ -623,6 +629,7 @@ class RunGateway:
             "version": execution["version"],
             "project_key": execution["project_key"],
             "source_revision": execution["source_revision"],
+            "baseline_drift": execution["baseline_drift"],
             "context": context,
             "work_item": execution["work_item"],
             "handoff": execution["handoff"],

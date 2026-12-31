@@ -4451,7 +4451,7 @@ with another project. No milestone depends on outside participation.
 
 ## Milestone 21: project baseline drift awareness
 
-**Delivery snapshot after PR #26 (30 December 2026).** Read the rows in
+**Delivery snapshot after PR #28 (31 December 2026).** Read the rows in
 delivery order. Confirmation leaves a project frozen. Only a separate
 activation can start its successor. The [operator guide](baseline-observations.md)
 describes the commands available in this revision.
@@ -4465,8 +4465,8 @@ describes the commands available in this revision.
 | M21B.2b | [PR #21](https://github.com/The-Beamish-Society/magic-glass-box/pull/21) merged | [Compare the replacement with the work record](baseline-observations.md#compare-replacement-code-with-the-work-record). Preserve uncertainty and closed work. |
 | M21B.2c | [PR #22](https://github.com/The-Beamish-Society/magic-glass-box/pull/22) merged | [Freeze starts and publication](baseline-observations.md#freeze-starts-and-publication), settle active work or explicitly reopen the original generation. |
 | M21B.2d | [PR #23](https://github.com/The-Beamish-Society/magic-glass-box/pull/23) merged | [Confirm the exact successor plan](https://github.com/The-Beamish-Society/magic-glass-box/blob/4d21507bb6eab30c7fe597d3a5c53744a4c1db43/docs/baseline-observations.md#review-and-confirm-a-successor-plan) with justification. The project stays frozen. |
-| M21B.2e | Generation isolation merged in [PR #25](https://github.com/The-Beamish-Society/magic-glass-box/pull/25) and Krab reconciliation in [PR #26](https://github.com/The-Beamish-Society/magic-glass-box/pull/26). This revision adds explicit activation. | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
-| M21C | Planned after M21B.2e | Route admitted changes through planning and dispatch. An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
+| M21B.2e | Generation isolation merged in [PR #25](https://github.com/The-Beamish-Society/magic-glass-box/pull/25) and Krab reconciliation in [PR #26](https://github.com/The-Beamish-Society/magic-glass-box/pull/26). Activation merged in [PR #27](https://github.com/The-Beamish-Society/magic-glass-box/pull/27). | [Archive and activate once](#m21b2e-recovery-cutover) with fresh checks at the point of action. |
+| M21C | Implemented in this revision | [Route admitted changes through planning and dispatch](baseline-observations.md#after-admission). An affected approval goes stale. A running worker keeps its pins even after acknowledging the notice. |
 | M21D | Planned after M21C | Invalidate affected review and landing evidence, preserve closed work, and reconcile context amendments and control-room projections. Run the integrated exit proof. |
 
 ### M21B.2e recovery cutover
@@ -4571,20 +4571,20 @@ a fresh review. Never silently substitute the new tip. Record who decided,
 under what authority and what changed. A declined or stale proposal leaves
 the previous admission intact. Observation alone cannot advance it.
 
-**M21C–D consequences.** These reactions are planned. They depend on
-execution state after admission.
+**M21C dispatch.** Selection, plan approval and launch check the admitted
+baseline and context in their own transactions. A change after approval
+blocks the old plan even if the project later returns to the same commit.
+The original approval remains in the work record. The selector can replan.
+An admission records durable notices for affected in-flight work without
+altering its workspace. A worker can acknowledge the exact change through
+the [gateway](agent-gateway.md#baselineacknowledge). Receipt grants no
+authority to continue under a stale approval.
 
-- work not yet started uses the latest accepted baseline and context;
-- an approved plan whose pinned baseline changes becomes visibly stale and
-  cannot authorize a producer until replanned or explicitly ruled upon;
-- in-flight work keeps its immutable workspace and receives a durable,
-  exact-revision drift notice that requires acknowledgement;
-- review or landing readiness is invalidated and follows the accepted
-  refold/fresh-evidence path; and
-- closed work retains the observation for audit and future planning without
-  being reopened automatically.
+**M21D follow-up.** Invalidate affected review and landing readiness and
+follow the accepted refold and fresh-evidence path. Keep closed work closed
+while retaining observations for audit and future planning.
 
-A coordinator or maintainer records `unaffected`,
+A coordinator or maintainer will record `unaffected`,
 `context_refresh_required`, `candidate_refresh_required`, `stop`, or
 `owner_ruling_required`. MGB may mechanically identify changed paths,
 manifests, locks, and versions; it may not decide that a breaking or semantic

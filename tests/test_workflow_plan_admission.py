@@ -673,7 +673,7 @@ class WorkflowPlanAdmissionTests(PlanningExecutionFixture):
         self.database = Database(self.database_path)
         first = self.database.initialize()
         self.assertEqual(first, self.database.initialize())
-        self.assertEqual(first["schema_version"], 67)
+        self.assertEqual(first["schema_version"], 68)
         with closing(self.database.connect()) as connection, connection:
             self.assertEqual(
                 connection.execute(

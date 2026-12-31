@@ -14,6 +14,7 @@ from ..domain import (
     validate_provider_name,
 )
 from ..workflow_policy import WorkflowActivationSpec
+from .baseline_dispatch import require_run_baseline
 from .errors import (
     ConcurrentUpdateError,
     ConflictError,
@@ -25,7 +26,11 @@ from .schema import (
     MAX_ATTEMPT_LEASE_SECONDS,
     MIN_ATTEMPT_LEASE_SECONDS,
 )
-from .workflow_plans import require_bound_run_plan, require_workflow_run_plan
+from .workflow_plans import (
+    require_bound_run_plan,
+    require_planner_launch,
+    require_workflow_run_plan,
+)
 
 ATTEMPT_FAILURE_CLASSES = frozenset(
     {"agent_failure", "gateway_timeout", "provider_ambiguous"}
@@ -144,6 +149,8 @@ class AttemptStorage:
                 if run["state"] != RunState.QUEUED.value:
                     raise ConflictError(f"run is not queued: {run['state']}")
                 require_unfrozen(connection, run["project_id"])
+                require_planner_launch(connection, run_id, run["source_revision"])
+                require_run_baseline(connection, run_id, run["source_revision"])
                 self._enforce_workflow_attempt_admission(
                     connection,
                     run_id=run_id,
@@ -646,6 +653,7 @@ class AttemptStorage:
                 require_workflow_run_plan(
                     connection, attempt["run_id"], source_revision
                 )
+                require_run_baseline(connection, attempt["run_id"], source_revision)
                 attempt_changed = connection.execute(
                     "UPDATE run_attempts SET state = 'running', version = version + 1, "
                     "source_revision = ?, container_id = ?, container_name = ?, "

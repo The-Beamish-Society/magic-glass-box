@@ -21,6 +21,11 @@ from ..domain import (
     validate_transition,
 )
 from ..krab_reconciliation import ClaimRead
+from .baseline_dispatch import (
+    admitted_pin,
+    require_baseline_source,
+    require_run_baseline,
+)
 from .errors import (
     ConcurrentUpdateError,
     ConflictError,
@@ -248,6 +253,9 @@ class RunStorage:
                     raise NotFoundError(f"active project not found: {project_key}")
                 if claim_read is not None and claim_read.route.scope != project["id"]:
                     raise ConcurrentUpdateError("Krab project generation changed")
+                # A frozen project defers even a preclaimed planner action.
+                # Check before a stale input can turn that pause into a failure.
+                require_unfrozen(connection, project["id"])
                 workflow = None
                 if workflow_execution_id is not None:
                     workflow = connection.execute(
@@ -882,7 +890,19 @@ class RunStorage:
                 provider_grants = self._available_provider_grants(
                     connection, profile_spec
                 )
-                require_unfrozen(connection, project["id"])
+                if not any(
+                    (
+                        workflow_execution_id,
+                        planning_selection_id,
+                        gate_policy_id,
+                        change_policy_id,
+                        advisory_execution_id,
+                    )
+                ):
+                    pin = admitted_pin(connection, project["id"])
+                    if pin is not None and source_revision is None:
+                        source_revision = pin["head"]
+                    require_baseline_source(pin, source_revision)
                 pin_claim(
                     connection,
                     project["id"],
@@ -1831,6 +1851,7 @@ class RunStorage:
                         )
 
                 require_unfrozen(connection, source["project_id"])
+                require_run_baseline(connection, run_id, source["source_revision"])
                 pin_claim(
                     connection,
                     source["project_id"],
@@ -2270,6 +2291,7 @@ class RunStorage:
                 if target in {RunState.QUEUED, RunState.PREPARING, RunState.RUNNING}:
                     require_unfrozen(connection, row["project_id"])
                     require_workflow_run_plan(connection, run_id, source_revision)
+                    require_run_baseline(connection, run_id, source_revision)
                 open_interactions = connection.execute(
                     "SELECT id, version FROM interactions "
                     "WHERE run_id = ? AND state = 'open'",

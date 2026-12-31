@@ -1070,6 +1070,7 @@ class NetworkMode(StrEnum):
 
 class GatewayCapability(StrEnum):
     RUN_DESCRIBE = "run.describe"
+    BASELINE_ACKNOWLEDGE = "baseline.acknowledge"
     PLANNING_READINESS_SUBMIT = "planning.readiness.submit"
     PLANNING_PLAN_SUBMIT = "planning.plan.submit"
     DISCOVERY_TRACE_SUBMIT = "discovery.trace.submit"

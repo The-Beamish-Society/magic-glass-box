@@ -1492,6 +1492,13 @@ def build_parser() -> argparse.ArgumentParser:
     run_reassign.add_argument("--requested-by", required=True)
     run_show = run_commands.add_parser("show", help="show a run and its event stream")
     run_show.add_argument("run_id")
+    notices = run_commands.add_parser(
+        "baseline-notices", help="list up to 100 baseline notices and worker receipts"
+    )
+    notices.add_argument("run_id")
+    notices.add_argument(
+        "--after", type=int, default=0, help="exclusive decision sequence"
+    )
     run_execute = run_commands.add_parser(
         "execute", help="execute one queued run in its pinned sandbox"
     )
@@ -3006,6 +3013,8 @@ def _dispatch(
                 requested_by_handle=args.requested_by,
                 expected_run_version=args.expected_version,
             )
+        if args.run_command == "baseline-notices":
+            return control.database.baseline_notices(args.run_id, after=args.after)
         if args.run_command == "show":
             return control.database.get_run(args.run_id)
         if args.run_command == "execute" and coordinator is not None:

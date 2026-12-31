@@ -5,6 +5,7 @@ from .storage.artifacts import ArtifactStorage
 from .storage.attempts import AttemptStorage
 from .storage.baseline import BaselineStorage
 from .storage.baseline_admission import BaselineAdmissionStorage
+from .storage.baseline_dispatch import BaselineDispatchStorage
 from .storage.candidates import CandidateStorage
 from .storage.catalog import CatalogStorage
 from .storage.core import DatabaseCore, default_db_path
@@ -220,6 +221,7 @@ __all__ = [
 class Database(
     BaselineStorage,
     BaselineAdmissionStorage,
+    BaselineDispatchStorage,
     ProjectRecoveryStorage,
     WorkerStorage,
     WorkPlanningStorage,

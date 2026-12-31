@@ -534,7 +534,7 @@ class InferenceDispatchServiceTests(unittest.TestCase):
             owner_id="orchestrator-budget-test",
             expected_attempt_version=attempt["version"],
             expected_run_version=attempt["run_version"],
-            source_revision="abc123",
+            source_revision=run["source_revision"] or "abc123",
             container_id=marker * 64,
             container_name=f"magic-glass-box-budget-test-{marker}",
             image_id="sha256:" + "d" * 64,

@@ -18,7 +18,7 @@ from magic_glass_box.storage import project_recovery
 from tests import test_krab_reconciliation as krab
 from tests import test_recovery_freeze as freeze
 from tests import test_recovery_review as review
-from tests.schema_helpers import drop_krab_recovery
+from tests.schema_helpers import drop_baseline_dispatch, drop_krab_recovery
 from tests.test_interaction_transport import FakeInteractionClient
 from tests.test_krab_reconciliation import InventoryRecoveryFixture, claim
 from tests.test_project_recovery import RecoveryFixture
@@ -441,10 +441,11 @@ class ActivationTests(InventoryRecoveryFixture):
     def test_upgrade_preserves_confirmation_without_starting_a_generation(self):
         self.prepare()
         with closing(self.db.connect()) as db, db:
+            drop_baseline_dispatch(db)
             db.execute("DROP TABLE IF EXISTS project_recovery_activations")
             db.execute("PRAGMA user_version=66")
         rebuilt = Database(self.db.path)
-        self.assertEqual(rebuilt.initialize()["schema_version"], 67)
+        self.assertEqual(rebuilt.initialize()["schema_version"], 68)
         self.assert_original()
         self.assertEqual(self.activate()["successor_generation"], 2)
 
@@ -1124,6 +1125,7 @@ class IntegratedActivationTests(RecoveryFixture):
             revision="2026-10-18",
         )
         new = t._start_run_for_profile("Secondary", marker="b")
+        self.assertEqual(new["source_revision"], result["baseline"]["head"])
         with self.assertRaises(inference.ProviderBudgetError):
             t.control.invoke_provider(
                 new["id"], grant_name="budget-alt", request={"input": "second"}

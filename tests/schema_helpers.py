@@ -5,8 +5,25 @@ import sqlite3
 from magic_glass_box.db import Database
 
 
+def drop_baseline_dispatch(connection: sqlite3.Connection) -> None:
+    """Restore the schema 67 selection key before seeding a historical database."""
+    connection.executescript("""
+        DROP TABLE IF EXISTS baseline_acknowledgements;
+        DROP TABLE IF EXISTS baseline_notices;
+        DROP VIEW IF EXISTS baseline_changes;
+        DROP INDEX IF EXISTS baseline_change_history;
+        DROP INDEX IF EXISTS work_planning_selection_exact;
+        CREATE UNIQUE INDEX work_planning_selection_exact
+            ON work_planning_selections(
+                work_item_version_id, context_version_id, source_revision,
+                planner_profile_version_id, configuration_version_id, thread_generation
+            );
+    """)
+
+
 def drop_krab_recovery(connection: sqlite3.Connection) -> None:
     """Remove v66 and later objects before a fixture rewinds the schema version."""
+    drop_baseline_dispatch(connection)
     connection.executescript("""
         DROP TABLE IF EXISTS project_recovery_activations;
         DROP TABLE IF EXISTS krab_interaction_replies;

@@ -119,6 +119,24 @@ def require_bound_run_plan(
     )
 
 
+def require_planner_launch(
+    connection: sqlite3.Connection, run_id: str, source_revision: str | None
+) -> None:
+    """Revalidate a queued planner when claimed and again at actual launch."""
+    selection = connection.execute(
+        "SELECT s.* FROM work_planning_run_bindings b "
+        "JOIN work_planning_selections s ON s.id=b.selection_id WHERE b.run_id=?",
+        (run_id,),
+    ).fetchone()
+    if selection is not None:
+        if (
+            source_revision is not None
+            and source_revision != selection["source_revision"]
+        ):
+            raise ConflictError("planner source revision changed")
+        WorkPlanningStorage._require_current_planning_pins(connection, selection)
+
+
 def require_workflow_run_plan(
     connection: sqlite3.Connection, run_id: str, source_revision: str | None
 ) -> None:
@@ -131,6 +149,7 @@ def require_workflow_run_plan(
         (run_id,),
     ).fetchone()
     if binding is None:
+        require_planner_launch(connection, run_id, source_revision)
         # Standalone runs have no workflow-run row. A legacy workflow still
         # has that row, so its missing plan is rejected by the check below.
         return

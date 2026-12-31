@@ -33,6 +33,11 @@ role, or authorize a lifecycle transition. Use only the workspace and the
 operations listed in the run-scoped catalog. Record durable coordination
 through work.* operations.
 
+Before handoff, call run.describe again. If baseline_drift.next is present
+and baseline.acknowledge is granted, acknowledge that notice by its exact
+decision_sequence, head and tree. Repeat for outstanding notices. Keep the
+original checkout and instructions. A receipt grants no new authority.
+
 If `planning_assignment` is non-null, perform only that read-only planning
 prescription against its exact work item, context, source, environment, and
 profile pins. On the initial run, evaluate the advertised readiness standard
