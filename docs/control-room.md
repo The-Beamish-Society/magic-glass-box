@@ -16,7 +16,11 @@ PYTHONPATH=src python3.13 -m magic_glass_box --db ./control-plane.db \
 The default view performs no network or credential access. `--refresh-krab`
 resolves each configured Krab identity on the trusted host, verifies its stable
 user ID, reads that identity's current role on registered projects, and reads
-the issue and pull-request claim queues through one visible project member.
+the issue and pull-request claim queues through one identity per project.
+For these reads the control room prefers an admin, then a coordinator,
+then a member, then a reviewer. If only a reviewer is available, shared
+claim metadata is still visible. The control room never combines reviewers'
+private conversations or uses their activity for recovery.
 Failure of one identity or queue degrades only that part of the projection;
 local state remains available and the error is reported without a credential
 reference or secret.

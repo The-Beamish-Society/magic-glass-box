@@ -396,15 +396,25 @@ class RouteTests(TestCase):
         ):
             self.assertNotIn(hidden, dump)
 
+    def test_admin_can_still_supply_the_recovery_inventory(self):
+        self.route.project = replace(self.route.project, role="admin")
+        self.assertEqual(self.observe()["claims"], 1)
+
     def test_project_role_is_required_before_first_read_and_after_last_page(self):
+        self.check_restricted_role("member")
+
+    def test_partial_reviewer_activity_never_establishes_a_recovery_inventory(self):
+        self.check_restricted_role("reviewer")
+
+    def check_restricted_role(self, role):
         coordinator = self.route.project
-        member = replace(coordinator, role="member")
-        self.route.project = member
-        with self.assertRaises(KrabError):
+        restricted = replace(coordinator, role=role)
+        self.route.project = restricted
+        with self.assertRaisesRegex(KrabError, "coordinator or admin"):
             self.observe()
         self.assertEqual(self.route.reads, [])
-        self.t.client.projects = Mock(side_effect=[(coordinator,), (member,)])
-        with self.assertRaises(KrabError):
+        self.t.client.projects = Mock(side_effect=[(coordinator,), (restricted,)])
+        with self.assertRaisesRegex(KrabError, "coordinator or admin"):
             self.observe()
         self.assertIn(0, self.route.reads)
         with closing(self.db.connect()) as db:

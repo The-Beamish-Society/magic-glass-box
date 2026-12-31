@@ -99,6 +99,13 @@ cancels the superseded run. Keep concurrency in the shared workflow.
 | `workflows` | Actionlint and the offline zizmor audit at medium severity and above. |
 | `sealed` | Shared verification of checksum lists present on the base. |
 
+When `GITHUB_ACTIONS=true`, `make test` requires the
+[Krab transport checks](docs/krab-coordinator.md#cross-version-compatibility-proof)
+on both Python versions. Fixture setup fetches four public Krab commits
+by ID from GitHub. An unavailable commit fails the run. Outside CI,
+the tests use `../imitation-krab` when available. A missing sibling
+skips only the live class and never triggers a download.
+
 Each `make package` run builds in a fresh temporary directory from the
 current `pyproject.toml`, `README.md`, `LICENSE`, `src/` and `schemas/`.
 This includes uncommitted edits. Local build output and generated package
