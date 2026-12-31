@@ -396,6 +396,9 @@ class RunDriftTests(DispatchFixture):
     def test_exact_worker_receipt_survives_restart_and_never_restores_approval(self):
         plan, run_id, attempt = self.dispatch()
         initial = self.database.get_run(run_id)
+        empty = {"next": None, "pending_count": 0, "latest": None}
+        self.assertEqual(initial["baseline_drift"], empty)
+        self.assertEqual(self.request(run_id)["result"]["baseline_drift"], empty)
         catalog = self.request(run_id, "gateway.catalog", catalog_version=1)
         operations = {op["operation"]: op for op in catalog["result"]["operations"]}
         self.assertEqual(set(operations), {"run.describe", "baseline.acknowledge"})
@@ -639,6 +642,18 @@ class RunDriftTests(DispatchFixture):
             self.database.transition_run(
                 run_id, target=RunState.QUEUED, expected_version=4
             )
+
+    def test_matching_admission_does_not_restore_an_inactive_planner(self):
+        self.decide(self.a)
+        plan = self.approved()
+        with closing(self.database.connect()) as db, db:
+            db.execute("UPDATE agent_profiles SET active=0 WHERE name='Planner'")
+        self.decide(self.a)
+        stale = Database(self.database_path).get_work_planning_selection(plan["id"])
+        self.assertEqual(stale["stale_reasons"], ["planner_profile"])
+        self.assertFalse(stale["approval_effective"])
+        with self.assertRaisesRegex(ConflictError, "planner profile"):
+            self.start()
 
     def test_matching_admission_cannot_authorize_work_after_thread_completion(self):
         self.decide(self.a)
