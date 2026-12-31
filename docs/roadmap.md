@@ -4576,8 +4576,9 @@ baseline and context in their own transactions. A change after approval
 blocks the old plan even if the project later returns to the same commit.
 The original approval remains in the work record. The selector can replan.
 An admission records durable notices for affected in-flight work without
-altering its workspace. A worker can acknowledge the exact change through
-the [gateway](agent-gateway.md#baselineacknowledge). Receipt grants no
+altering its workspace. Each notice requires its own acknowledgement
+through the [gateway](agent-gateway.md#baselineacknowledge). A missing
+receipt stays visible even if the worker finishes. Receipt grants no
 authority to continue under a stale approval.
 
 **M21D follow-up.** Invalidate affected review and landing readiness and

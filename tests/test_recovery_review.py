@@ -294,6 +294,22 @@ class LandingReviewTests(unittest.TestCase):
 
     def complete_a(self):
         t = self.case
+        # Landing alone cannot advance the project's admitted checkout.
+        # Admit the observed result before starting a new verification run.
+        observed = t.control.observe_project(
+            "project", source=t.remote, baseline=t.base
+        )
+        args = dict(
+            source=t.remote, observation=observed["sequence"], recorded_by="operator"
+        )
+        comparison = t.control.preview_baseline("project", **args)
+        self.assertEqual(comparison["proposed"]["head"], self.plan.head_revision)
+        t.control.decide_baseline(
+            "project",
+            **args,
+            decision="admit",
+            preview_sha256=comparison["preview_sha256"],
+        )
         run = self.db.create_run(
             project_key="project",
             profile_name="Worker",

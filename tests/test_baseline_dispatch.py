@@ -20,7 +20,7 @@ from magic_glass_box.domain import (
 from magic_glass_box.gateway import RunGateway
 from magic_glass_box.planning_director import PlanningDirector
 from magic_glass_box.service import ControlPlane
-from tests import test_baseline, test_workflow_plan_admission
+from tests import test_baseline, test_work_memory, test_workflow_plan_admission
 from tests.planning_execution_helpers import (
     PlanningExecutionFixture,
     fail_after_statement,
@@ -639,6 +639,54 @@ class RunDriftTests(DispatchFixture):
             self.database.transition_run(
                 run_id, target=RunState.QUEUED, expected_version=4
             )
+
+    def test_matching_admission_cannot_authorize_work_after_thread_completion(self):
+        self.decide(self.a)
+        _, planned = self.drive_to_planned()
+        run = self.standalone()
+        attempt = self.launch(self.prepare(run["id"]), self.a)
+        self.database.append_work_log(
+            run["id"],
+            test_work_memory.log_entry("Delivered independently", kind="outcome"),
+            idempotency_key="independent-outcome",
+        )
+        self.finish_attempt(attempt, workspace_name="delivered")
+        thread = self.database.get_work_item(self.work_item["id"])["work_thread"]
+        self.control.complete_work_item(
+            self.work_item["id"],
+            completed_by_handle="operator",
+            expected_thread_version=thread["version"],
+        )
+        self.decide(self.a)
+        self.assertEqual(self.current(planned)["stale_reasons"], ["work_thread"])
+        with self.assertRaisesRegex(ConflictError, "work thread"):
+            self.approve(planned)
+
+    def test_first_notice_and_storage_sequence_limits(self):
+        # The first admission can disagree with a worker already in flight.
+        run_id = self.standalone(self.a)["id"]
+        attempt = self.launch(self.prepare(run_id), self.a)
+        first = self.decide(self.b)
+        self.assertEqual(first["sequence"], 1)
+        (notice,) = self.database.baseline_notices(run_id)
+        self.assertEqual(notice["decision_sequence"], 1)
+        last = (1 << 63) - 1
+        self.assertEqual(self.database.baseline_notices(run_id, after=last), [])
+
+        def acknowledge(**changes):
+            fields = dict(decision_sequence=1, head=self.b, tree=self.tree)
+            return self.database.acknowledge_baseline(run_id, **(fields | changes))
+
+        for value in (False, True, 1.0, "1", 0, -1, last + 1):
+            with self.subTest(sequence=value), self.assertRaises(ValidationError):
+                acknowledge(decision_sequence=value)
+        for field in ("head", "tree"):
+            with self.subTest(field=field), self.assertRaises(ValidationError):
+                acknowledge(**{field: None})
+        with self.assertRaises(ConflictError):
+            acknowledge(decision_sequence=last)
+        self.assertEqual(self.database.baseline_notices(run_id), [notice])
+        self.assertEqual(acknowledge()["attempt_id"], attempt["id"])
 
     def test_notice_history_is_private_to_a_run_and_append_only(self):
         _, run_id, _ = self.dispatch()
