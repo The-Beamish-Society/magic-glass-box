@@ -104,6 +104,15 @@ def build_schema_57_planning_database(
         # Only while manufacturing historical rows. The v57 writers had no
         # project recovery ledger. Use the real guards after migration.
         mock.patch("magic_glass_box.storage.work_planning.require_unfrozen"),
+        mock.patch(
+            "magic_glass_box.storage.work_planning.admitted_pin", return_value=None
+        ),
+        mock.patch("magic_glass_box.storage.runs.admitted_pin", return_value=None),
+        mock.patch("magic_glass_box.storage.queries.drift_status", return_value={}),
+        mock.patch("magic_glass_box.storage.runs.require_run_baseline"),
+        mock.patch("magic_glass_box.storage.attempts.require_run_baseline"),
+        mock.patch("magic_glass_box.storage.attempts.require_planner_launch"),
+        mock.patch("magic_glass_box.storage.workflow_plans.require_planner_launch"),
         mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
         mock.patch("magic_glass_box.storage.attempts.require_unfrozen"),
     ):

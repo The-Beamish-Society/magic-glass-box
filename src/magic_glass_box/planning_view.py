@@ -28,6 +28,8 @@ _SUMMARY_FIELDS = (
     "state",
     "version",
     "responsibility",
+    "admitted_baseline",
+    "selected_baseline",
     "stale_reasons",
     "approval_effective",
     "created_at",

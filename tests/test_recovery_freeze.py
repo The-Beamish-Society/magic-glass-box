@@ -294,7 +294,7 @@ class FreezeTests(RecoveryFixture):
                 DROP TABLE IF EXISTS project_recovery_events;
                 PRAGMA user_version=62;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 67)
+        self.assertEqual(self.db.initialize()["schema_version"], 68)
         self.assertEqual(self.db.recovery_authority("sample", "operator"), before)
         self.assertFalse(self.status()["frozen"])
         self.assertEqual(self.freeze(self.review())["authority_version"], 1)
@@ -622,7 +622,16 @@ class FreezeWorkTests(RecoveryFixture):
 
         t = self.fixture(SupervisionDatabaseTests)
         db = t.database
-        queued, preparing, running, manual, extra = [t.create_run() for _ in range(5)]
+        queued, preparing, running, manual, extra = [
+            db.create_run(
+                project_key="box-project",
+                profile_name="Worker",
+                work_item_id=t.item["id"],
+                requested_by=t.user["id"],
+                source_revision=self.base,
+            )
+            for _ in range(5)
+        ]
 
         def prepare(run):
             return db.begin_run_attempt(
@@ -1161,6 +1170,9 @@ class FreezeWorkTests(RecoveryFixture):
         action = db.claim_supervisor_action(owner_id="runner")
         self.assertEqual(action["kind"], "planning.advance")
         self.pause(t, "planning-execution")
+        frozen = db.get_work_planning_selection(selection["id"])
+        self.assertEqual(frozen["stale_reasons"], ["project_baseline"])
+        self.assertEqual(frozen["version"], selection["version"])
         supervisor = Supervisor(
             db,
             FakeCoordinator(),
@@ -1171,7 +1183,7 @@ class FreezeWorkTests(RecoveryFixture):
         )
         self.addCleanup(supervisor.close)
         supervisor._run_action(action)
-        self.assertEqual(db.get_work_planning_selection(selection["id"]), selection)
+        self.assertEqual(db.get_work_planning_selection(selection["id"]), frozen)
         deferred = db.get_supervisor_action(action["id"])
         self.assertEqual((deferred["state"], deferred["attempt_count"]), ("pending", 0))
         with patch.object(db, "now", return_value=deferred["available_at"]):
@@ -1282,6 +1294,11 @@ class FreezeWorkTests(RecoveryFixture):
                 resolved_by_handle="operator",
             )
 
+        # The first admission must confirm the workflow's real Git source
+        # so an independent baseline change cannot also veto this retry.
+        self.git("fetch", "--no-tags", str(t.repository), t.base)
+        self.base = t.base
+        self.point(self.base)
         self.pause(t, "workflow-project")
         before = dump(db)
         with self.blocked():

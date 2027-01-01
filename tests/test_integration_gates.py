@@ -64,6 +64,7 @@ from magic_glass_box.orchestration import (
 from magic_glass_box.results import WorkspaceResultStore
 from magic_glass_box.service import ControlPlane
 from magic_glass_box.workspace import GitSnapshotter, WorkspaceManager
+from tests.baseline_source import ProjectSource, upgrade_from_67
 
 
 def git(binary: Path, *arguments: str, cwd: Path | None = None) -> str:
@@ -893,6 +894,77 @@ class GateLedgerTests(unittest.TestCase):
             profile=self.producer_profile,
             identity=self.producer_identity,
         )
+
+    def assert_independent_candidate_dispatch(self, run: dict[str, object]) -> None:
+        source = ProjectSource(
+            self.root, self.database, "project", repository=self.repository
+        )
+        # The candidate commit differs from the admitted project commit.
+        decision = source.decide(source.b)
+        history = self.database.baseline_notices(run["id"])
+        self.assertEqual(len(history), 1)
+        notice = history[0]
+        self.assertEqual(notice["decision_sequence"], decision["sequence"])
+        self.assertEqual(notice["head"], source.b)
+        self.assertEqual(notice["source_revision"], self.candidate["head_revision"])
+        self.assertIsNone(notice["acknowledged_at"])
+        upgraded = upgrade_from_67(self.database)
+        self.assertEqual(upgraded.baseline_notices(run["id"]), [notice])
+        self._succeed_attempt(
+            run,
+            source_revision=self.candidate["head_revision"],
+            changed=False,
+            digit="8",
+        )
+        completed = upgraded.get_run(run["id"])
+        self.assertEqual(completed["state"], "succeeded")
+        self.assertEqual(completed["source_revision"], self.candidate["head_revision"])
+        self.assertEqual(completed["baseline_drift"]["next"], notice)
+
+    def test_baseline_dispatch_to_independent_reviewer(self) -> None:
+        policy = self.create_policy()
+        reviewer = self.control.create_review_run(
+            policy["id"],
+            profile_name="Reviewer",
+            requested_by_handle="operator",
+            expected_policy_revision=policy["policy_revision"],
+        )
+        self.assert_independent_candidate_dispatch(reviewer)
+
+    def test_baseline_dispatch_to_reviewer_requested_correction(self) -> None:
+        policy = self.create_policy()
+        failed, entry = self.rejected_review(policy)
+        correction = self.control.create_changes_run(
+            policy["id"],
+            review_evidence_id=failed["id"],
+            review_entry_id=entry["id"],
+            profile_name="Producer",
+            requested_by_handle="operator",
+            expected_policy_revision=policy["policy_revision"],
+        )
+        self.assert_independent_candidate_dispatch(correction)
+
+    def test_baseline_dispatch_to_maintainer_requested_correction(self) -> None:
+        policy = self.create_maintainer_policy()
+        review = self.control.record_maintainer_review(
+            policy["id"],
+            review_request={
+                "schema_version": 1,
+                "decision": "changes_requested",
+                "summary": "Missing example",
+                "details": ["Document the new command."],
+            },
+            recorded_by_handle="operator",
+            expected_policy_revision=policy["policy_revision"],
+        )
+        correction = self.control.create_changes_run(
+            policy["id"],
+            maintainer_review_id=review["id"],
+            profile_name="Producer",
+            requested_by_handle="operator",
+            expected_policy_revision=policy["policy_revision"],
+        )
+        self.assert_independent_candidate_dispatch(correction)
 
     def test_policy_create_is_exact_idempotent_immutable_and_queryable(self) -> None:
         created = self.create_policy()

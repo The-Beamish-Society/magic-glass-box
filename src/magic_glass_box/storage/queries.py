@@ -14,6 +14,7 @@ from ..domain import (
 )
 from ..gates import GateError, GatePolicyManifest
 from ..results import ResultError, ResultManifest
+from .baseline_dispatch import drift_status
 from .errors import (
     NotFoundError,
     StorageError,
@@ -470,6 +471,7 @@ class QueryStorage:
                     else []
                 ),
             }
+        result["baseline_drift"] = drift_status(connection, run_id)
         result["work_memory"] = self._get_work_memory_for_run(
             connection,
             run_id,
@@ -694,6 +696,7 @@ class QueryStorage:
             before_interaction_id=None,
         )
         result.update(interaction_page)
+        result["baseline_drift"] = drift_status(connection, run_id)
         result["attempts"] = self._list_run_attempts(connection, run_id)
         result["provider_grants"] = self._list_run_provider_grants(connection, run_id)
         result["provider_invocations"] = self._list_provider_invocations(

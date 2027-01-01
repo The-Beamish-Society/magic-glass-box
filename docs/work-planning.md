@@ -32,6 +32,11 @@ magic-glass-box --db "$db" planning select default \
   --idempotency-key "$selection_key"
 ```
 
+If the project has an [admitted baseline](baseline-observations.md#after-admission),
+use its exact commit for `--source-revision`. A later change requires a new
+selection and approval. The current selection and its original decision
+remain readable.
+
 Save the returned selection `id`. Reuse the same key and arguments for a retry.
 The supervisor advances the saved selection and schedules the planner.
 Selection itself creates no producer. A planner returning `needs_refinement`

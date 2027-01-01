@@ -1871,6 +1871,7 @@ class WorkflowStorageTests(unittest.TestCase):
         # after the run commits because v28 lacks its later bindings.
         with (
             mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
+            mock.patch("magic_glass_box.storage.runs.admitted_pin", return_value=None),
             self.assertRaises(StorageError),
         ):
             historical.create_run(

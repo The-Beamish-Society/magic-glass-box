@@ -30,6 +30,13 @@ from ..workflows import (
     IMPLEMENTATION_TEMPLATE_REVISION,
     WorkflowConfigurationSpec,
 )
+from .baseline_dispatch import (
+    BaselineMismatchError,
+    ProjectContextChangedError,
+    admitted_pin,
+    require_baseline_source,
+    selection_stale,
+)
 from .errors import (
     ConcurrentUpdateError,
     ConflictError,
@@ -529,6 +536,11 @@ class WorkPlanningStorage:
                         ],
                         "producer_profile": producer_spec.to_dict(),
                     }
+                    require_unfrozen(connection, project["id"])
+                    pin = admitted_pin(connection, project["id"])
+                    require_baseline_source(pin, source_revision)
+                    if pin is not None:
+                        environment["admitted_baseline"] = pin
                     environment_json = canonical_json(environment)
                     environment_sha256 = content_sha256(environment_json)
                     content = self._selection_content(
@@ -552,7 +564,9 @@ class WorkPlanningStorage:
                         "SELECT id FROM work_planning_selections WHERE "
                         "work_item_version_id = ? AND context_version_id = ? "
                         "AND source_revision = ? AND planner_profile_version_id = ? "
-                        "AND configuration_version_id = ? AND thread_generation = ?",
+                        "AND configuration_version_id = ? AND thread_generation = ? "
+                        "AND json_extract(environment_json, "
+                        "'$.admitted_baseline.change_sequence') IS ?",
                         (
                             item["work_item_version_id"],
                             project["context_version_id"],
@@ -560,6 +574,7 @@ class WorkPlanningStorage:
                             planner["profile_version_id"],
                             configuration["configuration_version_id"],
                             item["generation"],
+                            pin["change_sequence"] if pin else None,
                         ),
                     ).fetchone()
                     if existing_exact is not None:
@@ -567,7 +582,6 @@ class WorkPlanningStorage:
                             "work-planning selection already exists: "
                             f"{existing_exact['id']}"
                         )
-                    require_unfrozen(connection, project["id"])
                     connection.execute(
                         "INSERT INTO work_planning_selections "
                         "(id, project_id, work_item_id, work_item_version_id, "
@@ -700,7 +714,9 @@ class WorkPlanningStorage:
 
     @staticmethod
     def _planning_stale_reasons(
-        connection: sqlite3.Connection, selection: sqlite3.Row
+        connection: sqlite3.Connection,
+        selection: sqlite3.Row,
+        pin: dict[str, Any] | None,
     ) -> list[str]:
         reasons: list[str] = []
         latest_context = connection.execute(
@@ -713,6 +729,8 @@ class WorkPlanningStorage:
             or latest_context["id"] != selection["context_version_id"]
         ):
             reasons.append("project_context")
+        if selection_stale(selection, pin):
+            reasons.append("project_baseline")
         latest_item = connection.execute(
             "SELECT id FROM work_item_versions WHERE work_item_id = ? "
             "ORDER BY version DESC LIMIT 1",
@@ -777,11 +795,17 @@ class WorkPlanningStorage:
     def _require_current_planning_pins(
         cls, connection: sqlite3.Connection, selection: sqlite3.Row
     ) -> None:
-        reasons = cls._planning_stale_reasons(connection, selection)
+        pin = admitted_pin(connection, selection["project_id"])
+        reasons = cls._planning_stale_reasons(connection, selection, pin)
         if not reasons:
             return
+        if reasons[0] == "project_context":
+            # Keep the original planning contract before first admission.
+            error = ConflictError if pin is None else ProjectContextChangedError
+            raise error("project context changed")
+        if reasons[0] == "project_baseline":
+            raise BaselineMismatchError("admitted project baseline changed")
         messages = {
-            "project_context": "project context changed",
             "work_item": "work item version changed",
             "work_thread": "work thread generation or state changed",
             "superseded_selection": "work-planning selection was superseded",
@@ -2266,7 +2290,8 @@ class WorkPlanningStorage:
             if current_plan is None
             else dispositions_by_plan.get(current_plan["id"])
         )
-        stale_reasons = self._planning_stale_reasons(connection, row)
+        pin = admitted_pin(connection, row["project_id"])
+        stale_reasons = self._planning_stale_reasons(connection, row, pin)
         approval_effective = bool(
             row["state"] == "approved"
             and current_disposition is not None
@@ -2417,6 +2442,8 @@ class WorkPlanningStorage:
                 ),
                 "next_action": next_action,
             },
+            "selected_baseline": environment.get("admitted_baseline"),
+            "admitted_baseline": pin,
             "stale_reasons": stale_reasons,
             "approval_effective": approval_effective,
             "events": event_records,

@@ -177,6 +177,26 @@ as `schemas/gateway-catalog-v1.schema.json`.
 
 ## Operations
 
+### `baseline.acknowledge`
+
+Grant this capability explicitly alongside `run.describe` to let the worker
+acknowledge a [baseline change](baseline-observations.md#after-admission).
+Read `run.describe` again before handoff. In `baseline_drift`, `next` is the
+oldest pending notice and `latest` is the newest notice, even if already
+acknowledged. Either can be null. `pending_count` counts outstanding receipts.
+
+Send exactly `decision_sequence`, `head` and `tree` from the notice. The
+gateway supplies the run identity. Only a running attempt may acknowledge.
+The response echoes the three fields and records the original `attempt_id`
+and `acknowledged_at` timestamp, including on retry. Read again until
+there are no more pending receipts. The [example worker profile](../examples/agent-profile.json)
+opts in. Existing profiles keep their grants. A missing capability leaves
+the notice pending.
+
+Acknowledgement does not change the worker's instructions, checkout,
+approval or any outstanding ruling. Never fetch or switch to the new
+revision in response to a notice.
+
 ### `run.describe`
 
 Payload: `{}`.

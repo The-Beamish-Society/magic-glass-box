@@ -2396,8 +2396,11 @@ class AttemptMigrationTests(unittest.TestCase):
                 return dict(row)
 
             with (
-                # Model only the v17 writer here. Recovery freezes arrived in v63.
+                # Only while seeding v17. It predates freezes and admissions.
                 mock.patch("magic_glass_box.storage.runs.require_unfrozen"),
+                mock.patch(
+                    "magic_glass_box.storage.runs.admitted_pin", return_value=None
+                ),
                 mock.patch.object(database, "get_run", side_effect=legacy_run),
                 mock.patch.object(
                     database, "_list_provider_recoveries", return_value=[]
@@ -2423,7 +2426,10 @@ class AttemptMigrationTests(unittest.TestCase):
                 return dict(row)
 
             with (
+                # The v17 writer had neither planner bindings nor project baselines.
                 mock.patch("magic_glass_box.storage.attempts.require_unfrozen"),
+                mock.patch("magic_glass_box.storage.attempts.require_planner_launch"),
+                mock.patch("magic_glass_box.storage.attempts.require_run_baseline"),
                 mock.patch.object(
                     database, "get_run_attempt", side_effect=legacy_attempt
                 ),

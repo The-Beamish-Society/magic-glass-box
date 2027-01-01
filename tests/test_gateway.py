@@ -105,6 +105,7 @@ class FakeGatewayDatabase:
             "state": "waiting_for_input",
             "version": 4,
             "source_revision": "a" * 40,
+            "baseline_drift": {"next": None, "latest": None, "pending_count": 0},
             "project_key": "box-project",
             "context": {
                 "purpose": self.project_purpose,
@@ -562,6 +563,9 @@ class RunGatewayTests(unittest.TestCase):
         self.assertTrue(response["ok"])
         result = response["result"]
         self.assertEqual(result["run_id"], RUN_ID)
+        self.assertEqual(
+            result["baseline_drift"], {"next": None, "latest": None, "pending_count": 0}
+        )
         self.assertEqual(result["state"], "waiting_for_input")
         self.assertEqual(result["version"], 4)
         self.assertEqual(result["work_item"]["title"], "Build the gateway")

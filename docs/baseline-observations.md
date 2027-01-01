@@ -87,8 +87,8 @@ lock is held while Git runs.
 
 M21B records which observed head and tree the project accepts. It does
 not change the repository, pull into a workspace, revise the project
-context or start work. Routing that change through planning and dispatch
-belongs to M21C. Review and landing invalidation belong to M21D.
+context or start work. [Admission affects planning and dispatch](#after-admission).
+Review and landing reconciliation belong to M21D.
 
 Run `magic-glass-box --db "$db" init` to migrate an existing database.
 No existing project starts with an admitted baseline. Only the trusted
@@ -161,6 +161,65 @@ There is no lock on the Git branch. Movement after the final read needs a
 new observation. A different source must contain the prior admitted pair
 to make a comparison. There is no automatic reset after a rewrite or
 object format change.
+
+### After admission
+
+Suppose a plan was approved at A and the observer finds B. Observing B,
+declining it or losing access to the source leaves A in force. Admission
+requires a fresh comparison. Dispatch checks the durable decision locally.
+It never assumes the remote branch still points at the admitted commit.
+
+Once B is admitted, inspect `planning show` for `selected_baseline`,
+`admitted_baseline`, `source_revision`, `stale_reasons` and
+`approval_effective`. The selection retains its original context and source.
+A plan can still say `approved` while `project_baseline` makes its approval
+ineffective. Replaying the original request returns the original record.
+Use a new selection key, the current context and B's full commit ID to
+[plan again](work-planning.md#select-work). Check any outstanding landing
+before [retiring a blocked workflow](workflow-templates.md#implementation-admission).
+
+Returning from A to B to A requires a fresh selection. Repeating the
+same admission without an intervening change preserves the existing one.
+The first admission can confirm an existing source if the commit matches.
+A recovered project's first pin comes from its activation receipt. Before
+any baseline exists the original source-selection rules apply.
+
+The controller checks queued work at attempt claim and again before
+launch. An ordinary run created without a revision defaults to the admitted
+commit. An explicit conflicting revision is refused. A correction or review
+still uses its candidate commit and the original workflow plan.
+
+If admission wins before claim, `run execute` reports `BaselineMismatchError`.
+A change to the pinned project context yields `ProjectContextChangedError`.
+The queued run keeps its source and context. The
+[supervisor](supervision.md#durable-dispatcher-ledger) records the error code
+and exhausts this execution action on the first refusal.
+If admission wins during preparation, the controller cleans up and records
+the failed attempt before reporting the mismatch. Check the current admission
+and cancel stale queued work. Recreate ordinary work at the admitted commit
+or select and approve a new plan for implementation.
+
+If launch wins the race, the worker keeps its original checkout, context
+and environment. An independent review or correction already assigned to an
+exact candidate also receives notices while queued or preparing. It must
+still launch on that candidate with a current context. A workflow bound to
+an approval still needs that approval to be effective.
+
+The admission and the notices commit together. Use
+`run show` to see the oldest pending notice, pending count and latest change
+under `baseline_drift`. For the history, read up to 100 records per page.
+
+```sh
+magic-glass-box --db "$db" run baseline-notices "$run_id"
+magic-glass-box --db "$db" run baseline-notices "$run_id" --after "$last_sequence"
+```
+
+Use the last returned `decision_sequence` as the exclusive cursor.
+The [worker receipt](agent-gateway.md#baselineacknowledge) names a single
+admission and records the acting attempt and time.
+Acknowledgement records receipt only. It cannot clear another
+notice, approve a plan or settle a pending ruling. A worker that finishes
+without acknowledging leaves a visible pending receipt.
 
 ### Plan for a large comparison
 

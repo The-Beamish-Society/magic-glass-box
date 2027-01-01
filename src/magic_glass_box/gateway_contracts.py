@@ -156,6 +156,19 @@ def _contract(
 
 
 _CONTRACTS = {
+    GatewayCapability.BASELINE_ACKNOWLEDGE: _contract(
+        GatewayCapability.BASELINE_ACKNOWLEDGE,
+        "_acknowledge_baseline",
+        ("decision_sequence", "head", "tree"),
+        _object(
+            {
+                "decision_sequence": _integer(1, 2**63 - 1),
+                "head": _text(64, pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"),
+                "tree": _text(64, pattern=r"^(?:[a-f0-9]{40}|[a-f0-9]{64})$"),
+            }
+        ),
+        _result("decision_sequence", "head", "tree", "attempt_id", "acknowledged_at"),
+    ),
     GatewayCapability.RUN_DESCRIBE: _contract(
         GatewayCapability.RUN_DESCRIBE,
         "_describe",
@@ -167,6 +180,7 @@ _CONTRACTS = {
             "version",
             "project_key",
             "source_revision",
+            "baseline_drift",
             "context",
             "work_item",
             "handoff",

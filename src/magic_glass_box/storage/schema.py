@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 67
+SCHEMA_VERSION = 68
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8395,7 +8395,90 @@ BEGIN
     SELECT RAISE(ABORT, 'recovery activation is immutable');
 END;
 """
-SCHEMA = SCHEMA_V66 + RECOVERY_ACTIVATION_SCHEMA
+SCHEMA_V67 = SCHEMA_V66 + RECOVERY_ACTIVATION_SCHEMA
+
+# Ignore first confirmation and repeated admissions of the same Git identity.
+# A subsequent move back to an earlier commit is still a new planning input.
+BASELINE_DISPATCH_SCHEMA = """
+CREATE TABLE baseline_notices (
+    run_id TEXT NOT NULL REFERENCES runs(id),
+    decision_sequence INTEGER NOT NULL REFERENCES baseline_decisions(sequence),
+    source_revision TEXT,
+    PRIMARY KEY(run_id,decision_sequence)
+) STRICT;
+CREATE TABLE baseline_acknowledgements (
+    run_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL REFERENCES run_attempts(id),
+    decision_sequence INTEGER NOT NULL,
+    acknowledged_at TEXT NOT NULL,
+    PRIMARY KEY(run_id,decision_sequence),
+    FOREIGN KEY(run_id,decision_sequence)
+        REFERENCES baseline_notices(run_id,decision_sequence)
+) STRICT;
+CREATE TRIGGER baseline_notice_immutable_update BEFORE UPDATE ON baseline_notices
+BEGIN
+    SELECT RAISE(ABORT, 'baseline notice is immutable');
+END;
+CREATE TRIGGER baseline_notice_immutable_delete BEFORE DELETE ON baseline_notices
+BEGIN
+    SELECT RAISE(ABORT, 'baseline notice is immutable');
+END;
+CREATE TRIGGER baseline_ack_immutable_update BEFORE UPDATE ON baseline_acknowledgements
+BEGIN
+    SELECT RAISE(ABORT, 'baseline acknowledgement is immutable');
+END;
+CREATE TRIGGER baseline_ack_immutable_delete BEFORE DELETE ON baseline_acknowledgements
+BEGIN
+    SELECT RAISE(ABORT, 'baseline acknowledgement is immutable');
+END;
+-- Use the same bindings for launch, live delivery and migration. Independent
+-- candidate work can still start after the project moves. Workflows must
+-- revalidate their bound plan, so a blocked start owes no receipt.
+CREATE VIEW baseline_run_sources AS
+    SELECT r.id, r.project_id, r.source_revision, r.context_version_id, r.state,
+           EXISTS (SELECT 1 FROM workflow_run_bindings WHERE run_id=r.id)
+               AS workflow_bound,
+           (EXISTS (SELECT 1 FROM integration_gate_review_runs WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM integration_gate_change_runs WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM integration_gate_maintainer_change_runs
+                       WHERE run_id=r.id)
+            OR EXISTS (SELECT 1 FROM advisory_run_bindings WHERE run_id=r.id))
+               AS candidate
+    FROM runs r;
+
+CREATE VIEW baseline_notice_targets AS
+    SELECT id, project_id, source_revision FROM baseline_run_sources
+    WHERE state IN ('running','waiting_for_input','paused')
+       OR (state IN ('queued','preparing') AND candidate AND NOT workflow_bound);
+
+-- Reconcile only the current mismatch on upgrade. Earlier delivery is unknown.
+INSERT INTO baseline_notices(run_id,decision_sequence,source_revision)
+SELECT r.id, d.sequence, r.source_revision FROM baseline_notice_targets r
+JOIN baseline_decisions d ON d.sequence=(
+    SELECT MAX(sequence) FROM baseline_decisions
+    WHERE project_id=r.project_id AND decision='admit')
+JOIN project_observations o ON o.sequence=d.observation_sequence
+WHERE r.source_revision IS NOT json_extract(o.facts_json,'$.remote.head');
+
+CREATE INDEX baseline_change_history ON baseline_decisions(project_id, sequence)
+    WHERE decision='admit'
+      AND json_extract(preview_json,'$.prior.revision.head')
+          != json_extract(preview_json,'$.proposed.head');
+CREATE VIEW baseline_changes AS
+    SELECT project_id, sequence FROM baseline_decisions
+    WHERE decision='admit'
+      AND json_extract(preview_json,'$.prior.revision.head')
+          != json_extract(preview_json,'$.proposed.head');
+DROP INDEX work_planning_selection_exact;
+CREATE UNIQUE INDEX work_planning_selection_exact
+    ON work_planning_selections(
+        work_item_version_id, context_version_id, source_revision,
+        planner_profile_version_id, configuration_version_id, thread_generation,
+        COALESCE(json_extract(environment_json,
+                              '$.admitted_baseline.change_sequence'), 0)
+    );
+"""
+SCHEMA = SCHEMA_V67 + BASELINE_DISPATCH_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8463,4 +8546,5 @@ MIGRATIONS = {
     64: RECOVERY_SCOPE_SCHEMA,
     65: KRAB_RECOVERY_SCHEMA,
     66: RECOVERY_ACTIVATION_SCHEMA,
+    67: BASELINE_DISPATCH_SCHEMA,
 }

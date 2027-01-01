@@ -1522,6 +1522,8 @@ class WorkPlanningStorageTests(unittest.TestCase):
                 "runs",
                 "rulings",
                 "responsibility",
+                "selected_baseline",
+                "admitted_baseline",
                 "stale_reasons",
                 "approval_effective",
                 "events",

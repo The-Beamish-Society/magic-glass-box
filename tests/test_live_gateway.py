@@ -36,6 +36,10 @@ class LiveGatewayProofContractTests(unittest.TestCase):
         )
 
         self.assertTrue(response["ok"])
+        self.assertEqual(
+            response["result"]["baseline_drift"],
+            {"next": None, "pending_count": 0, "latest": None},
+        )
         self.assertIsNone(response["result"]["handoff"])
         self.assertIsNone(response["result"]["recovery_checkpoint"])
         self.assertIsNone(response["result"]["review_assignment"])

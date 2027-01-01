@@ -934,7 +934,7 @@ class MigratedSchemaGuardTests(SchemaGuardCases, PlanningExecutionFixture):
             planner_has_m20b_contract=True,
         )
         self.database = Database(self.database_path)
-        self.assertEqual(self.database.initialize()["schema_version"], 67)
+        self.assertEqual(self.database.initialize()["schema_version"], 68)
         self.results = WorkspaceResultStore(self.root / "results")
         self.operator = {"id": self.legacy["operator_id"]}
 
@@ -977,7 +977,7 @@ class SchemaObjectParityTests(unittest.TestCase):
         build_schema_57_planning_database(legacy_path)
         self.migrated = Database(legacy_path)
         self.schema_57 = self.guards(self.migrated, REBUILT_TABLES)
-        self.assertEqual(self.migrated.initialize()["schema_version"], 67)
+        self.assertEqual(self.migrated.initialize()["schema_version"], 68)
 
     @staticmethod
     def guards(
@@ -1012,6 +1012,13 @@ class SchemaObjectParityTests(unittest.TestCase):
         migrated = self.guards(self.migrated, REBUILT_TABLES)
         # Schema 58 widens this one trigger to cover planning_selection_id.
         widened = "supervisor_action_identity_immutable"
+        # Schema 68 adds the most recent baseline change to exact identity.
+        exact = "work_planning_selection_exact"
+        self.assertIn("admitted_baseline.change_sequence", migrated[exact][2])
+        self.assertEqual(
+            migrated[exact][2].split("thread_generation")[0],
+            self.schema_57[exact][2].split("thread_generation")[0],
+        )
         self.assertIn("planning_selection_id", migrated[widened][2])
         self.assertNotIn("planning_selection_id", self.schema_57[widened][2])
 
@@ -1019,9 +1026,13 @@ class SchemaObjectParityTests(unittest.TestCase):
             {
                 name: guard
                 for name, guard in migrated.items()
-                if name in self.schema_57 and name != widened
+                if name in self.schema_57 and name not in (widened, exact)
             },
-            {name: guard for name, guard in self.schema_57.items() if name != widened},
+            {
+                name: guard
+                for name, guard in self.schema_57.items()
+                if name not in (widened, exact)
+            },
         )
 
 

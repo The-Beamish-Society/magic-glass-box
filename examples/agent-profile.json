@@ -8,6 +8,7 @@
   ],
   "gateway_capabilities": [
     "run.describe",
+    "baseline.acknowledge",
     "interaction.open",
     "interaction.read",
     "handoff.submit",

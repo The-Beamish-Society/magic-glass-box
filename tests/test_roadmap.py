@@ -50,7 +50,7 @@ class RoadmapTests(unittest.TestCase):
         roadmap = self.guide("roadmap.md")
         self.check_decisions(
             "roadmap.md",
-            "**Delivery snapshot after PR #26 (30 December 2026).** Read the "
+            "**Delivery snapshot after PR #28 (31 December 2026).** Read the "
             "rows in delivery order. Confirmation leaves a project frozen. "
             "Only a separate activation can start its successor.",
         )
@@ -72,9 +72,9 @@ class RoadmapTests(unittest.TestCase):
                     "M21B.2e",
                     f"Generation isolation merged in [PR #25]({REPO}/pull/25) "
                     f"and Krab reconciliation in [PR #26]({REPO}/pull/26). "
-                    "This revision adds explicit activation.",
+                    f"Activation merged in [PR #27]({REPO}/pull/27).",
                 ),
-                ("M21C", "Planned after M21B.2e"),
+                ("M21C", "Implemented in this revision"),
                 ("M21D", "Planned after M21C"),
             ]
         )
@@ -92,19 +92,26 @@ class RoadmapTests(unittest.TestCase):
             "[Archive and activate once](#m21b2e-recovery-cutover) with fresh "
             "checks at the point of action.",
         )
+        self.assertIn("An affected approval goes stale.", effects["M21C"])
+        self.assertIn("A running worker keeps its pins", effects["M21C"])
+        self.check_decisions(
+            "baseline-observations.md",
+            "Acknowledgement records receipt only.",
+            "Returning from A to B to A requires a fresh selection.",
+        )
         self.check_decisions(
             "workflow-decisions.md",
-            f"Through [PR #26]({REPO}/pull/26), the CLI on main supports "
+            f"Through [PR #28]({REPO}/pull/28), the CLI on main supports "
             "[observation and admission]"
             "(baseline-observations.md#decide-on-a-baseline), "
             "[paged comparisons]"
             "(baseline-observations.md#review-a-comparison-in-pages), "
             "[recovery freezes]"
             "(baseline-observations.md#freeze-starts-and-publication)"
-            ", successor plan confirmation and a "
+            ", successor plan confirmation, a "
             "[Krab inventory]"
-            "(baseline-observations.md#reconcile-the-shared-krab-project). "
-            "This revision adds [explicit activation]"
+            "(baseline-observations.md#reconcile-the-shared-krab-project) "
+            "and [explicit activation]"
             "(baseline-observations.md#activate-a-confirmed-successor).",
             f"| Confirm a successor plan ([M21B.2d]({REPO}/pull/23)) | The receipt "
             "preserves the evidence and justification. The project stays frozen. "

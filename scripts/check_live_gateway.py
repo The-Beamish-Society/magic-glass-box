@@ -144,6 +144,7 @@ class ProofDatabase:
             "version": 3,
             "source_revision": "a" * 40,
             "project_key": "gateway-proof",
+            "baseline_drift": {"next": None, "pending_count": 0, "latest": None},
             "context": {
                 "purpose": "Prove the networkless gateway carrier",
                 "instructions": [],
