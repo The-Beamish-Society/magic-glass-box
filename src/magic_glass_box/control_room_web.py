@@ -1135,6 +1135,7 @@ def _render_control_room(
                 assignee.get("handle"),
                 row.get("external_id"),
                 local_item.get("untrusted_title"),
+                row.get("local_work_item_note"),
             )
         )
     authority_rows = [
@@ -1548,6 +1549,7 @@ def _render_control_room(
                     "Assignee",
                     "External ID",
                     "Untrusted title",
+                    "Link note",
                 ),
                 claim_rows,
             ),
