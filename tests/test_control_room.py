@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1655,6 +1656,31 @@ class ControlRoomTests(unittest.TestCase):
                     "Unlinked. Multiple sources share this external ID.",
                 )
                 self.assertNotIn("Issue from", json.dumps(ambiguous))
+
+    def test_live_krab_links_stay_with_their_claims_on_a_mixed_page(self) -> None:
+        self.import_issue("jira", "owner/repository#42")
+        item = self.import_issue("github", "owner/repository#43")
+        client = self.claim_client("owner/repository#42")
+        page = client.claims["issue"]
+        (collision,) = page.claims
+        unique = replace(
+            collision, claim_id="clm_" + "2" * 32, external_id="owner/repository#43"
+        )
+        client.claims["issue"] = replace(page, claims=(collision, unique))
+
+        overlay = ControlRoom(
+            self.database,
+            credential_resolver=FakeResolver(),
+            client_factory=lambda _url, _token: client,
+        ).snapshot(refresh_krab=True)["krab"]
+
+        linked, unlinked = overlay["work_claims"]
+        self.assertEqual(linked["claim_id"], unique.claim_id)
+        self.assertEqual(linked["local_work_item"]["id"], item["id"])
+        self.assertNotIn("local_work_item_note", linked)
+        self.assertEqual(unlinked["claim_id"], collision.claim_id)
+        self.assertIsNone(unlinked["local_work_item"])
+        self.assertIn("local_work_item_note", unlinked)
 
     def test_live_krab_overlay_reports_roles_claims_and_local_title_link(self) -> None:
         self.import_issue("jira", "owner/repository#42")
