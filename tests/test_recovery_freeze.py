@@ -321,6 +321,32 @@ class FreezeTests(RecoveryFixture):
             "sample", **args, decision="admit", preview_sha256=preview["preview_sha256"]
         )
 
+    def test_freeze_holds_new_and_pending_baseline_amendments(self):
+        args = dict(
+            decision_sequence=self.admitted["sequence"],
+            context_version_id=self.project["context_version_id"],
+            amendment={"purpose": "Reconcile the new documentation"},
+            reason="Update after a manual landing",
+            recorded_by="operator",
+        )
+        item = self.db.propose_baseline_amendment("sample", **args)
+        self.freeze(self.review())
+        before = self.db.get_project("sample")
+        with self.assertRaisesRegex(ConflictError, "frozen"):
+            self.db.propose_baseline_amendment(
+                "sample", **(args | {"reason": "Revised"})
+            )
+        with self.assertRaisesRegex(ConflictError, "frozen"):
+            self.db.resolve_baseline_amendment(
+                "sample",
+                proposal_sha256=item["proposal_sha256"],
+                decision="accept",
+                reason="I checked",
+                recorded_by="operator",
+            )
+        self.assertEqual(self.db.get_project("sample"), before)
+        self.assertEqual(self.db.baseline_amendments("sample"), [item])
+
     def test_inventory_growth_cannot_hide_the_freeze_or_prevent_abandonment(self):
         from magic_glass_box.storage import recovery_records
 
@@ -353,10 +379,10 @@ class FreezeTests(RecoveryFixture):
 
 
 class FreezeWorkTests(RecoveryFixture):
-    def fixture(self, cls):
+    def fixture(self, cls, **setup):
         t = cls()
         self.addCleanup(t.doCleanups)
-        t.setUp()
+        t.setUp(**setup)
         return t
 
     def freeze_request(self, t, project, *, generation=1):
@@ -897,7 +923,8 @@ class FreezeWorkTests(RecoveryFixture):
     def test_freeze_between_claim_and_manual_or_provider_publication(self):
         from tests.test_integration_queue import ProviderLandingLedgerTests
 
-        t = self.fixture(ProviderLandingLedgerTests)
+        # Confirm this exact base so only the freeze blocks landing authority.
+        t = self.fixture(ProviderLandingLedgerTests, base=self.base)
         db = t.database
         t._landing_provider()
         queue = db.enqueue_integration(
@@ -910,6 +937,9 @@ class FreezeWorkTests(RecoveryFixture):
             lease_seconds=60,
         )
         self.pause(t, "project")
+        current = self.db.get_integration_queue_item(queue["id"])
+        self.assertEqual(current["version"], claimed["version"])
+        self.assertEqual(current["state"], claimed["state"])
         before = dump(db)
         args = dict(
             owner_id="runner",
@@ -987,11 +1017,15 @@ class FreezeWorkTests(RecoveryFixture):
     def test_freeze_before_claim(self):
         from tests.test_integration_queue import IntegrationLedgerTests
 
-        t = self.fixture(IntegrationLedgerTests)
+        # Confirm this exact base so only the freeze blocks landing authority.
+        t = self.fixture(IntegrationLedgerTests, base=self.base)
         queue = t.database.enqueue_integration(
             t._policy(t.candidate_a)["id"], created_by=t.user["id"]
         )
         self.pause(t, "project")
+        current = self.db.get_integration_queue_item(queue["id"])
+        self.assertEqual(current["version"], queue["version"])
+        self.assertEqual(current["state"], queue["state"])
         with self.blocked():
             self.db.claim_integration_item(
                 queue["id"],

@@ -616,7 +616,7 @@ class IntegrationMigrationTests(unittest.TestCase):
 
 
 class IntegrationLedgerTests(unittest.TestCase):
-    def setUp(self) -> None:
+    def setUp(self, *, base: str = "a" * 40) -> None:
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
@@ -657,7 +657,7 @@ class IntegrationLedgerTests(unittest.TestCase):
             created_by=self.user["id"],
         )
         self.results = WorkspaceResultStore(self.root / "results")
-        self.base = "a" * 40
+        self.base = base
         self.item_a, self.candidate_a = self._candidate("a", "b", "c")
         self.item_b, self.candidate_b = self._candidate("b", "d", "e")
 

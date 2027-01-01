@@ -48,14 +48,27 @@ class AmendmentTests(BaselineFixture):
         before = self.db.get_project("sample")
         proposal = self.propose()
         self.assertEqual(self.propose(), proposal)
-        self.assertEqual(proposal["decision_sequence"], self.sequence)
-        self.assertEqual(proposal["source_context_id"], before["context_version_id"])
-        self.assertEqual(proposal["recorded_by"], self.user)
-        self.assertEqual(proposal["context"]["purpose"], self.proposal["purpose"])
-        self.assertEqual(proposal["admitted"]["head"], self.base)
-        self.assertEqual(proposal["admitted"]["tree"], self.tree)
+        from magic_glass_box.domain import canonical_json, content_sha256
+
+        fields = {
+            "decision_sequence": self.sequence,
+            "observation_sequence": self.admitted["observation_sequence"],
+            "admitted": {"head": self.base, "tree": self.tree},
+            "project_id": before["scope_id"],
+            "source_context_id": before["context_version_id"],
+            "recorded_by": self.user,
+            "authority_version": 1,
+            "reason": "Upstream changed a dependency",
+            "context": before["context"] | self.proposal,
+        }
         self.assertEqual(
-            proposal["observation_sequence"], self.admitted["observation_sequence"]
+            proposal,
+            fields
+            | {
+                "created_at": proposal["created_at"],
+                "resolution": None,
+                "proposal_sha256": content_sha256(canonical_json(fields)),
+            },
         )
         self.assertEqual(self.db.get_project("sample"), before)
         rooms = self.service.control_room_snapshot()
@@ -74,6 +87,10 @@ class AmendmentTests(BaselineFixture):
         current = self.db.get_project("sample")
         resolution = accepted["resolution"]
         self.assertEqual(resolution["decision"], "accept")
+        self.assertRegex(resolution["context_version_id"], r"^ctx_[0-9a-f]{32}$")
+        self.assertEqual(resolution["reason"], "Reviewed the lockfile")
+        self.assertEqual(resolution["recorded_by"], self.user)
+        self.assertEqual(resolution["authority_version"], 1)
         self.assertEqual(
             resolution["context_version_id"], current["context_version_id"]
         )
@@ -132,6 +149,7 @@ class AmendmentTests(BaselineFixture):
 
     def test_amendment_cannot_reconfigure_a_project_or_act_on_invalid_input(self):
         for payload in (
+            ["instructions"],
             {},
             {"purpose": "Read only"},
             {"build_commands": [["echo", "new"]]},
@@ -145,6 +163,10 @@ class AmendmentTests(BaselineFixture):
         for sequence in (False, 0, -1, 2**63, "1"):
             with self.subTest(sequence=sequence), self.assertRaises(ValidationError):
                 self.propose(decision_sequence=sequence)
+        # A sequence may already be large in a multi-project ledger.
+        # A well-formed but noncurrent ID is a conflict.
+        with self.assertRaises(ConflictError):
+            self.propose(decision_sequence=2**63 - 1)
         self.assertEqual(self.db.baseline_amendments("sample"), [])
 
     def test_cli_lists_pending_amendment_then_resolves_exact_digest(self):

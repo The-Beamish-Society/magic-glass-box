@@ -74,6 +74,20 @@ class ComparisonTests(unittest.TestCase):
         self.assertEqual(
             report["validation_paths"], ["pyproject.toml", "tests/test_changed.py"]
         )
+        self.assertEqual(report["candidate_id"], policy["candidate_id"])
+        readiness = self.database.gate_readiness(policy["id"])
+        self.assertEqual(
+            {g["name"]: g["kind"] for g in readiness["gates"]},
+            {
+                "independent-review": "independent_review",
+                "validation:unit": "local_validation",
+            },
+        )
+        (check,) = report["candidate_checks"]
+        self.assertEqual(check["kind"], "local_validation")
+        self.assertEqual(check["name"], "validation:unit")
+        self.assertEqual(check["state"], "pending")
+        self.assertIsNone(check["evidence_id"])
         self.assertEqual(report["independent_checks"], "not_supplied")
         self.assertEqual(self.database.list_gate_evidence(policy["id"]), [])
         self.assertNotIn(str(self.repository), json.dumps(report))
@@ -124,6 +138,8 @@ class ComparisonTests(unittest.TestCase):
         self.assertFalse(missing["complete"])
         self.assertIsNone(missing["untrusted_patch"])
         self.assertEqual(missing["reason"], "unavailable")
+        self.assertIsNone(missing["paths"])
+        self.assertIsNone(missing["validation_paths"])
         self.assertEqual(missing["request_evidence"]["operation"], "interaction.open")
         self.assertEqual(missing["request_evidence"]["kind"], "question")
         gateway = RunGateway(
@@ -242,3 +258,52 @@ class ComparisonTests(unittest.TestCase):
         self.assertFalse(wrong["complete"])
         self.assertIsNone(wrong["paths"])
         self.assertIsNone(wrong["untrusted_patch"])
+
+
+class PinnedPatchTests(unittest.TestCase):
+    def test_sha256_removal_has_exact_paths_and_one_bounded_git_deadline(self):
+        import time
+        from unittest.mock import patch
+
+        from magic_glass_box.baseline_delta import candidate_patch
+        from magic_glass_box.workspace import GitSnapshotter
+        from tests.test_baseline_delta import DeltaTests
+
+        source = DeltaTests()
+        self.addCleanup(source.doCleanups)
+        source.setUp()
+        source.source = source.root / "sha256.git"
+        source.git("init", "--bare", "--object-format=sha256", str(source.source))
+        base = source.revision({"test_old.py": b"assert original\n"})
+        head = source.revision({"test_new.py": b"assert original\n"}, base.head)
+        git = GitSnapshotter(timeout=10)
+        before = time.monotonic()
+        with patch.object(git, "_run", wraps=git._run) as run:
+            result = candidate_patch(
+                git, source.source, base=base.head, head=head.head, tree=head.tree
+            )
+        after = time.monotonic()
+        self.assertTrue(result["complete"], result)
+        self.assertIsNone(result["request_evidence"])
+        self.assertIsNone(result["reason"])
+        self.assertEqual(result["base_tree"], base.tree)
+        self.assertEqual(
+            [(p["path"], p["status"]) for p in result["paths"]],
+            [("test_new.py", "A"), ("test_old.py", "D")],
+        )
+        self.assertIn("-assert original\n", result["untrusted_patch"])
+        self.assertIn(result["paths"][1]["before"]["oid"], result["untrusted_patch"])
+        deadlines = {call.kwargs.get("deadline") for call in run.call_args_list}
+        self.assertNotIn(None, deadlines)
+        (deadline,) = deadlines
+        self.assertLessEqual(before + git.timeout, deadline)
+        self.assertLessEqual(deadline, after + git.timeout)
+        diffs = [call for call in run.call_args_list if "diff-tree" in call.args[0]]
+        self.assertEqual(len(diffs), 2)
+        for call in diffs:
+            args = call.args[0]
+            self.assertEqual(call.kwargs["limit"], 128 * 1024)
+            for option in ("--no-ext-diff", "--no-textconv", "--no-renames", "-r"):
+                self.assertIn(option, args)
+            self.assertIn(base.tree, args)
+            self.assertIn(head.tree, args)

@@ -7,6 +7,7 @@ import unittest
 from magic_glass_box.db import ConflictError, Database
 from magic_glass_box.service import ControlPlane
 from tests import test_integration_queue as queue
+from tests.test_baseline import BaselineFixture
 
 
 class LandingFixture(unittest.TestCase):
@@ -114,6 +115,13 @@ class LandingTests(LandingFixture):
         after = self.database.gate_readiness(self.pid)
         self.assertFalse(after["ready"])
         self.assertEqual(after["gates"], before["gates"])
+        self.assertEqual(after["policy_id"], self.pid)
+        for field in ("candidate_id", "integration_ref", "policy_revision"):
+            self.assertEqual(after[field], self.policy[field])
+        self.assertEqual(after["required_count"], 1)
+        (evidence,) = self.database.list_gate_evidence(self.pid)
+        self.assertEqual(after["gates"][0]["evidence_id"], evidence["id"])
+        self.assertEqual(after["gates"][0]["recorded_at"], evidence["created_at"])
         self.assertEqual(after["admitted_baseline"]["sequence"], move["sequence"])
         self.assertEqual(after["admitted_baseline"]["head"], self.new)
         self.assertIn("project_baseline", after["stale_reasons"])
@@ -150,7 +158,8 @@ class LandingTests(LandingFixture):
         self.assertEqual(stale["current_revision"], self.new)
         self.assertIsNone(stale["owner_id"])
         self.assertEqual(
-            stale["events"][-1]["metadata"]["baseline_decision"], movement["sequence"]
+            stale["events"][-1]["metadata"],
+            {"baseline_decision": movement["sequence"], "new_base_revision": self.new},
         )
         with self.assertRaisesRegex(ConflictError, "refold"):
             self.claim(stale)
@@ -467,3 +476,61 @@ class LandingTests(LandingFixture):
         with self.assertRaises(NotFoundError):
             self.database.baseline_dispositions("missing")
         self.assertEqual(self.database.baseline_dispositions(self.pid), [])
+
+
+class FirstAdmissionTests(BaselineFixture):
+    decide = LandingFixture.decide
+    claim = LandingFixture.claim
+    queued = LandingFixture.queued
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.source
+        ledger = queue.IntegrationLedgerTests()
+        self.addCleanup(ledger.doCleanups)
+        ledger.setUp(base=self.base)
+        self.database = ledger.database
+        self.control = ControlPlane(self.database)
+        self.actor = ledger.user["id"]
+        self.database.set_baseline_authority(
+            "project",
+            user_handle="operator",
+            enabled=True,
+            changed_by="operator",
+            expected_version=0,
+        )
+        self.pid = ledger._policy(ledger.candidate_a)["id"]
+
+    def queue_claim(self):
+        item = self.database.enqueue_integration(self.pid, created_by=self.actor)
+        self.qid = item["id"]
+        return self.claim(item)
+
+    def test_matching_first_admission_preserves_the_claim(self):
+        claimed = self.queue_claim()
+        self.decide()
+        current = self.queued()
+        for field in ("owner_id", "lease_expires_at", "state", "version", "events"):
+            self.assertEqual(current[field], claimed[field])
+        self.assertTrue(self.database.gate_readiness(self.pid)["ready"])
+
+    def test_mismatched_first_admission_releases_the_old_claim(self):
+        self.queue_claim()
+        self.point(self.next)
+        self.decide()
+        item = self.queued()
+        self.assertEqual(item["state"], "refold_required")
+        self.assertEqual(item["current_revision"], self.next)
+        self.assertIsNone(item["owner_id"])
+        self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
+
+    def test_initial_revision_cannot_replace_a_fresh_admission(self):
+        self.point(self.next)
+        self.decide()
+        with self.assertRaises(ConflictError):
+            self.database.enqueue_integration(
+                self.pid, created_by=self.actor, initial_revision=self.base
+            )
+        queued = self.database.enqueue_integration(self.pid, created_by=self.actor)
+        self.assertEqual(queued["current_revision"], self.next)
+        self.assertEqual(queued["state"], "refold_required")
