@@ -5,8 +5,19 @@ import sqlite3
 from magic_glass_box.db import Database
 
 
+def drop_baseline_review(connection: sqlite3.Connection) -> None:
+    connection.executescript("""
+        DROP TABLE IF EXISTS baseline_policy_pins;
+        DROP TABLE IF EXISTS baseline_deferred_targets;
+        DROP TABLE IF EXISTS baseline_amendment_decisions;
+        DROP TABLE IF EXISTS baseline_amendments;
+        DROP TABLE IF EXISTS baseline_dispositions;
+    """)
+
+
 def drop_baseline_dispatch(connection: sqlite3.Connection) -> None:
     """Restore the schema 67 selection key before seeding a historical database."""
+    drop_baseline_review(connection)
     connection.executescript("""
         DROP TABLE IF EXISTS baseline_acknowledgements;
         DROP TABLE IF EXISTS baseline_notices;

@@ -30,6 +30,8 @@ from .krab import PROJECT_ROLES, KrabClient, KrabError, WorkClaim
 from .krab_reconciliation import Assignment
 from .planning_view import planning_summary
 from .results import ResultError, ResultManifest
+from .storage.baseline_dispatch import admitted_pin, drift_status
+from .storage.baseline_review import latest_observation, review_status
 from .storage.workflow_plans import workflow_plan_blocker
 
 ClientFactory = Callable[[str, str], KrabClient]
@@ -359,7 +361,7 @@ class ControlRoom:
     @staticmethod
     def _projects(connection: sqlite3.Connection) -> list[dict[str, Any]]:
         rows = connection.execute(
-            "SELECT p.public_id AS id, p.krab_project_id, "
+            "SELECT p.public_id AS id, p.id AS scope_id, p.krab_project_id, "
             "p.krab_project_key AS project_key, "
             "p.display_name, p.active, p.created_at, p.updated_at, "
             "ksi.id AS krab_instance_id, ksi.name AS krab_instance_name, "
@@ -371,7 +373,25 @@ class ControlRoom:
             "(SELECT MAX(latest.version) FROM project_context_versions latest "
             "WHERE latest.project_id = p.id) ORDER BY p.krab_project_key"
         ).fetchall()
-        return [dict(row) for row in rows]
+        projects = []
+        for row in rows:
+            project = dict(row)
+            scope = project.pop("scope_id")
+            observation = latest_observation(connection, scope)
+            pin = admitted_pin(connection, scope)
+            if observation or pin:
+                project.update(observation=observation, admitted_baseline=pin)
+                if pin:
+                    project["pending_amendments"] = connection.execute(
+                        "SELECT COUNT(*) FROM baseline_amendments a "
+                        "LEFT JOIN baseline_amendment_decisions d "
+                        "USING(proposal_sha256) "
+                        "WHERE a.project_id=? AND a.source_context_id=? "
+                        "AND a.decision_sequence=? AND d.decision IS NULL",
+                        (scope, row["context_version_id"], pin["sequence"]),
+                    ).fetchone()[0]
+            projects.append(project)
+        return projects
 
     @staticmethod
     def _profiles(connection: sqlite3.Connection) -> list[dict[str, Any]]:
@@ -748,8 +768,10 @@ class ControlRoom:
                 )
             except (json.JSONDecodeError, TypeError, ValidationError) as exc:
                 raise StorageError("stored supervision policy is invalid") from exc
+            drift = drift_status(connection, row["id"])
             runs.append(
                 {
+                    **({"baseline_drift": drift} if drift["latest"] else {}),
                     "id": row["id"],
                     "state": row["state"],
                     "version": row["version"],
@@ -1625,6 +1647,10 @@ class ControlRoom:
                 for name in required
             ]
             evidence_times = [record["created_at"] for record in current.values()]
+            baseline = review_status(connection, row["id"])
+            ruling = baseline.pop("disposition")
+            if ruling:
+                baseline["baseline_disposition"] = ruling["disposition"]
             passed = states.count("passed")
             failed = states.count("failed")
             pending = states.count("pending")
@@ -1647,7 +1673,8 @@ class ControlRoom:
                 "passed_count": passed,
                 "failed_count": failed,
                 "pending_count": pending,
-                "ready": passed == len(required),
+                **(baseline if baseline["admitted_baseline"] else {}),
+                "ready": passed == len(required) and not baseline["stale_reasons"],
                 "latest_evidence_at": (
                     None if not evidence_times else max(evidence_times)
                 ),
@@ -2047,6 +2074,14 @@ class ControlRoom:
                     "blocked_dependency_count": blocked_dependencies,
                     "lease_expired": lease_expired,
                     "gates_ready": readiness["ready"],
+                    **(
+                        {
+                            "admitted_baseline": readiness["admitted_baseline"],
+                            "stale_reasons": readiness["stale_reasons"],
+                        }
+                        if readiness["admitted_baseline"]
+                        else {}
+                    ),
                     "gate_passed_count": readiness["passed_count"],
                     "gate_failed_count": readiness["failed_count"],
                     "gate_pending_count": readiness["pending_count"],

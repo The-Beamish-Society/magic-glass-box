@@ -584,28 +584,8 @@ class CatalogStorage:
                 ).fetchone()
                 if project is None:
                     raise NotFoundError(f"project not found: {project_key}")
-                latest = connection.execute(
-                    "SELECT COALESCE(MAX(version), 0) AS version "
-                    "FROM project_context_versions WHERE project_id = ?",
-                    (project["id"],),
-                ).fetchone()["version"]
-                connection.execute(
-                    "INSERT INTO project_context_versions "
-                    "(id, project_id, version, context_json, content_sha256, "
-                    "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (
-                        context_id,
-                        project["id"],
-                        latest + 1,
-                        context.canonical,
-                        context.digest,
-                        created_by,
-                        now,
-                    ),
-                )
-                connection.execute(
-                    "UPDATE projects SET updated_at = ? WHERE id = ?",
-                    (now, project["id"]),
+                self._insert_project_context(
+                    connection, project["id"], context_id, context, created_by, now
                 )
                 connection.commit()
             except NotFoundError:
@@ -615,6 +595,39 @@ class CatalogStorage:
                 connection.rollback()
                 raise ConflictError("identical project context already exists") from exc
         return self.get_project(project_key)
+
+    @staticmethod
+    def _insert_project_context(
+        connection: sqlite3.Connection,
+        project_id: str,
+        context_id: str,
+        context: ProjectContext,
+        created_by: str,
+        now: str,
+    ) -> None:
+        latest = connection.execute(
+            "SELECT COALESCE(MAX(version), 0) AS version "
+            "FROM project_context_versions WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()["version"]
+        connection.execute(
+            "INSERT INTO project_context_versions "
+            "(id, project_id, version, context_json, content_sha256, "
+            "created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                context_id,
+                project_id,
+                latest + 1,
+                context.canonical,
+                context.digest,
+                created_by,
+                now,
+            ),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (now, project_id),
+        )
 
     def _available_provider_grants(
         self,

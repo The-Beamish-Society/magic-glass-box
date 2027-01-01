@@ -4,15 +4,17 @@ Use this walkthrough to test what a person believes a decision will do
 against what the controller records and permits. A, B and C each identify
 an exact commit and tree in a disposable project.
 
-Through [PR #28](https://github.com/The-Beamish-Society/magic-glass-box/pull/28),
+Through [PR #29](https://github.com/The-Beamish-Society/magic-glass-box/pull/29),
 the CLI on main supports [observation and admission](baseline-observations.md#decide-on-a-baseline),
 [paged comparisons](baseline-observations.md#review-a-comparison-in-pages),
 [recovery freezes](baseline-observations.md#freeze-starts-and-publication),
 successor plan confirmation, a
 [Krab inventory](baseline-observations.md#reconcile-the-shared-krab-project)
 and [explicit activation](baseline-observations.md#activate-a-confirmed-successor).
-This revision adds [dispatch checks and receipts](baseline-observations.md#after-admission).
-Review and landing reconciliation remain planned for M21D. The screen and replacement exercises describe future
+[Dispatch checks and receipts](baseline-observations.md#after-admission) shipped in PR #29.
+This revision also rechecks review and landing readiness.
+Compare [the candidate with its base](baseline-observations.md#review-and-landing) separately from target drift.
+The screen and replacement exercises describe future
 proofs for M22–M24. See [delivery status](roadmap.md#milestone-21-project-baseline-drift-awareness).
 
 ## A decision that can go stale

@@ -24,7 +24,7 @@ from .advisory import (
     AdvisoryReport,
 )
 from .baseline import GitBaselineObserver
-from .baseline_delta import measure_trees
+from .baseline_delta import candidate_patch, measure_trees, unavailable_patch
 from .baseline_pages import capacity
 from .candidate_recovery import ensure_candidate_revision
 from .candidates import (
@@ -1102,6 +1102,47 @@ class ControlPlane:
             change_review_entry_id=review_entry_id,
             change_maintainer_review_id=maintainer_review_id,
         )
+
+    def candidate_comparison(
+        self, policy_id: str, *, candidate_store: GitCandidateStore | None = None
+    ) -> dict[str, Any]:
+        """Compare the assigned revision without fetching or executing code."""
+        ready = self.database.gate_readiness(policy_id)
+        policy = self.database.get_gate_policy(policy_id)
+        base = ready["expected_base_revision"]
+        head = ready["head_revision"]
+        tree = ready["tree_revision"]
+        try:
+            store = candidate_store or GitCandidateStore(
+                default_candidate_root(self.database.path)
+            )
+            repo = store.repository_path(policy["project_id"], ready["object_format"])
+            patch = candidate_patch(
+                GitSnapshotter(binary=store.binary, timeout=store.timeout),
+                repo,
+                base=base,
+                head=head,
+                tree=tree,
+            )
+        except (CandidateError, OSError):
+            # A reviewer can still ask for evidence when the candidate
+            # cache is unavailable. This read never attempts a rebuild.
+            patch = unavailable_patch()
+        return patch | {
+            "policy_id": policy_id,
+            "base_revision": base,
+            "head_revision": head,
+            "tree_revision": tree,
+            "candidate_id": ready["candidate_id"],
+            "candidate_checks": [
+                g for g in ready["gates"] if g["kind"] == "local_validation"
+            ],
+            "independent_checks": "not_supplied",
+            "target": {
+                k: ready[k]
+                for k in ("admitted_baseline", "observation", "stale_reasons")
+            },
+        }
 
     def gate_readiness(self, policy_id: str) -> dict[str, Any]:
         return self.database.gate_readiness(policy_id)

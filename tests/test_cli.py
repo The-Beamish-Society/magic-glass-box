@@ -907,6 +907,9 @@ class CLITests(unittest.TestCase):
                         "compare an observation with the admitted baseline",
                     ),
                     ("baseline-decide", "admit or decline an exact baseline preview"),
+                    ("baseline-propose", "propose an authored context amendment"),
+                    ("baseline-amendments", "show baseline amendment evidence"),
+                    ("baseline-resolve", "accept or decline one exact amendment"),
                     (
                         "recovery-authority",
                         "inspect or change project recovery authority",
@@ -1297,7 +1300,13 @@ class CLITests(unittest.TestCase):
                     ),
                     ("validate", "run one pinned local validation gate"),
                     ("evidence-list", "list append-only gate evidence"),
+                    ("diff", "compare the exact candidate with its pinned base"),
                     ("readiness", "derive current exact-input readiness"),
+                    ("disposition-record", "record the impact of an admitted baseline"),
+                    (
+                        "disposition-list",
+                        "show baseline dispositions for the work thread",
+                    ),
                 ),
             ),
             ("integration",): (
@@ -1496,6 +1505,26 @@ class CLITests(unittest.TestCase):
                     "--recorded-by",
                     "--decision",
                     "--preview-sha256",
+                ),
+                ("project", "baseline-propose"): (
+                    "--amendment",
+                    "--decision-sequence",
+                    "--context-version-id",
+                    "--recorded-by",
+                    "--reason",
+                ),
+                ("project", "baseline-resolve"): (
+                    "--proposal-sha256",
+                    "--decision",
+                    "--recorded-by",
+                    "--reason",
+                ),
+                ("gate", "disposition-record"): (
+                    "--decision-sequence",
+                    "--expected-version",
+                    "--disposition",
+                    "--recorded-by",
+                    "--reason",
                 ),
                 ("project", "recovery-authority"): ("--user",),
                 ("project", "recovery-preview"): (
@@ -1952,6 +1981,14 @@ class CLITests(unittest.TestCase):
             {
                 (("worker-storage", "pool-add"), "backend"): ("docker_tmpfs_v1",),
                 (("project", "baseline-decide"), "decision"): ("admit", "decline"),
+                (("project", "baseline-resolve"), "decision"): ("accept", "decline"),
+                (("gate", "disposition-record"), "disposition"): (
+                    "unaffected",
+                    "context_refresh_required",
+                    "candidate_refresh_required",
+                    "stop",
+                    "owner_ruling_required",
+                ),
                 (("krab", "instance-add"), "schema_contract"): (7, 8, 9),
                 (("krab", "instance-contract"), "schema_contract"): (7, 8, 9),
                 (("krab", "claims"), "kind"): ("issue", "pull_request"),
@@ -3414,6 +3451,9 @@ class CLITests(unittest.TestCase):
                 "baseline-authority": "inspect or change a user's baseline authority",
                 "baseline-preview": "compare an observation with the admitted baseline",
                 "baseline-decide": "admit or decline an exact baseline preview",
+                "baseline-propose": "propose an authored context amendment",
+                "baseline-amendments": "show baseline amendment evidence",
+                "baseline-resolve": "accept or decline one exact amendment",
                 "recovery-authority": "inspect or change project recovery authority",
                 "recovery-preview": "check recovery evidence without changing state",
                 "recovery-freeze": (
@@ -3599,7 +3639,10 @@ class CLITests(unittest.TestCase):
                 ),
                 "validate": "run one pinned local validation gate",
                 "evidence-list": "list append-only gate evidence",
+                "diff": "compare the exact candidate with its pinned base",
                 "readiness": "derive current exact-input readiness",
+                "disposition-record": "record the impact of an admitted baseline",
+                "disposition-list": "show baseline dispositions for the work thread",
             },
             "integration": {
                 "dependency-add": "add a hard work-item landing dependency",

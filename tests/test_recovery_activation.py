@@ -453,7 +453,7 @@ class ActivationTests(InventoryRecoveryFixture):
             db.execute("DROP TABLE IF EXISTS project_recovery_activations")
             db.execute("PRAGMA user_version=66")
         rebuilt = Database(self.db.path)
-        self.assertEqual(rebuilt.initialize()["schema_version"], 68)
+        self.assertEqual(rebuilt.initialize()["schema_version"], 69)
         self.assert_original()
         self.assertEqual(self.activate()["successor_generation"], 2)
 

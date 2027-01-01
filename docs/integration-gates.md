@@ -105,7 +105,13 @@ outcome field, creates no gate evidence, and cannot change readiness. Immutable
 validation continues to run through the configured control-plane validation
 executor after review approval.
 
-`run.describe` gives that reviewer two distinct bounded inputs. The
+`run.describe` includes the [read-only candidate diff](baseline-observations.md#review-and-landing).
+A changed test may explain why the candidate passes its own checks. Inspect
+removed expectations and request missing evidence before deciding. A
+previously passing verdict stays in the record even if admission of a new
+baseline blocks its use for landing.
+
+The
 control-plane-attested `change_set` binds the exact base, head, tree, result
 digest, total path and byte counts, and up to 64 sorted path operations with
 before/post-image metadata; `changes_truncated` says when the path list is not

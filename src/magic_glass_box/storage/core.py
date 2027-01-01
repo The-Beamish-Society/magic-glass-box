@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .baseline_review import upgrade_reviews
 from .errors import ConflictError, NotFoundError, StorageError
 from .schema import (
     DATABASE_FILENAME,
@@ -203,6 +204,8 @@ class DatabaseCore:
                     raise StorageError(f"no migration from database schema {version}")
                 target = version + 1
                 cls._execute_statements(connection, migration)
+                if version == 68:
+                    upgrade_reviews(connection)
                 connection.execute(f"PRAGMA user_version = {target}")
                 version = target
             if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:

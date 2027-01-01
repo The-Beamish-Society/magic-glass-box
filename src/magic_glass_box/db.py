@@ -6,6 +6,7 @@ from .storage.attempts import AttemptStorage
 from .storage.baseline import BaselineStorage
 from .storage.baseline_admission import BaselineAdmissionStorage
 from .storage.baseline_dispatch import BaselineDispatchStorage
+from .storage.baseline_rulings import BaselineRulings
 from .storage.candidates import CandidateStorage
 from .storage.catalog import CatalogStorage
 from .storage.core import DatabaseCore, default_db_path
@@ -222,6 +223,7 @@ class Database(
     BaselineStorage,
     BaselineAdmissionStorage,
     BaselineDispatchStorage,
+    BaselineRulings,
     ProjectRecoveryStorage,
     WorkerStorage,
     WorkPlanningStorage,

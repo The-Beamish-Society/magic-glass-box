@@ -1103,7 +1103,7 @@ class RouteTests(TestCase):
         with closing(self.db.connect()) as db:
             drop_krab_recovery(db)
             db.execute("PRAGMA user_version=65")
-        self.assertEqual(Database(self.db.path).initialize()["schema_version"], 68)
+        self.assertEqual(Database(self.db.path).initialize()["schema_version"], 69)
         (pin,) = self.records("krab_pin")
         self.assertEqual(treatment(pin), "settle")
         self.assertIsNone(pin["assignee_id"])
