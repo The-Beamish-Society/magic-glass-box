@@ -502,6 +502,16 @@ class RunDriftTests(DispatchFixture):
             )
         )
 
+    def test_control_room_preserves_the_pinned_worker_and_outstanding_notice(self):
+        _, run_id, _ = self.dispatch()
+        self.decide(self.b)
+        snapshot = ControlRoom(Database(self.database.path)).snapshot()
+        run = next(row for row in snapshot["runs"] if row["id"] == run_id)
+        self.assertEqual(run["source_revision"], self.a)
+        self.assertEqual(run["baseline_drift"]["pending_count"], 1)
+        self.assertEqual(run["baseline_drift"]["next"]["head"], self.b)
+        self.assertEqual(snapshot["projects"][0]["admitted_baseline"]["head"], self.b)
+
     def test_exact_worker_receipt_survives_restart_and_never_restores_approval(self):
         plan, run_id, attempt = self.dispatch()
         initial = self.database.get_run(run_id)
@@ -831,7 +841,7 @@ class RunDriftTests(DispatchFixture):
         self.launch(self.prepare(matching), self.b)
         self.decide(self.c, "decline")
         restarted = upgrade_from_67(self.database)
-        self.assertEqual(restarted.initialize()["schema_version"], 68)
+        self.assertEqual(restarted.initialize()["schema_version"], 69)
         for unaffected in (matching, queued, preparing):
             self.assertEqual(restarted.baseline_notices(unaffected), [])
         for affected in (run["id"], waiting):

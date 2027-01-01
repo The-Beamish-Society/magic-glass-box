@@ -68,6 +68,7 @@ from .service_sidecar import (
     ServiceSidecarSpec,
 )
 from .state_backup import StateBackup
+from .storage.baseline_rulings import DISPOSITIONS
 from .supervision import Supervisor, SupervisorError
 from .worker_storage_lifecycle import (
     WorkerStorageLifecycle,
@@ -651,6 +652,32 @@ def build_parser() -> argparse.ArgumentParser:
     decide = project_commands.add_parser(
         "baseline-decide", help="admit or decline an exact baseline preview"
     )
+    propose = project_commands.add_parser(
+        "baseline-propose", help="propose an authored context amendment"
+    )
+    propose.add_argument("project_key")
+    propose.add_argument(
+        "--amendment",
+        type=Path,
+        required=True,
+        help="JSON with purpose or instructions",
+    )
+    propose.add_argument("--decision-sequence", type=int, required=True)
+    propose.add_argument("--context-version-id", required=True)
+    changes = project_commands.add_parser(
+        "baseline-amendments", help="show baseline amendment evidence"
+    )
+    changes.add_argument("project_key")
+    changes.add_argument("--proposal-sha256")
+    resolve = project_commands.add_parser(
+        "baseline-resolve", help="accept or decline one exact amendment"
+    )
+    resolve.add_argument("project_key")
+    resolve.add_argument("--proposal-sha256", required=True)
+    resolve.add_argument("--decision", choices=("accept", "decline"), required=True)
+    for amendment in (propose, resolve):
+        amendment.add_argument("--recorded-by", required=True)
+        amendment.add_argument("--reason", required=True)
     recovery_authority = project_commands.add_parser(
         "recovery-authority",
         help="inspect or change project recovery authority",
@@ -1769,10 +1796,27 @@ def build_parser() -> argparse.ArgumentParser:
         default=500,
         help="maximum evidence records to return (1-1000; default: 500)",
     )
+    compare = gate_commands.add_parser(
+        "diff", help="compare the exact candidate with its pinned base"
+    )
+    compare.add_argument("policy_id")
     gate_readiness = gate_commands.add_parser(
         "readiness", help="derive current exact-input readiness"
     )
     gate_readiness.add_argument("policy_id")
+    impact = gate_commands.add_parser(
+        "disposition-record", help="record the impact of an admitted baseline"
+    )
+    impact.add_argument("policy_id")
+    impact.add_argument("--decision-sequence", type=int, required=True)
+    impact.add_argument("--expected-version", type=int, required=True)
+    impact.add_argument("--disposition", choices=DISPOSITIONS, required=True)
+    impact.add_argument("--recorded-by", required=True)
+    impact.add_argument("--reason", required=True)
+    impacts = gate_commands.add_parser(
+        "disposition-list", help="show baseline dispositions for the work thread"
+    )
+    impacts.add_argument("policy_id")
 
     integration = commands.add_parser(
         "integration", help="order, refold, and land exact candidates"
@@ -2329,6 +2373,27 @@ def _dispatch(
         if args.project_command == "observations":
             return control.database.list_project_observations(
                 args.project_key, limit=args.limit
+            )
+        if args.project_command == "baseline-propose":
+            return control.database.propose_baseline_amendment(
+                args.project_key,
+                amendment=_json_file(args.amendment),
+                decision_sequence=args.decision_sequence,
+                context_version_id=args.context_version_id,
+                recorded_by=args.recorded_by,
+                reason=args.reason,
+            )
+        if args.project_command == "baseline-amendments":
+            return control.database.baseline_amendments(
+                args.project_key, proposal_sha256=args.proposal_sha256
+            )
+        if args.project_command == "baseline-resolve":
+            return control.database.resolve_baseline_amendment(
+                args.project_key,
+                proposal_sha256=args.proposal_sha256,
+                decision=args.decision,
+                recorded_by=args.recorded_by,
+                reason=args.reason,
             )
         if args.project_command == "baseline":
             if args.estimated_paths is not None or args.estimated_raw_bytes is not None:
@@ -3145,6 +3210,19 @@ def _dispatch(
             )
         if args.gate_command == "evidence-list":
             return control.list_gate_evidence(args.policy_id, limit=args.limit)
+        if args.gate_command == "disposition-record":
+            return control.database.record_baseline_disposition(
+                args.policy_id,
+                decision_sequence=args.decision_sequence,
+                expected_version=args.expected_version,
+                disposition=args.disposition,
+                recorded_by=args.recorded_by,
+                reason=args.reason,
+            )
+        if args.gate_command == "disposition-list":
+            return control.database.baseline_dispositions(args.policy_id)
+        if args.gate_command == "diff":
+            return control.candidate_comparison(args.policy_id)
         if args.gate_command == "readiness":
             return control.gate_readiness(args.policy_id)
     if args.command == "integration":

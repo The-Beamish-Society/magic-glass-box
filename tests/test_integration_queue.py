@@ -557,7 +557,7 @@ class IntegrationMigrationTests(unittest.TestCase):
         database = Database(self.path)
         status = database.initialize()
 
-        self.assertEqual(SCHEMA_VERSION, 68)
+        self.assertEqual(SCHEMA_VERSION, 69)
         self.assertEqual(status["schema_version"], SCHEMA_VERSION)
         with closing(database.connect()) as connection:
             objects = {
@@ -3026,10 +3026,16 @@ class IntegrationGoldenPathTests(unittest.TestCase):
         )
 
     def _candidate(
-        self, label: str, body: str, digit: str
+        self,
+        label: str,
+        body: str,
+        digit: str,
+        *,
+        project_key: str = "project",
+        profile: str = "Worker",
     ) -> tuple[dict[str, object], dict[str, object]]:
         item = self.database.import_work_item(
-            project_key="project",
+            project_key=project_key,
             envelope=WorkItemEnvelope.from_mapping(
                 {
                     "schema_version": 1,
@@ -3043,8 +3049,8 @@ class IntegrationGoldenPathTests(unittest.TestCase):
             imported_by=self.user["id"],
         )
         run = self.database.create_run(
-            project_key="project",
-            profile_name="Worker",
+            project_key=project_key,
+            profile_name=profile,
             work_item_id=item["id"],
             requested_by=self.user["id"],
             source_revision=self.base,

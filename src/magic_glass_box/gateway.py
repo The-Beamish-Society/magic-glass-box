@@ -176,6 +176,8 @@ def decode_gateway_request_delivery(frame: bytes) -> tuple[bytes, bytes]:
 class GatewayControlPlane(Protocol):
     database: Any
 
+    def candidate_comparison(self, policy_id: str) -> dict[str, Any]: ...
+
     def open_interaction(self, run_id: str, **kwargs: Any) -> dict[str, Any]: ...
 
     def read_interaction_response(
@@ -603,6 +605,15 @@ class RunGateway:
     def _describe(self, payload: object) -> dict[str, Any]:
         self._operation_payload(GatewayCapability.RUN_DESCRIBE, payload)
         execution = self.control.database.get_run_execution(self.run_id)
+        review = execution["review_assignment"]
+        if review:
+            diff = self.control.candidate_comparison(review["policy_id"])
+            if (
+                not diff["complete"]
+                and GatewayCapability.INTERACTION_OPEN not in self.capabilities
+            ):
+                diff["request_evidence"] = {"channel": "coordinator"}
+            review = review | {"candidate_diff": diff}
         interaction_page = self.control.database.get_run_interaction_page(
             self.run_id,
             limit=MAX_GATEWAY_INTERACTIONS,
@@ -634,7 +645,7 @@ class RunGateway:
             "work_item": execution["work_item"],
             "handoff": execution["handoff"],
             "recovery_checkpoint": execution["recovery_checkpoint"],
-            "review_assignment": execution["review_assignment"],
+            "review_assignment": review,
             "changes_requested": execution["changes_requested"],
             "workflow_assignment": execution.get("workflow_assignment"),
             "discovery_assignment": execution.get("discovery_assignment"),

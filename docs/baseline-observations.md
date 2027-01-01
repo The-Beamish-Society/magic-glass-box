@@ -88,7 +88,7 @@ lock is held while Git runs.
 M21B records which observed head and tree the project accepts. It does
 not change the repository, pull into a workspace, revise the project
 context or start work. [Admission affects planning and dispatch](#after-admission).
-Review and landing reconciliation belong to M21D.
+It also affects [review and landing](#review-and-landing).
 
 Run `magic-glass-box --db "$db" init` to migrate an existing database.
 No existing project starts with an admitted baseline. Only the trusted
@@ -220,6 +220,113 @@ admission and records the acting attempt and time.
 Acknowledgement records receipt only. It cannot clear another
 notice, approve a plan or settle a pending ruling. A worker that finishes
 without acknowledging leaves a visible pending receipt.
+
+### Review and landing
+
+A plan, a candidate and a running worker can all be pinned to A while the
+project now accepts B. Check them separately. Use the gate policy ID of
+the candidate or fold you are considering.
+
+```sh
+magic-glass-box --db "$db" gate diff "$policy"
+magic-glass-box --db "$db" gate readiness "$policy"
+magic-glass-box --db "$db" gate disposition-list "$policy"
+```
+
+* `gate diff` compares the policy's exact base with its head and tree in
+  the private candidate store. It includes deleted text. The separate
+  `target` reports the observed and admitted project states. A failed read
+  leaves the last verified pair visible. A new admission needs a fresh read.
+* Treat all patch text as untrusted. A comparison is bounded to 256 paths,
+  128 KiB of raw metadata and 128 KiB of UTF-8 patch text. Binary content,
+  Gitlinks, missing objects or exceeded limits can leave `complete: false`.
+  Inspect the reason and ask for the missing evidence. The read never
+  fetches, rebuilds objects or executes the candidate.
+* `validation_paths` flags familiar test and configuration names. Review
+  other files too. `candidate_checks` lists local validation gates.
+  `independent_checks: "not_supplied"` means no independent replay accompanies
+  this diff. A passing test that changed its expectation needs scrutiny.
+* The control room and `gate readiness` show why an earlier passing result
+  is stale. A changed admission clears active claims on the affected ref.
+  Refold against the new revision, bind a fresh policy and supply fresh
+  evidence. Replaying an identical policy cannot renew it, even after A → B
+  → A. A stale plan or context also requires fresh work on current inputs.
+  A landed or cancelled item stays closed.
+* For `landing_reconciliation`, settle any issued plan at its original
+  identity first. Check the current upstream, preview and explicitly
+  admit the verified target again. Migration can also pause a conflicting
+  receipted ref this way. Admission never retries an external operation.
+
+An operator with project baseline authority can record a judgment for
+the policy's work thread. Use the latest admitted decision sequence and
+the latest disposition version, initially zero.
+
+```sh
+magic-glass-box --db "$db" gate disposition-record "$policy" \
+  --decision-sequence "$sequence" --expected-version "$version" \
+  --disposition owner_ruling_required --recorded-by "$owner" \
+  --reason "The candidate removed the previous compatibility check."
+```
+
+`stop`, `owner_ruling_required`, `context_refresh_required` and
+`candidate_refresh_required` hold landing. Record a new decision when
+the concern has been addressed. `unaffected` lifts only this hold.
+All other plan, review, owner and landing requirements still apply.
+The worker's acknowledgement cannot clear any hold.
+
+### Amend the project context
+
+An upstream change can justify editing the project charter. Supply a JSON
+object containing a replacement `purpose`, `instructions` array or both.
+Repository, tooling and command settings cannot be changed through this path.
+
+```sh
+magic-glass-box --db "$db" project baseline-propose "$project" \
+  --decision-sequence "$sequence" --context-version-id "$context" \
+  --amendment amendment.json --recorded-by "$owner" \
+  --reason "Document the new compatibility contract."
+magic-glass-box --db "$db" project baseline-amendments "$project" \
+  --proposal-sha256 "$digest"
+magic-glass-box --db "$db" project baseline-resolve "$project" \
+  --proposal-sha256 "$digest" --decision accept --recorded-by "$owner" \
+  --reason "Checked this wording against the admitted code."
+```
+
+Inspect the proposed context, source context ID and admitted pair before
+choosing `accept` or `decline`. Omit the digest on the list command to read
+the latest 20 proposals. An intervening admission or edit requires a new
+proposal. Acceptance creates a new context revision and stales dependent
+work. Declining preserves the original context. Neither edits a checkout.
+
+### Reproduce the exit proof
+
+Run from the repository root with the development environment installed.
+The first command uses local Git and SQLite. The second requires a locally
+available Python image pinned by its full `sha256:` image ID.
+
+```sh
+PYTHONPATH=src:. .venv/bin/python -m unittest tests.test_baseline \
+  tests.test_baseline_delta tests.test_baseline_admission \
+  tests.test_baseline_dispatch tests.test_baseline_exit \
+  tests.test_baseline_amendment tests.test_baseline_landing \
+  tests.test_candidate_comparison tests.test_live_baseline_review
+PYTHONPATH=src:. .venv/bin/python scripts/check_live_baseline_review.py \
+  --image-id "$image_id"
+```
+
+The replay forks a single approved state. Both copies see a new requirement
+for library v2 alongside a lock still naming v1.4. Only one admits the
+advance. Both restart with the branch unavailable. Compare the selection,
+worker, review and queue with the project record. The lock describes a
+resolution. It cannot prove what an existing container has installed.
+
+The Docker fixture checks a known two-file example in three separate
+networkless, read-only workspaces. The base passes its test. The candidate
+passes its edited expectation. The original test must then fail against
+the candidate specifically on v2 versus v1. Missing or incompatible checks
+cannot prove that difference. The fixture produces a report for human
+review and never records a gate verdict.
+
 
 ### Plan for a large comparison
 

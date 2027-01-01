@@ -36,6 +36,8 @@ from ..service_sidecar import (
     core_service_capability,
 )
 from ..workflow_policy import WorkflowActivationSpec
+from .baseline_dispatch import admitted_pin
+from .baseline_review import review_status
 from .errors import ConcurrentUpdateError, ConflictError, NotFoundError, StorageError
 from .recovery_freeze import require_unfrozen
 from .workflow_plans import require_candidate_plan, require_workflow_plan
@@ -376,7 +378,7 @@ class IntegrationStorage:
             "WHERE queue_item_id = ? ORDER BY sequence",
             (row["id"],),
         ).fetchall()
-        result = dict(row)
+        result = dict(row) | review_status(connection, row["current_policy_id"])
         result["events"] = []
         for event in events:
             item = dict(event)
@@ -464,6 +466,13 @@ class IntegrationStorage:
                     (policy.project_id, policy.integration_ref),
                 ).fetchone()
                 if ref is None:
+                    pin = admitted_pin(connection, policy.project_id)
+                    if pin:
+                        if initial_revision and initial_revision != pin["head"]:
+                            raise ConflictError(
+                                "initial revision differs from the admitted baseline"
+                            )
+                        initial_revision = pin["head"]
                     connection.execute(
                         "INSERT INTO integration_refs "
                         "(id, project_id, repository_identity, integration_ref, "
@@ -511,6 +520,8 @@ class IntegrationStorage:
                 state = (
                     "queued"
                     if current_revision == policy.expected_base_revision
+                    and "project_baseline"
+                    not in review_status(connection, policy_id)["stale_reasons"]
                     else "refold_required"
                 )
                 connection.execute(
@@ -1546,6 +1557,13 @@ class IntegrationStorage:
                 }
                 if any(getattr(policy, key) != value for key, value in exact.items()):
                     raise ConflictError("fresh gate policy does not match the refold")
+                if (
+                    "project_baseline"
+                    in review_status(connection, policy_id)["stale_reasons"]
+                ):
+                    raise ConflictError(
+                        "fresh gate policy required after baseline change"
+                    )
                 version = expected_version + 1
                 sequence = queue["event_sequence"] + 1
                 connection.execute(

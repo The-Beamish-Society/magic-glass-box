@@ -14,6 +14,7 @@ from ..domain import ValidationError, canonical_json, content_sha256
 from ..git_refs import normalize_branch_ref
 from .baseline import _record as observation_record
 from .baseline_dispatch import notify_affected_runs
+from .baseline_review import align_integration
 from .errors import ConcurrentUpdateError, ConflictError
 from .recovery_activation import initial_baseline
 from .recovery_freeze import check_generation, require_unfrozen
@@ -324,6 +325,7 @@ class BaselineAdmissionStorage:
                 ),
             ).fetchone()
             if decision == "admit":
+                align_integration(connection, row)
                 notify_affected_runs(
                     connection, keys["project_id"], row["sequence"], preview
                 )

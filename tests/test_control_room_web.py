@@ -730,6 +730,40 @@ class ControlRoomWebTests(unittest.TestCase):
             {"history_limit": 25, "refresh_krab": True},
         )
 
+    def test_operator_can_distinguish_observed_admitted_running_and_review_changes(
+        self,
+    ):
+        snapshot = snapshot_fixture()
+        snapshot["projects"][0].update(
+            observation={
+                "remote": {"head": "c" * 40},
+                "classification": "remote_ahead",
+            },
+            admitted_baseline={"head": "b" * 40},
+            pending_amendments=2,
+        )
+        snapshot["runs"][0].update(
+            source_revision="a" * 40, baseline_drift={"pending_count": 3}
+        )
+        for key in ("gate_policies", "integration_queue"):
+            snapshot[key][0].update(
+                admitted_baseline={"head": "b" * 40},
+                stale_reasons=["project_baseline", "stop"],
+            )
+        body, _ = _render_control_room(
+            snapshot, root="/private/", csrf_token=CSRF_TOKEN, receipt=None
+        )
+        parser = ControlRoomHTMLParser()
+        parser.feed(body.decode())
+        parser.close()
+        self.assertEqual(
+            parser.tables["Projects"][1][-4:], ["c" * 40, "remote_ahead", "b" * 40, "2"]
+        )
+        self.assertIn("a" * 40, parser.tables["Runs"][1])
+        self.assertEqual(parser.tables["Runs"][1][-3], "3")
+        for title in ("Integration gates", "Integration queue"):
+            self.assertIn("project_baseline, stop", parser.tables[title][1])
+
     def test_renderer_preserves_semantic_tables_forms_and_document_structure(
         self,
     ) -> None:
@@ -834,8 +868,8 @@ class ControlRoomWebTests(unittest.TestCase):
                 "section": 25,
                 "table": 23,
                 "tr": 50,
-                "th": 172,
-                "td": 204,
+                "th": 182,
+                "td": 216,
                 "form": 6,
                 "input": 19,
                 "select": 5,
@@ -992,6 +1026,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "Project",
                         "Untrusted work title",
                         "Lineage",
+                        "Pinned source",
+                        "Pending notices",
                         "Autonomy",
                         "Actions",
                     ],
@@ -1003,6 +1039,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "box-project",
                         "<script>alert('title')</script>",
                         "original",
+                        "—",
+                        "—",
                         "automatic",
                         "operator Cancel",
                     ],
@@ -1014,6 +1052,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "box-project",
                         "Fix the control room",
                         "original",
+                        "—",
+                        "—",
                         "manual",
                         "operator Retry operator Reviewer Reassign",
                     ],
@@ -1090,6 +1130,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "Pending",
                         "Integration ref",
                         "Expected base",
+                        "Admitted base",
+                        "Stale reasons",
                         "Head",
                         "Policy revision",
                     ],
@@ -1102,6 +1144,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "1",
                         "refs/heads/main",
                         "a" * 40,
+                        "—",
+                        "—",
                         "b" * 40,
                         "c" * 64,
                     ],
@@ -1115,6 +1159,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "Version",
                         "Ref",
                         "Current revision",
+                        "Admitted base",
+                        "Stale reasons",
                         "Fold",
                         "Policy",
                         "Gates ready",
@@ -1129,6 +1175,8 @@ class ControlRoomWebTests(unittest.TestCase):
                         "2",
                         "refs/heads/main",
                         "a" * 40,
+                        "—",
+                        "—",
                         "—",
                         "gpl_one",
                         "yes",
@@ -1225,8 +1273,17 @@ class ControlRoomWebTests(unittest.TestCase):
                     ["run_active", "openai-main", "active", "yes", "no", "—"],
                 ],
                 "Projects": [
-                    ["Key", "Name", "Active", "Context version"],
-                    ["box-project", "Magic Glass Box", "1", "1"],
+                    [
+                        "Key",
+                        "Name",
+                        "Active",
+                        "Context version",
+                        "Observed head",
+                        "Observation",
+                        "Admitted head",
+                        "Pending amendments",
+                    ],
+                    ["box-project", "Magic Glass Box", "1", "1", "—", "—", "—", "0"],
                 ],
                 "Profiles": [
                     [

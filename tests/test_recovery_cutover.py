@@ -372,7 +372,7 @@ class CutoverTests(RecoveryFixture):
 
     def test_v64_upgrade_preserves_identity_and_suspended_status(self):
         old, charter = self.legacy_store("old.db")
-        self.assertEqual(old.initialize()["schema_version"], 68)
+        self.assertEqual(old.initialize()["schema_version"], 69)
         project = old.get_project("legacy")
         self.assertEqual(project["id"], "p")
         self.assertEqual(project["scope_id"], "p")
@@ -380,7 +380,7 @@ class CutoverTests(RecoveryFixture):
         self.assertEqual(project["active"], 0)
         self.assertEqual(project["context_version_id"], "c")
         self.assertEqual(project["content_sha256"], charter.digest)
-        self.assertEqual(old.initialize()["schema_version"], 68)
+        self.assertEqual(old.initialize()["schema_version"], 69)
         with closing(old.connect()) as db:
             self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(
@@ -641,7 +641,7 @@ class CutoverTests(RecoveryFixture):
         for stage, code, version in (
             ("drop", 81, 64),
             ("version", 83, 64),
-            ("commit", 82, 68),
+            ("commit", 82, 69),
         ):
             with self.subTest(stage=stage):
                 old, charter = self.legacy_store(stage + ".db")
@@ -669,7 +669,7 @@ class CutoverTests(RecoveryFixture):
                     columns = {
                         row[1] for row in conn.execute("PRAGMA table_info(projects)")
                     }
-                    self.assertEqual("scope_generation" in columns, version == 68)
+                    self.assertEqual("scope_generation" in columns, version == 69)
                     self.assertEqual(
                         conn.execute("PRAGMA foreign_key_check").fetchall(), []
                     )

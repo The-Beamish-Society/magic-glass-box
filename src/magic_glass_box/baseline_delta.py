@@ -459,3 +459,114 @@ def describe_baseline(
         if deadline is not None and time.monotonic() >= deadline:
             reason = "baseline comparison timed out, retry the preview"
         raise ConflictError(reason) from None
+
+
+# Only a hint for reviewers. Unrecognized paths can also affect behavior.
+def validation_path(path: str) -> bool:
+    parts = path.lower().split("/")
+    leaf = parts[-1]
+    return (
+        bool(set(parts[:-1]) & {"test", "tests", "spec", "__tests__"})
+        or leaf.startswith(("test_", "conftest.", "pytest.", "dockerfile"))
+        or leaf.endswith(("_test.py", ".test.js", ".test.ts", ".spec.js", ".spec.ts"))
+        or path.startswith((".github/workflows/", ".github/actions/"))
+        or leaf
+        in {
+            "tox.ini",
+            "pyproject.toml",
+            "setup.cfg",
+            "makefile",
+            "noxfile.py",
+            "package.json",
+            "uv.lock",
+            ".coveragerc",
+            "requirements-development.lock",
+            "go.mod",
+            "cargo.toml",
+            ".gitlab-ci.yml",
+            "bitbucket-pipelines.yml",
+            "azure-pipelines.yml",
+        }
+    )
+
+
+def unavailable_patch() -> dict[str, Any]:
+    return {
+        "complete": False,
+        "reason": "unavailable",
+        "untrusted_patch": None,
+        "validation_paths": None,
+        "paths": None,
+        "request_evidence": {"operation": "interaction.open", "kind": "question"},
+    }
+
+
+def candidate_patch(
+    git: GitSnapshotter, repository: Path, *, base: str, head: str, tree: str
+) -> dict[str, Any]:
+    """Compare exact cached objects under a single time budget."""
+    report = unavailable_patch()
+    try:
+        deadline = time.monotonic() + git.timeout
+        with tempfile.TemporaryDirectory(prefix="mgb-review-") as scratch:
+            read = _reader(git, repository, scratch, deadline)
+            # The private candidate cache has depth-one bases. Resolve both
+            # exact commits directly, without walking history or reading a ref.
+            width = {b"sha1\n": 40, b"sha256\n": 64}[
+                read("rev-parse", "--show-object-format")
+            ]
+            prior = Revision(
+                base,
+                read("rev-parse", "--verify", f"{base}^{{tree}}")
+                .decode("ascii")
+                .strip(),
+            )
+            proposed = Revision(head, tree)
+            _verify_revision(read, prior, width)
+            _verify_revision(read, proposed, width)
+            paths = _comparison(read, prior, proposed, paged=False)["paths"]
+            report.update(
+                base_tree=prior.tree,
+                paths=paths,
+                validation_paths=[
+                    row["path"] for row in paths if validation_path(row["path"])
+                ],
+            )
+            raw = read(
+                "diff-tree",
+                "-r",
+                "--patch",
+                "--no-commit-id",
+                "--no-renames",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--full-index",
+                prior.tree,
+                proposed.tree,
+                "--",
+                limit=MAX_DIFF_BYTES,
+            )
+            if b"\nBinary files " in raw or b"\x00" in raw:
+                return report | {"reason": "binary"}
+            if any(
+                side and side["mode"] == "160000"
+                for row in paths
+                for side in (row["before"], row["after"])
+            ):
+                return report | {"reason": "submodule"}
+            patch = raw.decode("utf-8")
+            if len(paths) != sum(
+                line.startswith("diff --git ") for line in patch.split("\n")
+            ):
+                return report
+            return report | {
+                "complete": True,
+                "reason": None,
+                "request_evidence": None,
+                "untrusted_patch": patch,
+            }
+    except (GitOutputLimitError, _PathLimitError):
+        return report | {"reason": "exceeds_budget"}
+    except (KeyError, WorkspaceError, ValueError, OSError):
+        return report

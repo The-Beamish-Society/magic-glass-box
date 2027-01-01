@@ -307,7 +307,7 @@ class AdmissionTests(BaselineFixture):
                 DROP TABLE IF EXISTS baseline_authority_versions;
                 PRAGMA user_version = 60;
             """)
-        self.assertEqual(self.db.initialize()["schema_version"], 68)
+        self.assertEqual(self.db.initialize()["schema_version"], 69)
         self.assertEqual(self.db.list_project_observations("sample"), [observed])
         self.assertEqual(self.state(), {"admitted": None, "decisions": []})
         self.assertFalse(self.db.baseline_authority("sample", "operator")["enabled"])

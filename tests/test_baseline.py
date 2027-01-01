@@ -376,7 +376,7 @@ class BaselineTests(BaselineFixture):
                 "DROP TABLE baseline_authority_versions; "
                 "DROP TABLE IF EXISTS project_observations; PRAGMA user_version = 59;"
             )
-        self.assertEqual(self.db.initialize()["schema_version"], 68)
+        self.assertEqual(self.db.initialize()["schema_version"], 69)
         self.assertEqual(self.db.get_project("sample"), self.project)
         self.assertEqual(self.db.list_project_observations("sample"), [])
         row = self.observe()

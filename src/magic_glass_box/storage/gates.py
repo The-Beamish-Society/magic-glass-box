@@ -29,6 +29,7 @@ from ..gates import (
 )
 from ..krab import IDEMPOTENCY_KEY_RE
 from ..reviewer_measurement import ReviewerMeasurement
+from .baseline_review import pin_policy, review_status
 from .errors import ConflictError, NotFoundError, StorageError
 from .workflow_plans import (
     candidate_plan_column,
@@ -424,6 +425,7 @@ class GateStorage:
                         now,
                     ),
                 )
+                pin_policy(connection, policy_id, manifest.project_id)
                 row = connection.execute(
                     f"SELECT {self._policy_columns()} "  # noqa: S608
                     "FROM integration_gate_policies WHERE id = ?",
@@ -1291,6 +1293,7 @@ class GateStorage:
                     "recorded_at": None if record is None else record["created_at"],
                 }
             )
+        status = review_status(connection, policy_id)
         passed = sum(gate["state"] == "passed" for gate in gates)
         failed = sum(gate["state"] == "failed" for gate in gates)
         pending = sum(gate["state"] == "pending" for gate in gates)
@@ -1304,7 +1307,8 @@ class GateStorage:
             "tree_revision": manifest.tree_revision,
             "object_format": manifest.object_format,
             "policy_revision": manifest.policy_revision,
-            "ready": passed == len(gates),
+            **status,
+            "ready": passed == len(gates) and not status["stale_reasons"],
             "required_count": len(gates),
             "passed_count": passed,
             "failed_count": failed,

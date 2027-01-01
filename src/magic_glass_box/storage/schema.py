@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-SCHEMA_VERSION = 68
+SCHEMA_VERSION = 69
 STATE_DIRECTORY_NAME = "magic-glass-box"
 DATABASE_FILENAME = "control-plane.db"
 LEGACY_STATE_DIRECTORY_NAME = "hexadecapus"
@@ -8478,7 +8478,91 @@ CREATE UNIQUE INDEX work_planning_selection_exact
                               '$.admitted_baseline.change_sequence'), 0)
     );
 """
-SCHEMA = SCHEMA_V67 + BASELINE_DISPATCH_SCHEMA
+SCHEMA_V68 = SCHEMA_V67 + BASELINE_DISPATCH_SCHEMA
+
+BASELINE_REVIEW_SCHEMA = """
+CREATE TABLE baseline_policy_pins (
+    policy_id TEXT PRIMARY KEY REFERENCES integration_gate_policies(id),
+    change_sequence INTEGER NOT NULL REFERENCES baseline_decisions(sequence)
+) STRICT;
+CREATE TABLE baseline_deferred_targets (
+    ref_id TEXT PRIMARY KEY REFERENCES integration_refs(id),
+    decision_sequence INTEGER NOT NULL REFERENCES baseline_decisions(sequence)
+) STRICT;
+CREATE TABLE baseline_dispositions (
+    work_thread_id TEXT NOT NULL REFERENCES work_threads(id),
+    version INTEGER NOT NULL CHECK(version>0),
+    policy_id TEXT NOT NULL REFERENCES integration_gate_policies(id),
+    decision_sequence INTEGER NOT NULL REFERENCES baseline_decisions(sequence),
+    context_version_id TEXT NOT NULL REFERENCES project_context_versions(id),
+    disposition TEXT NOT NULL CHECK(disposition IN (
+        'unaffected','context_refresh_required','candidate_refresh_required',
+        'stop','owner_ruling_required')),
+    reason TEXT NOT NULL,
+    recorded_by TEXT NOT NULL REFERENCES users(id),
+    authority_version INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    PRIMARY KEY(work_thread_id,version)
+) STRICT;
+CREATE TABLE baseline_amendments (
+    proposal_sha256 TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id),
+    decision_sequence INTEGER NOT NULL REFERENCES baseline_decisions(sequence),
+    source_context_id TEXT NOT NULL REFERENCES project_context_versions(id),
+    proposal_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+) STRICT;
+CREATE INDEX baseline_amendments_project ON baseline_amendments(project_id);
+CREATE TABLE baseline_amendment_decisions (
+    proposal_sha256 TEXT PRIMARY KEY REFERENCES baseline_amendments(proposal_sha256),
+    decision TEXT NOT NULL CHECK(decision IN ('accept','decline')),
+    context_version_id TEXT UNIQUE REFERENCES project_context_versions(id),
+    reason TEXT NOT NULL,
+    recorded_by TEXT NOT NULL REFERENCES users(id),
+    authority_version INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    CHECK((decision='accept')=(context_version_id IS NOT NULL))
+) STRICT;
+CREATE TRIGGER baseline_policy_pins_immutable_update
+BEFORE UPDATE ON baseline_policy_pins
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_policy_pins_immutable_delete
+BEFORE DELETE ON baseline_policy_pins
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_dispositions_immutable_update
+BEFORE UPDATE ON baseline_dispositions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_dispositions_immutable_delete
+BEFORE DELETE ON baseline_dispositions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_amendments_immutable_update BEFORE UPDATE ON baseline_amendments
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_amendments_immutable_delete BEFORE DELETE ON baseline_amendments
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_amendment_decisions_immutable_update
+BEFORE UPDATE ON baseline_amendment_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+CREATE TRIGGER baseline_amendment_decisions_immutable_delete
+BEFORE DELETE ON baseline_amendment_decisions
+BEGIN
+    SELECT RAISE(ABORT, 'baseline review record is immutable');
+END;
+"""
+SCHEMA = SCHEMA_V68 + BASELINE_REVIEW_SCHEMA
 MIGRATIONS = {
     1: INTERACTION_SCHEMA,
     2: WORK_ITEM_SCHEMA,
@@ -8547,4 +8631,5 @@ MIGRATIONS = {
     65: KRAB_RECOVERY_SCHEMA,
     66: RECOVERY_ACTIVATION_SCHEMA,
     67: BASELINE_DISPATCH_SCHEMA,
+    68: BASELINE_REVIEW_SCHEMA,
 }

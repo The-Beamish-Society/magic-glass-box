@@ -668,6 +668,8 @@ def _render_control_room(
                 run.get("project_key"),
                 run.get("untrusted_work_item_title"),
                 lineage,
+                run.get("source_revision"),
+                (run.get("baseline_drift") or {}).get("pending_count"),
                 "automatic" if supervision_policy.get("auto_execute") else "manual",
                 _markup("".join(controls)) if controls else "—",
             )
@@ -942,6 +944,10 @@ def _render_control_room(
             row.get("display_name"),
             row.get("active"),
             row.get("context_version"),
+            ((row.get("observation") or {}).get("remote") or {}).get("head"),
+            (row.get("observation") or {}).get("classification"),
+            (row.get("admitted_baseline") or {}).get("head"),
+            row.get("pending_amendments", 0),
         )
         for row in snapshot.get("projects", [])
         if isinstance(row, Mapping)
@@ -1064,6 +1070,8 @@ def _render_control_room(
             row.get("pending_count"),
             row.get("integration_ref"),
             row.get("expected_base_revision"),
+            (row.get("admitted_baseline") or {}).get("head"),
+            ", ".join(row.get("stale_reasons", [])) or None,
             row.get("head_revision"),
             row.get("policy_revision"),
         )
@@ -1092,6 +1100,8 @@ def _render_control_room(
             row.get("version"),
             row.get("integration_ref"),
             row.get("current_revision"),
+            (row.get("admitted_baseline") or {}).get("head"),
+            ", ".join(row.get("stale_reasons", [])) or None,
             row.get("current_fold_id"),
             row.get("current_policy_id"),
             row.get("gates_ready"),
@@ -1333,6 +1343,8 @@ def _render_control_room(
                     "Project",
                     "Untrusted work title",
                     "Lineage",
+                    "Pinned source",
+                    "Pending notices",
                     "Autonomy",
                     "Actions",
                 ),
@@ -1387,6 +1399,8 @@ def _render_control_room(
                     "Pending",
                     "Integration ref",
                     "Expected base",
+                    "Admitted base",
+                    "Stale reasons",
                     "Head",
                     "Policy revision",
                 ),
@@ -1404,6 +1418,8 @@ def _render_control_room(
                     "Version",
                     "Ref",
                     "Current revision",
+                    "Admitted base",
+                    "Stale reasons",
                     "Fold",
                     "Policy",
                     "Gates ready",
@@ -1485,7 +1501,19 @@ def _render_control_room(
         ),
         _section(
             "Projects",
-            _table(("Key", "Name", "Active", "Context version"), project_rows),
+            _table(
+                (
+                    "Key",
+                    "Name",
+                    "Active",
+                    "Context version",
+                    "Observed head",
+                    "Observation",
+                    "Admitted head",
+                    "Pending amendments",
+                ),
+                project_rows,
+            ),
         ),
         _section(
             "Profiles",

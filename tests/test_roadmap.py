@@ -50,7 +50,7 @@ class RoadmapTests(unittest.TestCase):
         roadmap = self.guide("roadmap.md")
         self.check_decisions(
             "roadmap.md",
-            "**Delivery snapshot after PR #28 (31 December 2026).** Read the "
+            "**Delivery snapshot after PR #29 (31 December 2026).** Read the "
             "rows in delivery order. Confirmation leaves a project frozen. "
             "Only a separate activation can start its successor.",
         )
@@ -74,8 +74,8 @@ class RoadmapTests(unittest.TestCase):
                     f"and Krab reconciliation in [PR #26]({REPO}/pull/26). "
                     f"Activation merged in [PR #27]({REPO}/pull/27).",
                 ),
-                ("M21C", "Implemented in this revision"),
-                ("M21D", "Planned after M21C"),
+                ("M21C", f"[PR #29]({REPO}/pull/29) merged"),
+                ("M21D", "Implemented in this revision"),
             ]
         )
         rows = self.table(roadmap, "Slice | Delivery | What the decision establishes")
@@ -92,6 +92,7 @@ class RoadmapTests(unittest.TestCase):
             "[Archive and activate once](#m21b2e-recovery-cutover) with fresh "
             "checks at the point of action.",
         )
+        self.assertIn("Keep completed work closed.", effects["M21D"])
         self.assertIn("An affected approval goes stale.", effects["M21C"])
         self.assertIn("A running worker keeps its pins", effects["M21C"])
         self.check_decisions(
@@ -101,7 +102,7 @@ class RoadmapTests(unittest.TestCase):
         )
         self.check_decisions(
             "workflow-decisions.md",
-            f"Through [PR #28]({REPO}/pull/28), the CLI on main supports "
+            f"Through [PR #29]({REPO}/pull/29), the CLI on main supports "
             "[observation and admission]"
             "(baseline-observations.md#decide-on-a-baseline), "
             "[paged comparisons]"
@@ -113,6 +114,9 @@ class RoadmapTests(unittest.TestCase):
             "(baseline-observations.md#reconcile-the-shared-krab-project) "
             "and [explicit activation]"
             "(baseline-observations.md#activate-a-confirmed-successor).",
+            "Compare [the candidate with its base]"
+            "(baseline-observations.md#review-and-landing) separately from "
+            "target drift.",
             f"| Confirm a successor plan ([M21B.2d]({REPO}/pull/23)) | The receipt "
             "preserves the evidence and justification. The project stays frozen. "
             "A newer confirmation supersedes the older proposal for activation. |",
