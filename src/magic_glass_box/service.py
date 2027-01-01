@@ -1125,6 +1125,8 @@ class ControlPlane:
                 tree=tree,
             )
         except (CandidateError, OSError):
+            # A reviewer can still ask for evidence when the candidate
+            # cache is unavailable. This read never attempts a rebuild.
             patch = unavailable_patch()
         return patch | {
             "policy_id": policy_id,

@@ -71,6 +71,17 @@ def _admitted(connection: sqlite3.Connection, project_id: str) -> dict[str, Any]
     return initial_baseline(connection, project_id) if row is None else _decision(row)
 
 
+def _integration_target(
+    connection: sqlite3.Connection, project_id: str, ref: str
+) -> tuple[str, int] | None:
+    row = connection.execute(
+        "SELECT id,version FROM integration_refs "
+        "WHERE project_id=? AND integration_ref=?",
+        (project_id, ref),
+    ).fetchone()
+    return None if row is None else (row["id"], row["version"])
+
+
 def comparison_inputs(
     connection: sqlite3.Connection,
     context: sqlite3.Row,
@@ -268,11 +279,15 @@ class BaselineAdmissionStorage:
         )
         with self._read_snapshot() as connection:
             inputs = self._baseline_inputs(connection, **keys)
+            observed = inputs["observation"]
+            if decision == "admit":
+                target = _integration_target(
+                    connection, keys["project_id"], observed["ref"]
+                )
 
         # Never hold a SQLite lock while reading the repository. Rebuild even
         # on confirmation so disappeared evidence cannot authorize admission.
         prior = inputs["prior"]
-        observed = inputs["observation"]
         if page is not None and prior is None:
             raise ConflictError("first admission has no comparison to page")
         delta = describe_baseline(
@@ -308,6 +323,13 @@ class BaselineAdmissionStorage:
             connection.execute("BEGIN IMMEDIATE")
             if self._baseline_inputs(connection, **keys) != inputs:
                 raise ConcurrentUpdateError("baseline decision inputs changed")
+            # A concurrent receipt can advance the ref after Git confirmed
+            # the tip. Compare its identity and version (including absence)
+            # under the writer lock before recording any admission effects.
+            if decision == "admit" and target != _integration_target(
+                connection, keys["project_id"], observed["ref"]
+            ):
+                raise ConcurrentUpdateError("integration target changed, observe again")
             require_unfrozen(connection, keys["project_id"])
             row = connection.execute(
                 "INSERT INTO baseline_decisions "

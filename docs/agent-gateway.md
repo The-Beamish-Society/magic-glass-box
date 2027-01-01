@@ -208,9 +208,16 @@ checkpoint provenance when the current attempt used one, and the initial
 bounded work-memory page. Recovery provenance names only the source run,
 attempt, result, revision, digest, path/byte counts, and application time. Work
 memory contains the latest checkpoint, entries after it, and assignment state
-with at most the latest 16 lifecycle events per assignment. It omits the host
-repository path, image and command details, credential references, file bodies,
-and secret values.
+with at most the latest 16 lifecycle events per assignment.
+
+The gateway omits host checkout paths, worker launch details and credential
+references. It does not inject credential values. Work-memory and recovery
+metadata do not embed files. An assigned reviewer can receive up to 128 KiB
+of repository text, including deleted lines, in
+`review_assignment.candidate_diff.untrusted_patch`. Treat the response as
+potentially sensitive. Keep the patch out of logs and forwards. The
+reviewer's separate validation plan identifies the configured validation
+image and command. Neither field grants permission to run that command.
 
 Interaction history is read through a keyset-paged storage API. The gateway
 returns only the newest 128 metadata records together with the total count and

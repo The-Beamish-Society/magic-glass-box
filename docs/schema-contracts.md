@@ -541,9 +541,10 @@ amendment writes a context revision and its decision atomically. A missing
 pin cannot establish freshness across an intervening change, including
 a round trip to the same commit. The v68 upgrade preserves existing
 receipts and uses the last admission for each active project. A conflicting
-receipted ref or outstanding landing can require reconciliation.
+receipted ref, incompatible object format or outstanding landing can
+require reconciliation. An incompatible ref stays in its original format.
 `baseline_deferred_targets` holds that ref until the operator settles
-any issued authority and makes a fresh admission. See
+any issued authority and makes a fresh compatible admission. See
 [review and landing](baseline-observations.md#review-and-landing).
 
 Control-plane schema v68 adds `baseline_notices` and

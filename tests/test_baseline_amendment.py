@@ -220,3 +220,54 @@ class AmendmentTests(BaselineFixture):
         with self.assertRaises(ConflictError):
             self.resolve(proposal, reason="Rewritten justification")
         self.assertEqual(self.db.baseline_amendments("sample"), [resolved])
+
+    def test_inactive_operator_cannot_propose_or_resolve_despite_enabled_grant(self):
+        from contextlib import closing
+
+        pending = self.propose()
+        before = self.db.get_project("sample")
+        with closing(self.db.connect()) as db:
+            db.execute("UPDATE users SET active=0 WHERE id=?", (self.user,))
+        with self.assertRaisesRegex(ConflictError, "inactive"):
+            self.propose(reason="New proposal")
+        with self.assertRaisesRegex(ConflictError, "inactive"):
+            self.resolve(pending)
+        self.assertEqual(self.db.get_project("sample"), before)
+        self.assertEqual(self.db.baseline_amendments("sample"), [pending])
+
+    def test_digest_lookup_never_returns_a_different_projects_text(self):
+        pending = self.propose()
+        self.register("another", "2")
+        with self.assertRaises(ConflictError):
+            self.db.baseline_amendments(
+                "another", proposal_sha256=pending["proposal_sha256"]
+            )
+        self.assertEqual(self.db.baseline_amendments("another"), [])
+
+    def test_interrupted_acceptance_preserves_context_and_pending_amendment(self):
+        from unittest.mock import patch
+
+        from tests.planning_execution_helpers import fail_after_statement
+
+        before = self.db.get_project("sample")
+        pending = self.propose()
+        for step in (
+            "INSERT INTO project_context_versions",
+            "INSERT INTO baseline_amendment_decisions",
+        ):
+            with self.subTest(step=step):
+                with (
+                    patch.object(
+                        self.db,
+                        "_connection",
+                        side_effect=lambda *args, step=step: fail_after_statement(
+                            self.db, step
+                        ),
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "injected failure"),
+                ):
+                    self.resolve(pending)
+                self.db = Database(self.db.path)
+                self.assertEqual(self.db.get_project("sample"), before)
+                self.assertEqual(self.db.baseline_amendments("sample"), [pending])
+        self.assertEqual(self.resolve(pending)["resolution"]["decision"], "accept")

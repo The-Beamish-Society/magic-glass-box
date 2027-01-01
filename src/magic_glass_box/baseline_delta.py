@@ -556,6 +556,8 @@ def candidate_patch(
             ):
                 return report | {"reason": "submodule"}
             patch = raw.decode("utf-8")
+            # Raw paths and patch text come from separate Git reads. If a
+            # change lacks a patch header, do not imply full review coverage.
             if len(paths) != sum(
                 line.startswith("diff --git ") for line in patch.split("\n")
             ):
@@ -569,4 +571,6 @@ def candidate_patch(
     except (GitOutputLimitError, _PathLimitError):
         return report | {"reason": "exceeds_budget"}
     except (KeyError, WorkspaceError, ValueError, OSError):
+        # A missing cached object, unsupported Git format or non-UTF-8
+        # change must leave a visible gap instead of an empty success.
         return report

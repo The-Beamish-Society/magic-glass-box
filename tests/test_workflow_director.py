@@ -4043,6 +4043,16 @@ class WorkflowDirectorTests(unittest.TestCase):
             placed_by_handle=coordinator["handle"],
             idempotency_key="target-hold-coordinator",
         )
+        (item,) = self.database.list_integration_queue()
+        self.assertEqual(item["state"], "queued")
+        with self.assertRaisesRegex(ConflictError, "integration target is held"):
+            self.database.claim_integration_item(
+                item["id"],
+                owner_id="worker",
+                expected_version=item["version"],
+                lease_seconds=60,
+            )
+        self.assertEqual(self.database.get_integration_queue_item(item["id"]), item)
         self.assertEqual(hold["placement_kind"], "coordinator")
         self.assertEqual(hold["reason"], "post_landing_regression")
         self.assertEqual(hold["placed_by"], "workflow-coordinator")

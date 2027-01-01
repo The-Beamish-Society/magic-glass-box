@@ -36,3 +36,21 @@ class ProofTests(unittest.TestCase):
                 self.assertEqual(classify(code, text), "missing_or_incompatible")
         with self.assertRaises(RuntimeError):
             classify(0, "Ran 1 test in 0.001s\n\nOK\n", "sha256:" + "4" * 64)
+
+    def test_fixture_rejects_a_mutable_image_before_any_execution(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest.mock import patch
+
+        for image in ("python:latest", "sha256:" + "z" * 64):
+            with (
+                self.subTest(image=image),
+                patch("sys.argv", ["proof", "--image-id", image]),
+                patch.object(proof, "exercise") as exercise,
+                redirect_stderr(io.StringIO()),
+            ):
+                exercise.side_effect = AssertionError("mutable image reached executor")
+                with self.assertRaises(SystemExit) as stopped:
+                    proof.main()
+                self.assertEqual(stopped.exception.code, 2)
+                exercise.assert_not_called()

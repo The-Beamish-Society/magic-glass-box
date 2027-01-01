@@ -40,7 +40,7 @@ class LandingFixture(unittest.TestCase):
     def git(self, *args):
         return queue.git(self.git_binary, *args, cwd=self.repository)
 
-    def decide(self, choice="admit"):
+    def decision_args(self):
         observed = self.control.observe_project(
             "project", source=self.remote, baseline=self.base
         )
@@ -48,8 +48,11 @@ class LandingFixture(unittest.TestCase):
             source=self.remote, observation=observed["sequence"], recorded_by="operator"
         )
         digest = self.control.preview_baseline("project", **args)["preview_sha256"]
+        return args | {"preview_sha256": digest}
+
+    def decide(self, choice="admit"):
         return self.control.decide_baseline(
-            "project", **args, decision=choice, preview_sha256=digest
+            "project", **self.decision_args(), decision=choice
         )
 
     def claim(self, item):
@@ -193,18 +196,58 @@ class LandingTests(LandingFixture):
         self.assertEqual(issued["plan"]["expected_base_revision"], self.new)
         self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
 
-    def test_return_to_original_base_does_not_revive_prior_evidence(self):
-        self.decide()
+    def readmit(self, revision):
         queue.git(
             self.git_binary,
             f"--git-dir={self.remote}",
             "update-ref",
             "refs/heads/main",
-            self.base,
+            revision,
         )
         self.decide()
+
+    def test_return_to_original_base_does_not_revive_prior_evidence(self):
+        self.decide()
+        self.readmit(self.base)
         self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
         self.assertEqual(self.queued()["state"], "refold_required")
+
+    def test_delayed_enqueue_after_return_to_same_commit_requires_a_refold(self):
+        other = self._policy(self.candidate_b)
+        self.decide()
+        self.readmit(self.base)
+        self.restart()
+        queued = self.database.enqueue_integration(other["id"], created_by=self.actor)
+        self.assertEqual(queued["current_revision"], self.base)
+        self.assertEqual(queued["state"], "refold_required")
+        self.assertIn("project_baseline", queued["stale_reasons"])
+
+    def test_return_to_same_commit_cannot_activate_an_earlier_fold_policy(self):
+        self.decide()
+        fold = self.control.refold_integration_item(
+            self.qid,
+            expected_version=self.queued()["version"],
+            created_by_handle="operator",
+            result_store=self.results,
+            candidate_store=self.candidates,
+        )
+        policy = self._policy(self.candidate_a, fold=fold)
+        self.assertTrue(self.database.gate_readiness(policy["id"])["ready"])
+        self.readmit(self.base)
+        self.readmit(self.new)
+        self.restart()
+        stale = self.queued()
+        self.assertEqual(stale["current_revision"], fold["manifest"]["base_revision"])
+        self.assertFalse(self.database.gate_readiness(policy["id"])["ready"])
+        with self.assertRaisesRegex(ConflictError, "fresh gate policy required"):
+            self.control.activate_integration_fold(
+                self.qid,
+                fold_id=fold["id"],
+                policy_id=policy["id"],
+                expected_version=stale["version"],
+                actor_handle="operator",
+            )
+        self.assertEqual(self.queued(), stale)
 
     def test_delayed_enqueue_needs_fresh_fold(self):
         other = self._policy(self.candidate_b)
@@ -258,6 +301,62 @@ class LandingTests(LandingFixture):
         self.assertEqual(self.queued()["current_revision"], self.new)
         self.assertEqual(
             self.queued()["landed_receipt_id"], history["landed_receipt_id"]
+        )
+
+    def test_receipt_after_tip_check_cannot_be_rewound_by_admission(self):
+        from unittest.mock import patch
+
+        from magic_glass_box.storage import baseline_admission
+
+        issued = self.issue(self.claim(self.item))
+        plan = queue.LandingPlan.from_mapping(issued["plan"])
+        project = self.policy["project_id"]
+        args = self.decision_args()
+        describe = baseline_admission.describe_baseline
+
+        def land_after_tip_check(*a, **kw):
+            delta = describe(*a, **kw)
+            # Simulate a competing landing on the fixture's local bare remote.
+            repo = self.candidates.repository_path(
+                project, self.policy["object_format"]
+            )
+            queue.git(
+                self.git_binary,
+                f"--git-dir={self.remote}",
+                "fetch",
+                str(repo),
+                "+" + plan.head_revision + ":refs/heads/main",
+            )
+            self.control.record_landing_receipt(
+                {
+                    "schema_version": 1,
+                    "plan_id": issued["id"],
+                    "request_sha256": plan.digest,
+                    "nonce": issued["nonce"],
+                    "outcome": "landed",
+                    "observed_revision": plan.head_revision,
+                },
+                recorded_by_handle="operator",
+            )
+            return delta
+
+        with (
+            patch.object(baseline_admission, "describe_baseline", land_after_tip_check),
+            self.assertRaisesRegex(ConflictError, "integration target changed"),
+        ):
+            self.control.decide_baseline("project", **args, decision="admit")
+
+        self.restart()
+        landed = self.queued()
+        self.assertEqual(landed["state"], "landed")
+        self.assertEqual(landed["current_revision"], plan.head_revision)
+        self.assertEqual(self.database.baseline_anchor(project)["head"], self.base)
+        self.decide()
+        self.assertEqual(
+            self.database.baseline_anchor(project)["head"], plan.head_revision
+        )
+        self.assertEqual(
+            self.queued()["landed_receipt_id"], landed["landed_receipt_id"]
         )
 
     def test_upgrade_reconciles_a_claim_and_ignores_a_later_decline(self):
@@ -477,8 +576,63 @@ class LandingTests(LandingFixture):
             self.database.baseline_dispositions("missing")
         self.assertEqual(self.database.baseline_dispositions(self.pid), [])
 
+    def test_inactive_operator_cannot_release_a_manual_hold(self):
+        from contextlib import closing
+
+        pin = self.database.project_baseline("project")["admitted"]
+        held = self.assess("stop", pin)
+        with closing(self.database.connect()) as db:
+            db.execute("UPDATE users SET active=0 WHERE id=?", (self.actor,))
+        with self.assertRaisesRegex(ConflictError, "inactive"):
+            self.assess("unaffected", pin, version=1)
+        self.assertEqual(self.database.baseline_dispositions(self.pid), [held])
+        self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
+
+    def interrupt_admission(self, step):
+        from unittest.mock import patch
+
+        from tests.planning_execution_helpers import fail_after_statement
+
+        before = self.queued()
+        with (
+            patch.object(
+                self.database,
+                "_connection",
+                side_effect=lambda *args: fail_after_statement(self.database, step),
+            ),
+            self.assertRaisesRegex(RuntimeError, "injected failure"),
+        ):
+            self.decide()
+        self.restart()
+        after = self.queued()
+        self.assertEqual(after, before | {"observation": after["observation"]})
+        self.assertEqual(after["observation"]["remote"]["head"], self.new)
+        self.assertEqual(after["admitted_baseline"]["head"], self.base)
+
+    def test_interrupted_admission_preserves_claim_events_and_gate(self):
+        self.claim(self.item)
+        for step in (
+            "UPDATE integration_refs SET",
+            "INSERT INTO integration_queue_events",
+            "UPDATE integration_queue_items SET",
+        ):
+            with self.subTest(step=step):
+                self.interrupt_admission(step)
+                self.assertTrue(self.database.gate_readiness(self.pid)["ready"])
+        self.decide()
+        self.assertEqual(self.queued()["state"], "refold_required")
+
+    def test_interrupted_admission_never_strands_a_deferred_target(self):
+        self.issue(self.claim(self.item))
+        self.interrupt_admission("baseline_deferred_targets(ref_id,decision_sequence)")
+        self.decide()
+        self.assertIn("landing_reconciliation", self.queued()["stale_reasons"])
+
 
 class FirstAdmissionTests(BaselineFixture):
+    upgrade = LandingTests.upgrade
+    restart = LandingFixture.restart
+    decision_args = LandingFixture.decision_args
     decide = LandingFixture.decide
     claim = LandingFixture.claim
     queued = LandingFixture.queued
@@ -490,6 +644,7 @@ class FirstAdmissionTests(BaselineFixture):
         self.addCleanup(ledger.doCleanups)
         ledger.setUp(base=self.base)
         self.database = ledger.database
+        self.instance = ledger.instance
         self.control = ControlPlane(self.database)
         self.actor = ledger.user["id"]
         self.database.set_baseline_authority(
@@ -524,6 +679,31 @@ class FirstAdmissionTests(BaselineFixture):
         self.assertIsNone(item["owner_id"])
         self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
 
+    def test_target_created_during_first_admission_needs_a_new_decision(self):
+        from unittest.mock import patch
+
+        from magic_glass_box.storage import baseline_admission
+
+        self.point(self.next)
+        args = self.decision_args()
+        describe = baseline_admission.describe_baseline
+
+        def enqueue_during_read(*a, **kw):
+            delta = describe(*a, **kw)
+            self.queue_claim()
+            return delta
+
+        with (
+            patch.object(baseline_admission, "describe_baseline", enqueue_during_read),
+            self.assertRaisesRegex(ConflictError, "integration target changed"),
+        ):
+            self.control.decide_baseline("project", **args, decision="admit")
+        self.restart()
+        self.assertIsNone(self.queued()["admitted_baseline"])
+        self.assertEqual(self.queued()["state"], "claimed")
+        self.decide()
+        self.assertEqual(self.queued()["state"], "refold_required")
+
     def test_initial_revision_cannot_replace_a_fresh_admission(self):
         self.point(self.next)
         self.decide()
@@ -534,3 +714,58 @@ class FirstAdmissionTests(BaselineFixture):
         queued = self.database.enqueue_integration(self.pid, created_by=self.actor)
         self.assertEqual(queued["current_revision"], self.next)
         self.assertEqual(queued["state"], "refold_required")
+
+    def new_format(self):
+        self.remote = self.source = self.root / "new-format.git"
+        self.git(
+            "init",
+            "--bare",
+            "--object-format=sha256",
+            "--initial-branch=main",
+            str(self.source),
+        )
+        self.tree = self.git("mktree")
+        self.base = self.commit("different format")
+        self.point(self.base)
+
+    def test_upgrade_holds_a_mixed_format_ref_without_blocking_other_projects(self):
+        from unittest.mock import patch
+
+        claimed = self.queue_claim()
+        self.new_format()
+        with patch("magic_glass_box.storage.baseline_admission.align_integration"):
+            self.decide()
+        self.upgrade()
+        self.assertEqual(self.database.initialize()["schema_version"], 69)
+        current = self.queued()
+        self.assertEqual(current["current_revision"], claimed["current_revision"])
+        self.assertEqual(current["events"], claimed["events"])
+        self.assertIn("landing_reconciliation", current["stale_reasons"])
+        self.assertIn("integration_object_format", current["stale_reasons"])
+        self.assertFalse(self.database.gate_readiness(self.pid)["ready"])
+        self.db = self.database
+        self.user = self.actor
+        other = self.register("another", "3")
+        self.assertEqual(self.database.get_project("another"), other)
+        with self.assertRaisesRegex(ConflictError, "object format"):
+            self.decide()
+        self.assertEqual(
+            self.queued()["admitted_baseline"], current["admitted_baseline"]
+        )
+
+    def test_new_admission_rejects_mismatched_object_format_without_discarding_claim(
+        self,
+    ):
+        claim = self.queue_claim()
+        self.new_format()
+        with self.assertRaisesRegex(ConflictError, "object format"):
+            self.decide()
+        self.assertIsNone(self.queued()["admitted_baseline"])
+        self.assertEqual(self.queued()["owner_id"], claim["owner_id"])
+
+    def test_new_queue_rejects_mismatched_object_format_before_recording_a_ref(self):
+        self.new_format()
+        self.decide()
+        with self.assertRaisesRegex(ConflictError, "object format"):
+            self.database.enqueue_integration(self.pid, created_by=self.actor)
+        self.assertEqual(self.database.list_integration_queue(), [])

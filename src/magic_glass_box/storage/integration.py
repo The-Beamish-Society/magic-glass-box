@@ -468,6 +468,10 @@ class IntegrationStorage:
                 if ref is None:
                     pin = admitted_pin(connection, policy.project_id)
                     if pin:
+                        if len(pin["head"]) != len(policy.expected_base_revision):
+                            raise ConflictError(
+                                "integration object format differs from the admission"
+                            )
                         if initial_revision and initial_revision != pin["head"]:
                             raise ConflictError(
                                 "initial revision differs from the admitted baseline"

@@ -252,10 +252,24 @@ magic-glass-box --db "$db" gate disposition-list "$policy"
   evidence. Replaying an identical policy cannot renew it, even after A → B
   → A. A stale plan or context also requires fresh work on current inputs.
   A landed or cancelled item stays closed.
+* If admission stops with `integration target changed`, a queue target
+  appeared or changed while MGB checked Git. The decision was not recorded.
+  Check the latest landing receipt, observe again and review a fresh preview.
 * For `landing_reconciliation`, settle any issued plan at its original
   identity first. Check the current upstream, preview and explicitly
   admit the verified target again. Migration can also pause a conflicting
   receipted ref this way. Admission never retries an external operation.
+* If readiness also reports `integration_object_format`, compare the
+  project's admitted commit format with the target ref and policy. A v68
+  queue may use SHA-1 while its project has admitted SHA-256, or vice versa.
+  The upgrade preserves the old ref and holds that target. Other projects
+  remain accessible. Do not reuse an old-format candidate on the new
+  history. Settle outstanding receipts, check the selected repository and
+  review the migration records. A fresh admission can only realign a
+  compatible ref. A permanent move across formats needs a new project
+  generation and new candidates. Use [recovery review](#check-what-recovery-would-need)
+  when its entry conditions apply. There is no in-place conversion or
+  override for an incompatible queue.
 
 An operator with project baseline authority can record a judgment for
 the policy's work thread. Use the latest admitted decision sequence and

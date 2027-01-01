@@ -259,8 +259,67 @@ class ComparisonTests(unittest.TestCase):
         self.assertIsNone(wrong["paths"])
         self.assertIsNone(wrong["untrusted_patch"])
 
+    def test_comparison_uses_the_configured_git_executable_and_time_limit(self):
+        from unittest.mock import patch
+
+        from magic_glass_box.candidates import GitCandidateStore
+        from magic_glass_box.workspace import GitSnapshotter
+
+        policy = self.create_policy()
+        binary = self.root / "git"
+        binary.symlink_to(self.git_binary)
+        store = GitCandidateStore(self.candidate_store.root, binary=binary, timeout=11)
+        with patch(
+            "magic_glass_box.service.GitSnapshotter", wraps=GitSnapshotter
+        ) as git:
+            report = self.control.candidate_comparison(
+                policy["id"], candidate_store=store
+            )
+        self.assertTrue(report["complete"], report)
+        git.assert_called_once_with(binary=binary, timeout=11)
+
+    def test_missing_patch_header_does_not_claim_complete_coverage(self):
+        from unittest.mock import patch
+
+        from magic_glass_box.workspace import GitSnapshotter
+
+        policy = self.create_policy()
+        real_run = GitSnapshotter._run
+
+        def without_patch(git, args, **kwargs):
+            if "--patch" in args:
+                return b""
+            return real_run(git, args, **kwargs)
+
+        with patch.object(GitSnapshotter, "_run", without_patch):
+            result = self.control.candidate_comparison(policy["id"])
+        self.assertTrue(result["paths"])
+        self.assertFalse(result["complete"])
+        self.assertIsNone(result["untrusted_patch"])
+        self.assertEqual(result["request_evidence"]["kind"], "question")
+
 
 class PinnedPatchTests(unittest.TestCase):
+    def test_gitlink_change_is_explicitly_incomplete(self):
+        from magic_glass_box.baseline_delta import candidate_patch
+        from magic_glass_box.workspace import GitSnapshotter
+        from tests.test_baseline import BaselineFixture
+
+        f = BaselineFixture()
+        self.addCleanup(f.doCleanups)
+        f.setUp()
+        f.tree = f.git(
+            "mktree", "-z", data=f"160000 commit {f.base}\tvendor\0".encode()
+        )
+        head = f.commit("reference dependency", f.base)
+        r = candidate_patch(
+            GitSnapshotter(), f.source, base=f.base, head=head, tree=f.tree
+        )
+        self.assertFalse(r["complete"])
+        self.assertEqual(r["reason"], "submodule")
+        self.assertIsNone(r["untrusted_patch"])
+        self.assertEqual(r["paths"][0]["after"]["mode"], "160000")
+
     def test_sha256_removal_has_exact_paths_and_one_bounded_git_deadline(self):
         import time
         from unittest.mock import patch

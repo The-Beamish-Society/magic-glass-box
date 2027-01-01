@@ -63,6 +63,8 @@ def review_status(db: sqlite3.Connection, policy_id: str) -> dict[str, Any]:
         # admission. A workflow correction may start on a prior candidate.
         # Its separate chain proof is still required for actual landing.
         target = row["current_revision"] or pin["head"]
+        if len(row["expected_base_revision"]) != len(pin["head"]):
+            reasons.append("integration_object_format")
         if (
             row["review_base"] != target
             or row["change_sequence"] != pin["change_sequence"]
@@ -138,7 +140,10 @@ def align_integration(
         ).fetchone()
         is not None
     )
-    if target["issued"] or ambiguous:
+    incompatible = len(head) != len(target["current_revision"])
+    # v68 allowed independent admission and queue formats. Keep this ref
+    # held for reconciliation without making the other projects unopenable.
+    if target["issued"] or ambiguous or (upgrade and incompatible):
         # Settlement must still see the original ref and queue version. Only
         # another fresh decision after settlement can release this hold.
         db.execute(
@@ -147,9 +152,10 @@ def align_integration(
             (target["id"], seq),
         )
         return
-    if len(head) != len(target["current_revision"]):
+    if incompatible:
         raise ConflictError(
-            "admitted revision differs from the integration object format"
+            f"integration object format differs on project {project}, "
+            f"ref {target['id']}. Check the repository and recovery history."
         )
     db.execute("DELETE FROM baseline_deferred_targets WHERE ref_id=?", (target["id"],))
     now = decision["decided_at"]
