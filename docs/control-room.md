@@ -125,10 +125,16 @@ distinguishable from their aggregate counts.
 
 The optional Krab overlay contains only the roles of identities already
 configured in Magic Glass Box. It is not a duplicate project-membership
-database and does not require a Krab administrative credential. Work claims
-contain trusted claim metadata from Krab; when a claim is correlated to an
-imported local work item, the projection adds that item's untrusted title.
-Krab remains authoritative for roles and claims.
+database and does not require a Krab administrative credential. Krab
+remains authoritative for roles and claims.
+
+A claim uses its local run binding when available. Without one, the control
+room links a work item only if exactly one import in that project matches
+the external ID. When several sources share the ID, `local_work_item` is
+null and `local_work_item_note` explains why. The browser shows that note
+separately from the untrusted title. An ID with no match stays unlinked
+without a note. After project recovery, only a verified successor assignment
+can supply the link.
 
 ## Redaction boundary
 

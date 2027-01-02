@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1559,13 +1560,12 @@ class ControlRoomTests(unittest.TestCase):
             ],
         )
 
-    def test_live_krab_overlay_reports_roles_claims_and_local_title_link(self) -> None:
-        self.create_run(claim=True)
+    def claim_client(self, external_id: str) -> FakeKrabClient:
         issue = WorkClaim(
             claim_id="clm_" + "4" * 32,
             project_key="box-project",
             kind="issue",
-            external_id="owner/repository#42",
+            external_id=external_id,
             status="active",
             version=3,
             review_round=0,
@@ -1578,7 +1578,7 @@ class ControlRoomTests(unittest.TestCase):
             "issue": WorkClaimPage("box-project", "issue", (issue,)),
             "pull_request": WorkClaimPage("box-project", "pull_request", ()),
         }
-        client = FakeKrabClient(
+        return FakeKrabClient(
             self.krab_identity,
             (
                 KrabProject(
@@ -1591,6 +1591,101 @@ class ControlRoomTests(unittest.TestCase):
             ),
             claims,
         )
+
+    def import_issue(
+        self, source: str, external_id: str, project: str = "box-project"
+    ) -> dict[str, Any]:
+        return self.database.import_work_item(
+            project_key=project,
+            envelope=WorkItemEnvelope.from_mapping(
+                {
+                    "schema_version": 1,
+                    "source": source,
+                    "external_id": external_id,
+                    "source_updated_at": "2026-10-10T12:00:00Z",
+                    "title": f"Issue from {source}",
+                    "brief": "private issue details",
+                }
+            ),
+            imported_by=self.user["id"],
+        )
+
+    def test_live_krab_fallback_requires_one_project_local_match(self) -> None:
+        self.database.create_project(
+            instance_id=self.instance["id"],
+            krab_project_id="prj_" + "3" * 32,
+            krab_project_key="other-project",
+            display_name="Other project",
+            context=ProjectContext.from_mapping({"purpose": "Check project scope"}),
+            created_by=self.user["id"],
+        )
+
+        def refresh(external_id: str) -> dict[str, Any]:
+            client = self.claim_client(external_id)
+            overlay = ControlRoom(
+                self.database,
+                credential_resolver=FakeResolver(),
+                client_factory=lambda _url, _token: client,
+            ).snapshot(refresh_krab=True)["krab"]
+            self.assertEqual(overlay["status"], "refreshed")
+            self.assertEqual(overlay["errors"], [])
+            (claim,) = overlay["work_claims"]
+            return claim
+
+        for first, second in (("jira", "github"), ("github", "jira")):
+            with self.subTest(first=first):
+                ref = f"shared-{first}"
+                self.import_issue(first, ref, "other-project")
+                missing = refresh(ref)
+                self.assertIsNone(missing["local_work_item"])
+                self.assertNotIn("local_work_item_note", missing)
+
+                item = self.import_issue(first, ref)
+                unique = refresh(ref)
+                self.assertEqual(
+                    unique["local_work_item"],
+                    {"id": item["id"], "untrusted_title": f"Issue from {first}"},
+                )
+                self.assertNotIn("local_work_item_note", unique)
+
+                self.import_issue(second, ref)
+                ambiguous = refresh(ref)
+                self.assertIsNone(ambiguous["local_work_item"])
+                self.assertEqual(
+                    ambiguous["local_work_item_note"],
+                    "Unlinked. Multiple sources share this external ID.",
+                )
+                self.assertNotIn("Issue from", json.dumps(ambiguous))
+
+    def test_live_krab_links_stay_with_their_claims_on_a_mixed_page(self) -> None:
+        self.import_issue("jira", "owner/repository#42")
+        item = self.import_issue("github", "owner/repository#43")
+        client = self.claim_client("owner/repository#42")
+        page = client.claims["issue"]
+        (collision,) = page.claims
+        unique = replace(
+            collision, claim_id="clm_" + "2" * 32, external_id="owner/repository#43"
+        )
+        client.claims["issue"] = replace(page, claims=(collision, unique))
+
+        overlay = ControlRoom(
+            self.database,
+            credential_resolver=FakeResolver(),
+            client_factory=lambda _url, _token: client,
+        ).snapshot(refresh_krab=True)["krab"]
+
+        linked, unlinked = overlay["work_claims"]
+        self.assertEqual(linked["claim_id"], unique.claim_id)
+        self.assertEqual(linked["local_work_item"]["id"], item["id"])
+        self.assertNotIn("local_work_item_note", linked)
+        self.assertEqual(unlinked["claim_id"], collision.claim_id)
+        self.assertIsNone(unlinked["local_work_item"])
+        self.assertIn("local_work_item_note", unlinked)
+
+    def test_live_krab_overlay_reports_roles_claims_and_local_title_link(self) -> None:
+        self.import_issue("jira", "owner/repository#42")
+        self.create_run(claim=True)
+        client = self.claim_client("owner/repository#42")
         resolver = FakeResolver()
         factory_calls: list[tuple[str, str]] = []
 
@@ -1624,7 +1719,7 @@ class ControlRoomTests(unittest.TestCase):
             snapshot["krab"]["work_claims"],
             [
                 {
-                    "claim_id": issue.claim_id,
+                    "claim_id": "clm_" + "4" * 32,
                     "project_key": "box-project",
                     "kind": "issue",
                     "external_id": "owner/repository#42",

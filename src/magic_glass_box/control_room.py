@@ -3068,10 +3068,13 @@ class ControlRoom:
                         client,
                     )
 
-        work_item_by_reference = {
-            (item["project_key"], item["external_id"]): item
-            for item in local["work_items"]
-        }
+        # Krab claims carry no source, so a project and external ID can match
+        # imports from several sources.
+        items_by_reference: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(
+            list
+        )
+        for item in local["work_items"]:
+            items_by_reference[(item["project_key"], item["external_id"])].append(item)
         work_item_by_claim: dict[tuple[str, str], dict[str, Any]] = {}
         run_by_id = {run["id"]: run for run in local["runs"]}
         for run in run_by_id.values():
@@ -3107,6 +3110,7 @@ class ControlRoom:
                     continue
                 verified = self.database.successor_claim_items(project_key)
                 for claim in page.claims:
+                    metadata = self._claim_metadata(claim)
                     if verified is not None:
                         work_id = verified.get(Assignment.from_claim(claim))
                         item = next(
@@ -3120,12 +3124,18 @@ class ControlRoom:
                     else:
                         item = work_item_by_claim.get((project_key, claim.claim_id))
                         if item is None:
-                            item = work_item_by_reference.get(
-                                (project_key, claim.external_id)
+                            matches = items_by_reference.get(
+                                (project_key, claim.external_id), ()
                             )
+                            if len(matches) == 1:
+                                (item,) = matches
+                            elif matches:
+                                metadata["local_work_item_note"] = (
+                                    "Unlinked. Multiple sources share this external ID."
+                                )
                     work_claims.append(
                         {
-                            **self._claim_metadata(claim),
+                            **metadata,
                             "read_via_identity_id": identity["identity_id"],
                             "local_work_item": (
                                 None

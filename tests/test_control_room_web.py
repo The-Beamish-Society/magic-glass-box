@@ -764,6 +764,38 @@ class ControlRoomWebTests(unittest.TestCase):
         for title in ("Integration gates", "Integration queue"):
             self.assertIn("project_baseline, stop", parser.tables[title][1])
 
+    def test_claim_table_explains_an_ambiguous_link_only_on_the_affected_row(
+        self,
+    ) -> None:
+        snapshot = snapshot_fixture()
+        claims = snapshot["krab"]["work_claims"]
+        note = "Unlinked. Multiple sources share this external ID."
+        claims.extend(
+            [
+                {
+                    "claim_id": "ambiguous",
+                    "local_work_item": None,
+                    "local_work_item_note": note,
+                },
+                {"claim_id": "missing", "local_work_item": None},
+            ]
+        )
+        body, _ = _render_control_room(
+            snapshot, root="/private/", csrf_token=CSRF_TOKEN, receipt=None
+        )
+        parser = ControlRoomHTMLParser()
+        parser.feed(body.decode())
+        parser.close()
+        rows = parser.tables["Krab work claims"][1:]
+        self.assertEqual(
+            [(row[0], *row[-2:]) for row in rows],
+            [
+                ("clm_one", "Imported issue title", "—"),
+                ("ambiguous", "—", note),
+                ("missing", "—", "—"),
+            ],
+        )
+
     def test_renderer_preserves_semantic_tables_forms_and_document_structure(
         self,
     ) -> None:
@@ -868,8 +900,8 @@ class ControlRoomWebTests(unittest.TestCase):
                 "section": 25,
                 "table": 23,
                 "tr": 50,
-                "th": 182,
-                "td": 216,
+                "th": 183,
+                "td": 217,
                 "form": 6,
                 "input": 19,
                 "select": 5,
@@ -1333,6 +1365,7 @@ class ControlRoomWebTests(unittest.TestCase):
                         "Assignee",
                         "External ID",
                         "Untrusted title",
+                        "Link note",
                     ],
                     [
                         "clm_one",
@@ -1344,6 +1377,7 @@ class ControlRoomWebTests(unittest.TestCase):
                         "worker_one",
                         "owner/repo#1",
                         "Imported issue title",
+                        "—",
                     ],
                 ],
                 "Krab refresh errors": [
